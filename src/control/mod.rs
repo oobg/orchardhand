@@ -443,6 +443,8 @@ pub struct FrontRevision {
     screen: Option<u64>,
     changes: u64,
     keyboard_changes: u64,
+    // WebContent can take focus without a foreground or layout change.
+    web_changes: u64,
     app_changes: u64,
     // The last app generation that a matching field and a fresh direct
     // answer cannot explain. Reconciliation must never erase a veto.
@@ -600,6 +602,7 @@ impl Default for FrontLog {
             screen: None,
             changes: 0,
             keyboard_changes: 0,
+            web_changes: 0,
             app_changes: 0,
             last_interruption: 0,
             interruption: Interruption::App,
@@ -697,6 +700,11 @@ impl FrontLog {
             };
             if current != Some(true) {
                 if iphone::is_web_service(id) {
+                    // Any state may be the only notice of a switch to a web
+                    // field. Challenge the next key, never a completed input.
+                    if id.eq_ignore_ascii_case(iphone::WEB_CONTENT) {
+                        rev.web_changes += 1;
+                    }
                     return false;
                 }
                 if iphone::is_keyboard_service(id) {

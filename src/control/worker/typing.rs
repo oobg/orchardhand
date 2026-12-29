@@ -423,7 +423,7 @@ impl<C: Connect> Worker<C> {
                 if frame.starts == 0 || !self.has_doubt(&proof, frame.starts) {
                     break;
                 }
-                self.set_keys(&[], down).await?;
+                self.set_keys(&[], down, |_| Ok(())).await?;
                 if submitting {
                     let (until, expired) = self.return_limit(known);
                     let result = tokio::time::timeout_at(
@@ -439,62 +439,44 @@ impl<C: Connect> Worker<C> {
                     self.make_sure(&mut proof, expect, frame.starts).await?;
                 }
             }
-            if adds && let Some(state) = continuity {
-                state.started = true;
-            }
-            proof.sent += frame.starts;
-            // Nothing is waited for between this and the key. What is down is let go of when
-            // it fails.
+            // Even without a permit callback the first poll can be deferred.
+            let before = adds.then(|| self.before_down());
             if index == 0 {
                 self.permitted()?;
-            } else if frame.down.iter().any(|key| !down.contains(key)) {
+            } else if adds {
                 self.has_permit()?;
             }
-            if adds
-                && self.permit.is_some()
-                && let Some(state) = continuity
-            {
-                self.check_latest_source(state)?;
-                // A permit callback can also publish a change to the history.
-                if state.stop_on_doubt || state.recheck_front {
-                    self.check_continuity(
-                        state,
-                        &mut proof,
-                        expect,
-                        down,
-                        frame.starts == 0,
-                        known,
-                    )
-                    .await?;
-                }
-            }
-            // The phone may have caught up during a wait, which only makes this less.
-            *behind = frame.behind;
             let was_caps = down.contains(&Stroke::SWITCH.key);
             let since = last;
-            last = Instant::now();
-            if frame.starts > 0 {
-                proof.went.push_back((last, proof.sent));
-            }
-            if adds && submitting {
-                let (until, expired) = self.return_limit(known);
-                if Instant::now() >= until {
-                    return Err(expired);
+            self.set_keys(&frame.down, down, |worker| {
+                if let Some(before) = &before {
+                    worker.check_key_down(before, continuity.as_mut(), expect)?;
                 }
-            }
-            self.begin_input();
-            self.input_at = None;
-            self.keyboard_left |= frame.down.contains(&Stroke::SWITCH.key)
-                || *frame.down == [keys::LEFT_CONTROL, Stroke::SPACE.key];
-            // An arrow key on its own is what the caller wants.
-            self.cursor_left |= is_text && *frame.down == [Stroke::LEFT.key];
-            if adds
-                && let Some(span) = continuity
-                && span.submitting
-            {
-                span.return_started = true;
-            }
-            self.set_keys(&frame.down, down).await?;
+                if adds && submitting {
+                    let (until, expired) = worker.return_limit(known);
+                    if Instant::now() >= until {
+                        return Err(expired);
+                    }
+                }
+                if adds && let Some(span) = continuity {
+                    span.started = true;
+                    span.return_started |= span.submitting;
+                }
+                *behind = frame.behind;
+                last = Instant::now();
+                if frame.starts > 0 {
+                    proof.sent += frame.starts;
+                    proof.went.push_back((last, proof.sent));
+                }
+                worker.begin_input();
+                worker.input_at = None;
+                worker.keyboard_left |= frame.down.contains(&Stroke::SWITCH.key)
+                    || *frame.down == [keys::LEFT_CONTROL, Stroke::SPACE.key];
+                // An arrow key on its own is what the caller wants.
+                worker.cursor_left |= is_text && *frame.down == [Stroke::LEFT.key];
+                Ok(())
+            })
+            .await?;
             if adds && let Some(state) = continuity {
                 // The key itself can change the layout. Each new arming
                 // pins the field again before its first down.
@@ -610,7 +592,7 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(), Reason> {
         state.stop_on_doubt = true;
         self.check_latest_source(state)?;
-        self.check_history(state, expect)?;
+        self.check_before_key(state, expect)?;
         if state.pending {
             return Err(Reason::Interrupted);
         }
@@ -624,6 +606,21 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
     ) -> Result<(), Reason> {
         self.check_field_history(state, expect, None)
+    }
+
+    // A web process can appear or go away while the same app stays in
+    // front. A matching foreground answer cannot confirm a focused field.
+    fn check_before_key(&mut self, state: &mut Continuity, expect: &Expect) -> Result<(), Reason> {
+        let before = state.revision.as_ref().map_or(0, |r| r.web_changes);
+        self.check_history(state, expect)?;
+        if state
+            .revision
+            .as_ref()
+            .is_some_and(|now| now.web_changes != before)
+        {
+            return Err(self.typing_interrupted(Interruption::Focus));
+        }
+        Ok(())
     }
 
     pub(super) fn typing_interrupted(&mut self, why: Interruption) -> Reason {
@@ -749,7 +746,7 @@ impl<C: Connect> Worker<C> {
             // history then belongs to this request.
             (None, Some(now)) if !state.started && state.legacy.is_none() => {
                 if now.gaps > 0
-                    || state.recheck_front && now.changes > 0
+                    || state.recheck_front && (now.changes > 0 || now.web_changes > 0)
                     || now.different > 0
                     || now
                         .last
@@ -812,7 +809,7 @@ impl<C: Connect> Worker<C> {
         start: Instant,
     ) -> Result<(), Reason> {
         loop {
-            self.check_history(state, expect)?;
+            self.check_before_key(state, expect)?;
             if !state.pending {
                 return Ok(());
             }
@@ -822,7 +819,7 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::Interrupted);
             }
             if !down.is_empty() {
-                self.set_keys(&[], down).await?;
+                self.set_keys(&[], down, |_| Ok(())).await?;
             }
             if state.submitting {
                 self.verify_return(expect, start).await?;
@@ -945,32 +942,82 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    async fn set_keys(&mut self, keys: &[u8], down: &mut Vec<u8>) -> Result<(), Reason> {
-        // Until the phone has it, both the old and the new ones may be down.
-        for key in keys {
-            if !down.contains(key) {
-                down.insert(0, *key);
+    // A permit can publish news or outlive the listener. A later direct
+    // answer cannot restore the evidence for the key about to go down.
+    fn check_key_down(
+        &mut self,
+        before: &BeforeDown,
+        state: Option<&mut Continuity>,
+        expect: &Expect,
+    ) -> Result<(), Reason> {
+        let latest;
+        let now = if let Some(state) = state {
+            self.check_latest_source(state)?;
+            self.check_before_key(state, expect)?;
+            if state.pending {
+                return Err(Reason::Interrupted);
             }
+            state.revision.as_ref()
+        } else {
+            latest = self.device.as_ref().and_then(Device::front_revision);
+            latest.as_ref()
+        };
+        self.check_dispatch(before, now)?;
+        if let (Some(old), Some(now)) = (&before.revision, now)
+            && (old.web_changes != now.web_changes
+                || now.observed > old.observed
+                    && now.last.as_deref().is_some_and(|f| !is_expected(f, expect)))
+        {
+            return Err(Reason::Interrupted);
         }
-        ask!(self, self.limits.event, keys(keys)).map_err(Reason::Phone)?;
-        down.retain(|k| keys.contains(k));
-        Ok(())
+        self.go_on()
+    }
+
+    async fn set_keys(
+        &mut self,
+        keys: &[u8],
+        down: &mut Vec<u8>,
+        begin: impl FnOnce(&mut Self) -> Result<(), Reason>,
+    ) -> Result<(), Reason> {
+        // select! can yield before either branch runs. Check on the first
+        // poll of the report, before marking any key as sent or held.
+        let stopped = over(self.turn.clone(), self.closing.clone());
+        tokio::select! {
+            biased;
+            () = stopped => Err(Reason::Phone(Fault::Slow)),
+            sent = async {
+                begin(self)?;
+                // Until the phone has it, both the old and the new ones may be down.
+                for key in keys {
+                    if !down.contains(key) {
+                        down.insert(0, *key);
+                    }
+                }
+                call!(self, self.limits.event, keys(keys)).map_err(Reason::Phone)?;
+                down.retain(|k| keys.contains(k));
+                Ok(())
+            } => sent,
+        }
     }
 }
 
 /// A generic focus notification invalidates a reading. Only app news
-/// or an identified keyboard transition can warrant a replacement.
+/// or an identified keyboard or web process transition can warrant a replacement.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct FieldRevision {
     source: u64,
     changes: u64,
     app_changes: u64,
     keyboard_changes: u64,
+    web_changes: u64,
 }
 
 impl FieldRevision {
-    pub(super) fn needs_reread(self, later: Self) -> bool {
-        self.app_changes != later.app_changes || self.keyboard_changes != later.keyboard_changes
+    pub(super) fn needs_reread(self, later: Self, recheck_front: bool) -> bool {
+        self.web_changes != later.web_changes
+            || recheck_front
+                && (self.app_changes != later.app_changes
+                    || self.keyboard_changes != later.keyboard_changes)
     }
 }
 
@@ -981,6 +1028,7 @@ impl From<&crate::control::FrontRevision> for FieldRevision {
             changes: r.changes,
             app_changes: r.app_changes,
             keyboard_changes: r.keyboard_changes,
+            web_changes: r.web_changes,
         }
     }
 }

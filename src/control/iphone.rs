@@ -1768,9 +1768,11 @@ pub(super) fn is_system_service(id: &str) -> bool {
             .eq_ignore_ascii_case(WIDGETS)
 }
 
+pub(super) const WEB_CONTENT: &str = "com.apple.WebKit.WebContent";
+
 pub(super) fn is_web_service(id: &str) -> bool {
     [
-        "com.apple.WebKit.WebContent",
+        WEB_CONTENT,
         "com.apple.WebKit.Networking",
         "com.apple.WebKit.GPU",
     ]

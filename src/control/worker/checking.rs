@@ -351,8 +351,8 @@ impl<C: Connect> Worker<C> {
         let mut started = self.field_revision(span)?;
         let (mut known, mut tree) = self.arm_and_read(expect).await?;
         let armed = self.field_revision(span)?;
-        let changed = span.recheck_front
-            && matches!((started, armed), (Some(a), Some(b)) if a.needs_reread(b));
+        let changed = matches!((started, armed), (Some(a), Some(b))
+            if a.needs_reread(b, span.recheck_front));
         // A tree requested alongside the keyboard may already be stale.
         // Share the single, strict reread with the missing-identifier case.
         let retry = if let Some(raw) = &tree

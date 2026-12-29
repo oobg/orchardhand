@@ -12352,6 +12352,98 @@ async fn a_rotation_keeps_both_fingers_out_of_where_nothing_may_touch() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn changes_during_the_last_permission_veto_even_an_ordinary_key_or_tap() {
+    let changes: [(&str, Then); 9] = [
+        ("protected arrival", |p| process_state(p, BANK, 8)),
+        ("protected exit", |p| process_state(p, BANK, 4)),
+        ("protected sleep", |p| process_state(p, BANK, 2)),
+        ("protected termination", |p| process_state(p, BANK, 1)),
+        ("touch", |p| p.heard.as_ref().unwrap().log.changed(true)),
+        ("overlay", |p| p.heard.as_ref().unwrap().log.changed(false)),
+        ("lock", |p| {
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, Front::Locked);
+            tell(heard, here_front());
+        }),
+        ("other app", |p| process_state(p, WEB, 8)),
+        ("current exit", |p| process_state(p, APP, 2)),
+    ];
+    for action in ["text", "batch", "type_read", "key", "tap"] {
+        for (event, change) in changes {
+            let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+            let heard = Publisher::default();
+            tell(&heard, here_front());
+            heard.log.reconciled();
+            {
+                let mut p = at(&phone);
+                p.heard = Some(heard);
+                if matches!(action, "text" | "key" | "tap") {
+                    p.readable = true;
+                    p.elements = field();
+                }
+            }
+            let copy = phone.clone();
+            let called = Arc::new(AtomicBool::new(false));
+            let ran = called.clone();
+            let keep_out = vec![BANK.to_owned()];
+            let control = control.keeping_out(keep_out.clone()).asking_first(move || {
+                ran.store(true, Ordering::Relaxed);
+                change(&mut at(&copy));
+                Ok(())
+            });
+            let report = match action {
+                "text" => control.type_text(typing("7")).await,
+                "batch" => {
+                    let mut batch = steps([enter("7", Field::Focused)]);
+                    batch.keep_out = keep_out;
+                    control.batch(batch).await.stopped.unwrap().report
+                }
+                "type_read" => {
+                    typed.how.keep_out = keep_out;
+                    typed.text = "7".into();
+                    control.type_read(typed).await
+                }
+                "key" => control.press_key(key(Key::Down)).await,
+                _ => control.tap(middle()).await,
+            };
+            assert!(
+                called.load(Ordering::Relaxed),
+                "{action} {event} {:?}",
+                report.reason
+            );
+            assert_eq!(report.reason, Some(Reason::Interrupted), "{action} {event}");
+            assert_not_sent(&report, &phone);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_key_report_still_checks_permission_history_on_its_first_poll() {
+    let phone = phone();
+    at(&phone).elements = field();
+    telling_as(&phone, here_front());
+    let copy = phone.clone();
+    let changed = Arc::new(AtomicBool::new(false));
+    let ran = changed.clone();
+    let control = start(&phone)
+        .keeping_out(vec![BANK.into()])
+        .asking_first(move || {
+            spend_budget();
+            let copy = copy.clone();
+            let ran = ran.clone();
+            tokio::spawn(async move {
+                process_state(&at(&copy), BANK, 2);
+                ran.store(true, Ordering::Relaxed);
+            });
+            Ok(())
+        });
+    let report = control.type_text(typing("7")).await;
+    assert!(changed.load(Ordering::Relaxed));
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::Interrupted));
+}
+
+#[tokio::test(start_paused = true)]
 async fn permission_is_asked_right_before_the_first_key() {
     let again = Type {
         clear: true,
@@ -13302,6 +13394,66 @@ async fn a_silent_switch_during_tap_delivery_prevents_the_first_focus_scan() {
     assert!(report.stopped.is_some());
     assert!(key_downs(&phone).is_empty());
     assert_eq!(at(&phone).trees_read, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_rechecks_web_content_after_the_address_read_finishes_first() {
+    fn switch<const STATE: i64>(p: &mut Phone) {
+        assert_eq!(p.trees_read, 3);
+        let field = p.page.as_mut().unwrap();
+        field.is_web = true;
+        field.is_password = true;
+        process_state(p, "com.apple.WebKit.WebContent", STATE);
+    }
+    let same: Then = |p| process_state(p, "com.apple.WebKit.WebContent", 8);
+    let pin: Then = |p| {
+        p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+        process_state(p, "com.apple.WebKit.WebContent", 2);
+    };
+    for (change, secure) in [
+        (switch::<8> as Then, true),
+        (switch::<4>, true),
+        (switch::<2>, true),
+        (switch::<1>, true),
+        (pin, true),
+        (same, false),
+    ] {
+        let (phone, control, batch) = slow_address("7");
+        at(&phone).slow_read = Some(SlowRead {
+            number: 3,
+            quick: false,
+            elapsed: Duration::from_millis(200),
+            no_data: false,
+        });
+        *at(&phone).at_arm.back_mut().unwrap() = change;
+        let report = control.batch(batch).await;
+        assert!(at(&phone).at_arm.is_empty());
+        if secure {
+            assert_no_key(&phone, &report, 1, &Reason::SecureField);
+            assert_eq!(at(&phone).trees_read, 4);
+        } else {
+            assert_eq!(report.stopped, None);
+            assert_eq!(report.done[1].outcome, Outcome::Sent);
+            assert_eq!(written(&phone), "7");
+            assert_eq!(at(&phone).trees_read, 5);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_cannot_ignore_web_content_during_the_final_key_permit() {
+    let (phone, control, batch) = slow_address("7");
+    let copy = phone.clone();
+    let control = control.asking_first(move || {
+        let mut p = at(&copy);
+        if p.has_keys {
+            p.page.as_mut().unwrap().is_password = true;
+            process_state(&p, "COM.APPLE.WEBKIT.WEBCONTENT", 8);
+        }
+        Ok(())
+    });
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::Interrupted);
 }
 
 #[tokio::test(start_paused = true)]

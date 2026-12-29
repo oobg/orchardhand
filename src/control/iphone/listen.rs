@@ -1423,10 +1423,13 @@ mod tests {
     async fn webkit_and_sleeping_apps_leave_the_same_foreground_ready_for_input() {
         let s = setup().await;
         let before = s.listener.revision();
+        let mut web_changes = before.web_changes;
         for (pid, id, state) in [
+            (5, "COM.APPLE.WEBKIT.WEBCONTENT", 8),
             (5, "com.apple.WebKit.WebContent", 4),
             (5, "com.apple.WebKit.WebContent", 4),
             (5, "com.apple.WebKit.WebContent", 2),
+            (5, "com.apple.WebKit.WebContent", 1),
             (6, "COM.APPLE.WEBKIT.NETWORKING", 8),
             (6, "com.apple.WebKit.Networking", 2),
             (7, "com.apple.WebKit.GPU", 1),
@@ -1435,6 +1438,8 @@ mod tests {
         ] {
             assert_eq!(s.hear(change(pid, id, state)).await, app(NOTES));
             let now = s.listener.revision();
+            web_changes += u64::from(pid == 5);
+            assert_eq!(now.web_changes, web_changes, "{id} {state}");
             assert_eq!(now.app_changes, before.app_changes, "{id} {state}");
             assert_eq!(now.last_interruption, before.last_interruption);
             assert_eq!(now.screen, before.screen);
