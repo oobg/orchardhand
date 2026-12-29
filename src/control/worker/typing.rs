@@ -340,9 +340,16 @@ impl<C: Connect> Worker<C> {
         // One ordinary key has just had a direct check and only its
         // release follows. A speculative list cannot protect another down
         // in this sequence, and would queue the delivery check behind it.
-        let single_key = self.requires_direct()
-            && continuity.is_none()
-            && matches!(frames, [press, release] if press.starts == 1 && release.down.is_empty());
+        let single_key = matches!(frames, [press, release] if press.starts == 1 && release.down.is_empty())
+            && self.requires_direct()
+            && continuity.as_ref().is_none_or(|span| {
+                is_text
+                    && !span.stop_on_doubt
+                    && !span.submitting
+                    && self
+                        .monitored()
+                        .is_some_and(|v| is_expected(&v.front, expect))
+            });
         let mut last = Instant::now();
         for frame in frames {
             // From when the last one went out, so nothing has to catch up.

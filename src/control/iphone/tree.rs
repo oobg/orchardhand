@@ -56,22 +56,22 @@ const ID: [i64; 1] = [25];
 const TRAITS: [i64; 1] = [77];
 const HANDLE: [i64; 1] = [60];
 
-/// Lets one reading run at a time. Shared by all connections to one iPhone. Once a
-/// reading may have been left running, only a new connection reads again, with new turns.
+/// Serialize readings, including socket shutdown, across connections to one iPhone.
 #[derive(Clone, Default)]
 pub struct Turns(Arc<Mutex<State>>);
 
 #[derive(Default)]
 struct State {
-    /// The phone never confirmed that a reading ended.
-    left_running: bool,
+    /// A failed tunnel probe is a hint to the worker to reconnect. It must
+    /// never prevent a later request from trying a fresh service socket.
+    tunnel_lost: bool,
     closed: bool,
 }
 
 impl Turns {
-    /// Nobody confirmed the end of the last reading.
+    /// A service failure alone does not require a new tunnel.
     pub fn are_stuck(&self) -> bool {
-        self.0.try_lock().is_ok_and(|state| state.left_running)
+        self.0.try_lock().is_ok_and(|state| state.tunnel_lost)
     }
 
     /// Wait for a reading that nobody wants any more, and allow no other.
@@ -167,11 +167,13 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
     until: Instant,
 ) -> End {
     let hung_up = |e: io::Error| match e.kind() {
-        // The network gave up, which says nothing about the phone.
-        io::ErrorKind::TimedOut => End::Unknown,
-        // Not in step with the phone any more, so its answer cannot be found.
-        io::ErrorKind::InvalidData => End::Unknown,
-        _ => End::HungUp,
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe
+        | io::ErrorKind::NotConnected => End::HungUp,
+        // A timeout, framing error or local I/O failure proves no peer close.
+        _ => End::Unknown,
     };
     if let Err(e) = send(stream, &dtx::call(LAST_CALL, START, false, true)).await {
         if Instant::now() >= until {
@@ -179,6 +181,7 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
         }
         return hung_up(e);
     }
+    let mut writer_closed = false;
     loop {
         if Instant::now() >= until {
             return End::Unknown;
@@ -189,6 +192,10 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
             return End::Unknown;
         }
         match next {
+            // A refusal is final too. Do not let a later EOF turn it into success.
+            Ok(Some(message)) if message.channel == 0 && message.refuses(LAST_CALL) => {
+                return End::Unknown;
+            }
             Ok(Some(message)) if message.channel == 0 && message.answers(LAST_CALL) => {
                 return if message.is_return() {
                     End::Confirmed
@@ -197,13 +204,17 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
                 };
             }
             Ok(Some(message)) => {
-                if let Err(e) = acknowledge(stream, &message).await {
-                    if inbox.pending_reply(LAST_CALL) || Instant::now() >= until {
+                if !writer_closed && let Err(e) = acknowledge(stream, &message).await {
+                    if hung_up(e) != End::HungUp {
                         return End::Unknown;
                     }
-                    return hung_up(e);
+                    // The phone may already have sent the rest of the stop
+                    // reply behind this notification. Drain the read half
+                    // under the original deadline without retrying the write.
+                    writer_closed = true;
                 }
             }
+            _ if writer_closed && inbox.pending_reply(LAST_CALL) => return End::Unknown,
             // The phone can close the AX socket partway through its stop
             // reply. The service checks the tunnel before allowing a new
             // socket. A reset during a reply is still ambiguous.
@@ -682,14 +693,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_reading_that_may_go_on_is_told_and_is_the_last_one() {
+    async fn a_silent_stop_is_reported_and_only_a_new_request_starts_again() {
         let (log, turns) = (Log::default(), Turns::default());
         let tree = read_from(Phone::KeepsReading, &log, &turns, false).await;
         assert!(!tree.unwrap().has_ended);
-        let next = read_from(Phone::Whole, &log, &turns, false).await;
-        assert_eq!(next.unwrap_err(), Unread::CleanupUnconfirmed);
-        assert!(turns.are_stuck() && !Turns::default().are_stuck());
+        assert!(!turns.are_stuck());
         assert_eq!(*log.lock().unwrap(), [true, false]);
+        let next = read_from(Phone::Whole, &log, &turns, false).await;
+        assert!(next.unwrap().has_ended);
+        assert_eq!(*log.lock().unwrap(), [true, false, true, false]);
     }
 
     #[test]

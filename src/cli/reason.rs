@@ -222,8 +222,8 @@ codes! {
         "The text of the screen came in a form that ohand does not know."
         "Look at a picture instead: `ohand screen --image now.png`.";
     CleanupUnconfirmed "cleanup_unconfirmed"
-        "The iPhone did not confirm that the last readings of its screen ended, also over a new connection, so ohand does not read it again for a minute."
-        "Look at pictures until then: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
+        "The iPhone did not confirm that the last screen reading ended."
+        "Check with `ohand screen` before repeating any input. It opens a fresh screen service connection. Tell the owner if the iPhone feels slow.";
     CannotType "cannot_type"
         "The keys cannot write the whole text as requested. Nothing was typed."
         "For line breaks use `ohand type --multiline` only where Return starts a new line. For other characters choose a keyboard equivalent, ask the owner to enter them, or see `ohand help type` for --paste and its clipboard warning.";

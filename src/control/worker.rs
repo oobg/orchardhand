@@ -1289,7 +1289,11 @@ impl<C: Connect> Worker<C> {
                     unread => unread,
                 });
                 let tree = tree.map(|(tree, front)| {
-                    if !read.is_part && tree.has_all_elements() && front.is_some() {
+                    if !read.is_part
+                        && tree.has_ended()
+                        && tree.has_all_elements()
+                        && front.is_some()
+                    {
                         self.look_after = None;
                     }
                     self.keep(&tree, front, &read, began);
@@ -1684,6 +1688,12 @@ impl<C: Connect> Worker<C> {
         self.snapshot = None;
         let begun = Instant::now();
         let first = self.read_watched(&how).await;
+        // A change on video cannot authorize another scan after a failed stop.
+        if matches!(&first, Err(Unread::CleanupUnconfirmed))
+            || matches!(&first, Ok(view) if !view.tree.has_ended())
+        {
+            return self.read_shown(how, Some(first?), None).await;
+        }
         let latest = self.input_at.map(|at| at + BEFORE_CAPTURE);
         let left = latest.map(|at| at.saturating_duration_since(Instant::now()));
         let _ = self.hold(left.unwrap_or_default()).await;
@@ -1748,8 +1758,7 @@ impl<C: Connect> Worker<C> {
                 return Err(Unread::Refused(Reason::KeptChanging));
             }
             if index + 1 < TEXT_READINGS && !now.tree.has_ended() {
-                // A second start on this connection is forbidden. Do not
-                // submit it merely to discover that cleanup failed.
+                // Never use an unconfirmed reading to start a comparison.
                 return Err(Unread::CleanupUnconfirmed);
             }
             // Between adjacent scans the direct answer just received is also
@@ -3616,6 +3625,10 @@ impl<C: Connect> Worker<C> {
         self.settle_screens();
         self.screens
             .retain(|known| !how.gone.contains(&known.reader));
+        // A warning can be shown, but its screen ID must never authorize input.
+        if !tree.has_ended() {
+            return;
+        }
         if how.reader.is_empty() {
             // Nobody stands in between who could keep it back.
             tree.told.set();
