@@ -4681,6 +4681,9 @@ async fn only_the_page_itself_can_use_the_page() {
     let policy = page.headers()["content-security-policy"].to_str().unwrap();
     assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
     assert!(policy.contains("default-src 'none'"), "{policy}");
+    assert!(policy.contains("script-src 'self'; style-src 'self'; img-src 'self' blob:;"));
+    assert!(policy.contains("connect-src 'self';"));
+    assert!(!policy.contains("unsafe-inline"));
     assert_eq!(page.headers()["cache-control"], "no-store");
 }
 
@@ -5130,6 +5133,90 @@ async fn nothing_goes_to_the_page_once_the_owner_took_the_iphone_back() {
 }
 
 #[tokio::test]
+async fn a_still_uses_a_fresh_key_frame_and_a_slow_viewer_does_not_hold_up_a_tap() {
+    let (phone, store) = (Fake::default(), temporary());
+    store.update(|s| s.protected.clear()).unwrap();
+    let desk = desk_for(&phone, store.clone());
+    let film = Film::default();
+    let screen = Arc::new(film.clone());
+    let window = window_showing(screen, Language::English, phone, store, desk).await;
+    let (connection, _) = connect(&window.store, Rights::ALL, "test");
+    let who = Caller {
+        connection,
+        app: "Test".into(),
+    };
+    let Answer::View(seen) = window.desk.submit(who.clone(), Order::Screenshot).await else {
+        panic!("no picture");
+    };
+    let looks = window.phone.looks();
+    let before = tokio::time::Instant::now();
+    let pictures = window.watch().await;
+    assert!(!film.is_watched());
+    let serve = async {
+        wait_while!(!film.is_watched());
+        let now = tokio::time::Instant::now();
+        let light = include_bytes!("view/pretend-light.h265").as_slice();
+        for (is_key, made, data) in [
+            (true, before, &[1][..]),
+            (false, now, &[2][..]),
+            (true, now, light),
+        ] {
+            film.show(VideoFrame {
+                is_key,
+                data: data.into(),
+                made: Some(made),
+                came: now,
+            });
+        }
+    };
+    let (still, ()) = tokio::join!(pictures.get("/still").send(), serve);
+    let still = still.unwrap();
+    assert_eq!(still.status(), 200);
+    assert_eq!(still.headers()["content-type"], "image/png");
+    assert_eq!(still.headers()["cache-control"], "no-store");
+    assert!(!film.is_watched());
+    assert_eq!(window.phone.looks(), looks);
+
+    // Leave the body unread and a second request waiting for a key frame.
+    // Neither may enter the worker or supersede the agent's capture.
+    let mut waiting = std::pin::pin!(pictures.get("/still").send());
+    let input = async {
+        wait_while!(!film.is_watched());
+        let tap = Order::Tap {
+            at: Point::new(0.25, 0.5).unwrap(),
+            press: Press::Once,
+            capture: seen.capture,
+            then: Then::Nothing,
+        };
+        assert_eq!(outcome(&window.desk.submit(who, tap).await), Outcome::Sent);
+    };
+    tokio::select! {
+        result = &mut waiting => panic!("still ended before the tap: {:?}", result.unwrap().status()),
+        () = input => {}
+    }
+    assert_eq!(window.phone.looks(), looks);
+    assert!(still.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    film.pause(true);
+    assert_eq!(waiting.await.unwrap().status(), 403);
+}
+
+#[tokio::test]
+async fn locking_hides_stills_even_without_a_protected_app() {
+    let window = window().await;
+    window.store.update(|s| s.protected.clear()).unwrap();
+    window.phone.show(Front::Locked);
+    let pictures = window.watch().await;
+    let (reply, now) = tokio::join!(
+        pictures.get("/still").send(),
+        window.until(|now| now["hidden"] == "locked"),
+    );
+    let reply = reply.unwrap();
+    assert_eq!(now["has_stills"], true);
+    assert_eq!(reply.status(), 404);
+    assert!(reply.bytes().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn protected_apps_are_not_on_the_page() {
     let bank = || "com.example.bank".to_owned();
     let window = window().await;
@@ -5146,8 +5233,9 @@ async fn protected_apps_are_not_on_the_page() {
         (200, Some(1))
     );
     let asks = Front::asked(Asks::Location);
-    for front in [Front::App(bank()), Front::Hidden, asks] {
+    for front in [Front::App(bank()), Front::Hidden, asks, Front::Locked] {
         let why = match front {
+            Front::Locked => "locked",
             Front::Hidden => "unclear",
             Front::Unclear(_) => "ios_asks",
             _ => "protected",
@@ -5160,7 +5248,10 @@ async fn protected_apps_are_not_on_the_page() {
             timeout(SOON, first_frame(&mut video)),
             window.until(|now| now["hidden"] == why),
         );
-        assert_eq!(still.unwrap().status(), 404);
+        let still = still.unwrap();
+        assert_eq!(still.status(), 404);
+        assert_eq!(still.headers()["cache-control"], "no-store");
+        assert!(still.bytes().await.unwrap().is_empty());
         assert!(frame.is_err());
         assert_eq!(now["has_picture"], true);
     }

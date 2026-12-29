@@ -294,10 +294,14 @@ Keep the browser session private and separate from the account your agent uses.
 - Watching uses battery and data even while no agent works. Other pages and agent inputs can use the same screen stream.
   Stopping this view does not close those connections.
 - While you have control, the iPhone sends no picture, and the page gets nothing that came before and was not sent yet.
-- Live video requires a browser with HEVC support.
+- After **Start viewing**, the page uses live video when the browser can decode HEVC with WebCodecs.
+  Otherwise it automatically asks for a still picture about every 3 seconds, one at a time. A slow reply or a
+  wait for a safe frame can take longer. The server converts a key frame from the same stream on this computer.
+  It does not ask the iPhone for a screenshot or replace the capture an agent uses for its next tap.
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
-- Viewing pauses for [protected apps](#protected-apps) and when the foreground app is unknown.
+- Both video and still pictures disappear when the iPhone reports that it is locked, for
+  [protected apps](#protected-apps) and when the foreground app is unknown.
   Run `ohand take` before entering a password and hide private notification previews.
 - **While an [`ohand login`](cli.md#passwords) runs, the page has no picture**, and for about 2 seconds afterwards. From then on
   it leaves out pictures that do not say when they were made, and says so.
@@ -306,8 +310,8 @@ Keep the browser session private and separate from the account your agent uses.
   After another app came to the front, its picture starts about 3 seconds later than that.
 
 The viewing rules above come from the owner requirements and this repository's local page, handover and screen
-stream. The server tests use a pretend iPhone. Run `node --test tests/view.mjs` for delayed replies and decoder output
-in a simulated browser.
+stream. The server tests use a pretend iPhone and recorded test frames. Run `node --test tests/view.mjs` to check
+browser support, delayed replies, screen rotation and privacy changes in a simulated browser.
 
 ## Protected apps
 

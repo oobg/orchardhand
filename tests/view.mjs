@@ -22,6 +22,7 @@ async function page(video = false) {
       const node = Object.assign(new EventTarget(), {
         children: [], textContent: "", replaceChildren() {},
         hidden: id === "still",
+        ...(id === "video" && { width: 590, height: 1278 }),
         classList: { toggle(key, value) { this[key] = value; } },
         style: { setProperty(key, value) { this[key] = String(value); } },
         removeAttribute(key) { delete this[key]; },
@@ -33,20 +34,27 @@ async function page(video = false) {
     return nodes.get(id);
   };
   const requests = [];
-  const timers = new Set();
+  const timers = new Map();
+  const urls = new Set();
+  let withheld = false;
+  let time = 0;
   let draws = 0;
   let output;
   class VideoDecoder {
-    static async isConfigSupported() { return { supported: true }; }
+    static async isConfigSupported() {
+      if (video === "throws") throw new Error("unsupported codec");
+      return { supported: video !== "no HEVC" };
+    }
     constructor(callbacks) { output = callbacks.output; }
     configure() {}
     decode() {}
     close() {}
   }
-  const fetch = async (path, { method, signal, headers }) => {
-    const request = { path, method, signal, headers };
+  const fetch = async (path, { method, signal, headers, cache }) => {
+    const request = { path, method, signal, headers, cache };
     requests.push(request);
     if (path === "/still") {
+      if (withheld) return { ok: false, status: 404 };
       return { ok: true, blob: () => new Promise((resolve) => { request.finish = resolve; }) };
     }
     const body = new ReadableStream({
@@ -59,15 +67,19 @@ async function page(video = false) {
   };
   const context = {
     document, window: new EventTarget(), location: { hash: "" }, sessionStorage: { getItem: () => "owner" },
-    T: new Proxy({}, { get: (_, key) => key }), fetch, performance, TextDecoder, URL, AbortController,
+    T: new Proxy({}, { get: (_, key) => key }), fetch, performance: { now: () => time }, TextDecoder, AbortController,
+    URL: {
+      createObjectURL(blob) { const url = URL.createObjectURL(blob); urls.add(url); return url; },
+      revokeObjectURL(url) { urls.delete(url); URL.revokeObjectURL(url); },
+    },
     setInterval() {},
     setTimeout(callback, ms) {
-      if (ms === 1000) queueMicrotask(callback);
-      else timers.add(callback);
+      timers.set(callback, time + ms);
       return callback;
     },
     clearTimeout(callback) { timers.delete(callback); },
-    ...(video && { VideoDecoder, EncodedVideoChunk: class {} }),
+    ...(video && { VideoDecoder }),
+    ...(video && video !== "no chunks" && { EncodedVideoChunk: class {} }),
   };
   context.self = context;
   await runInNewContext(`(async () => { ${source} })()`, context);
@@ -76,12 +88,20 @@ async function page(video = false) {
   assert.deepEqual(requests.map((r) => [r.path, r.method]), [["/live", "GET"]]);
   assert.equal(get("start").disabled, false);
   return {
-    get, document, requests, draws: () => draws, deliver: (frame) => output(frame),
-    expire() { for (const callback of [...timers]) callback(); },
-    async turn(orientation, hidden = null) {
+    get, document, requests, urls, draws: () => draws, deliver: (frame) => output(frame),
+    withhold(value) { withheld = value; },
+    expire() { for (const callback of [...timers.keys()]) callback(); },
+    async advance(ms) {
+      time += ms;
+      for (const [callback, due] of [...timers]) {
+        if (due <= time && timers.delete(callback)) callback();
+      }
+      await tick();
+    },
+    async turn(orientation, hidden = null, working = null) {
       const live = requests.findLast((r) => r.path === "/live");
       const screen = { place: "app", app: "Notes", orientation };
-      live.stream.enqueue(new TextEncoder().encode(JSON.stringify({ ...status, screen, hidden }) + "\n"));
+      live.stream.enqueue(new TextEncoder().encode(JSON.stringify({ ...status, screen, hidden, working }) + "\n"));
       await tick();
     },
     async start() {
@@ -94,6 +114,88 @@ async function page(video = false) {
     },
   };
 }
+
+test("an unsupported browser requests one fresh still at a time after Start", async () => {
+  for (const support of [false, "no HEVC", "throws", "no chunks"]) {
+    const p = await page(support);
+    const first = await p.start();
+    assert.equal(first.path, "/still");
+    assert.equal(first.cache, "no-store");
+    assert.equal(first.headers.Authorization, "Bearer owner");
+    assert.equal(p.get("note").hidden, false);
+    assert.equal(p.get("take").ariaDisabled, "false");
+    await p.advance(2000);
+    first.finish(new Blob(["first"]));
+    await tick();
+    const image = p.get("still");
+    const url = image.src;
+    assert.ok(url && !image.hidden && p.get("video").hidden);
+    await p.advance(999);
+    assert.equal(p.requests.at(-1), first);
+    await p.advance(1);
+    const next = p.requests.at(-1);
+    assert.equal(next.path, "/still");
+    assert.notEqual(next, first);
+    await p.advance(3100);
+    assert.equal(p.requests.at(-1), next);
+    next.finish(new Blob(["next"]));
+    await tick();
+    assert.notEqual(image.src, url);
+    assert.deepEqual([...p.urls], [image.src]);
+    p.get("take").dispatchEvent(new Event("click"));
+    assert.equal(p.requests.at(-1).path, "/take");
+    assert.equal(p.urls.size, 0);
+    assert.ok(!p.requests.some((r) => r.path === "/video"));
+  }
+});
+
+test("a privacy change erases the still and invalidates even a late reply after reopening", async () => {
+  for (const hidden of ["protected", "password", "locked", "switcher", "unclear", "undated"]) {
+    const p = await page();
+    const first = await p.start();
+    first.finish(new Blob(["visible"]));
+    await tick();
+    assert.equal(p.urls.size, 1);
+    await p.advance(3000);
+    const late = p.requests.at(-1);
+    await p.turn("portrait", hidden);
+    assert.equal(p.get("nothing").textContent, hidden);
+    assert.equal(p.get("still").ariaHidden, "true");
+    assert.equal(p.get("still").src, undefined);
+    assert.equal(p.urls.size, 0);
+    await p.turn("portrait");
+    late.finish(new Blob(["private"]));
+    await tick();
+    assert.equal(p.urls.size, 0);
+    await p.advance(3000);
+    p.requests.at(-1).finish(new Blob(["fresh"]));
+    await tick();
+    assert.equal(p.urls.size, 1);
+    assert.equal(p.get("still").ariaHidden, "false");
+    p.get("stop").dispatchEvent(new Event("click"));
+  }
+});
+
+test("while a still waits, the working border, spoken status and Take control stay available", async () => {
+  const p = await page("no HEVC");
+  const pending = await p.start();
+  const working = { agent: "Test", input: 1 };
+  await p.turn("portrait", "locked", working);
+  assert.equal(p.document.body.dataset.state, "working");
+  assert.equal(p.get("title").textContent, "agent_works");
+  assert.equal(p.get("nothing").textContent, "locked");
+  assert.equal(p.get("say-picture").textContent, "");
+  await p.advance(3000);
+  await p.turn("portrait", "locked", working);
+  assert.equal(p.get("say-picture").textContent, "locked");
+  assert.equal(p.document.activeElement, p.get("stop"));
+  p.get("take").dispatchEvent(new Event("click"));
+  assert.ok(pending.signal.aborted);
+  assert.equal(p.requests.at(-1).path, "/take");
+  pending.finish(new Blob(["cancelled"]));
+  await tick();
+  assert.equal(p.urls.size, 0);
+});
 
 test("only a new choice can show a still, even if the last one arrives late", async () => {
   const p = await page();
@@ -118,6 +220,47 @@ test("only a new choice can show a still, even if the last one arrives late", as
   assert.equal(p.requests.at(-1).method, "GET");
 });
 
+test("a withheld still clears the page, and a brief privacy change cancels a pending picture", async () => {
+  const p = await page();
+  const first = await p.start();
+  first.finish(new Blob(["visible"]));
+  await tick();
+  p.withhold(true);
+  await p.advance(3000);
+  assert.equal(p.get("still").src, undefined);
+  assert.equal(p.urls.size, 0);
+  p.withhold(false);
+  await p.advance(3000);
+  const live = p.requests.findLast((r) => r.path === "/live");
+  const lines = [{ ...status, hidden: "locked" }, status].map((s) => JSON.stringify(s) + "\n").join("");
+  live.stream.enqueue(new TextEncoder().encode(lines));
+  await tick();
+  p.requests.at(-1).finish(new Blob(["late"]));
+  await tick();
+  assert.equal(p.urls.size, 0);
+  assert.equal(p.get("view-state").textContent, "viewing");
+  p.get("stop").dispatchEvent(new Event("click"));
+});
+
+test("HEVC keeps the screen crop and drops decoder output from before a lock", async () => {
+  const p = await page(true);
+  const video = await p.start();
+  assert.equal(video.path, "/video");
+  const key = [0, 0, 1, 66, 1, 1, ...Array(12).fill(1)];
+  video.stream.enqueue(Uint8Array.of(2, 0, 0, 0, 8, 0, 0, 2, 88, 0, 0, 5, 20, 1, 0, 0, 0, key.length, ...key));
+  await tick();
+  const frame = (timestamp) => ({ displayWidth: 608, displayHeight: 1312, timestamp, close() {} });
+  p.deliver(frame(0));
+  assert.equal(p.get("video").width, 600);
+  assert.equal(p.get("video").height, 1300);
+  await p.turn("portrait", "locked");
+  await p.turn("portrait");
+  p.deliver(frame(0));
+  assert.equal(p.draws(), 1);
+  assert.ok(!p.requests.some((r) => r.path === "/still"));
+  p.get("stop").dispatchEvent(new Event("click"));
+});
+
 test("a decoder cannot draw after Escape or a lost connection", async () => {
   for (const stop of ["Escape", "video", "live", "silent"]) {
     const p = await page(true);
@@ -129,6 +272,7 @@ test("a decoder cannot draw after Escape or a lost connection", async () => {
     else if (stop === "silent") p.expire();
     else p.requests.findLast((r) => r.path === "/" + stop).stream.close();
     await tick();
+    await p.advance(1000);
     let closed = false;
     p.deliver({ close() { closed = true; } });
     assert.ok(closed && video.signal.aborted);
