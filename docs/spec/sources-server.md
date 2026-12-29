@@ -59,3 +59,7 @@ Libraries:
 
 The integration used this project's control module and its [source record](sources-control.md).
 No other implementation was read.
+
+The still pictures for `ohand view` use this repository's screen stream, timestamps, privacy checks and
+pretend iPhone frames. The existing `rusty_h265` 1.0.0 decoder reads one HEVC key frame, and the existing
+`png` library encodes the visible pixels. The conversion assumes limited-range BT.709 color.

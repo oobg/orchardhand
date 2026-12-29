@@ -636,10 +636,6 @@ impl Screen for Fake {
         }
         self.state().heard.as_ref().map(watch::Sender::subscribe)
     }
-
-    fn still(&self) -> Option<Vec<u8>> {
-        Some(self.state().picture().1.into())
-    }
 }
 
 impl Connect for Fake {

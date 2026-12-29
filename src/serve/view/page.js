@@ -10,6 +10,9 @@ const PAUSE = 4000;
 const MARK = 2500;
 const SILENCE = 8000;
 const STILL = 3000;
+// The server waits up to five seconds for a safe frame. A slow transfer
+// must not extend that window, even if the live status is delayed too.
+const STILL_LIMIT = 5000;
 // What is over by then is not read out. Someone who only listens would hear each of them.
 const SHORT = 3000;
 const SHORT_BREAK = 10000;
@@ -75,7 +78,7 @@ async function read(run, path, options, take) {
  * the owner's buttons, even when pictures have stopped. */
 async function follow(view = false) {
   current?.controller.abort();
-  const run = { view, id: null, controller: new AbortController() };
+  const run = { view, id: null, controller: new AbortController(), curtain: 0, frames: 0, discardBefore: 0 };
   current = run;
   show();
   let text = "";
@@ -85,14 +88,26 @@ async function follow(view = false) {
       text += decoder.decode(data, { stream: true });
       const lines = text.split("\n");
       text = lines.pop();
-      const last = lines.findLast((line) => line);
-      if (!last) return;
-      now = JSON.parse(last);
+      if (!lines.some(Boolean)) return;
+      // A hide and a return can travel in the same chunk. Even then,
+      // no pending reply or decoder output may bring the old picture back.
+      for (const line of lines) {
+        if (!line) continue;
+        const wasHidden = now?.hidden;
+        now = JSON.parse(line);
+        if (!view) continue;
+        if (now.connected !== true || now.control !== "agent" || now.hidden === "taken") {
+          stopViewing();
+          return;
+        }
+        if (wasHidden || now.hidden) run.discardBefore = run.frames;
+        if (Boolean(wasHidden) !== Boolean(now.hidden)) run.curtain++;
+        if (now.hidden && !wasHidden) clearPicture();
+      }
       const age = now.screen.age_ms;
       seenAt = Number.isFinite(age) ? performance.now() - age : null;
       isOpen = true;
-      if (view && (now.connected !== true || now.control !== "agent" || now.hidden === "taken")) stopViewing();
-      else show();
+      show();
     });
   } catch {
     // Lost or silent.
@@ -522,6 +537,7 @@ function showMarks() {
 // --- The picture ---
 
 const HIDDEN = {
+  locked: T.locked,
   password: T.password,
   protected: T.protected,
   undated: T.undated,
@@ -549,7 +565,7 @@ function showPicture() {
   const none = HIDDEN[now.hidden] ?? "";
   $("nothing").hidden = !none;
   setText("nothing", none);
-  // It is behind these words then.
+  // Only the reason for hiding the picture should be read out.
   $("video").ariaHidden = $("still").ariaHidden = String(Boolean(none));
   $("late").hidden = isOver || !now.is_late;
   $("note").hidden = canPlay !== false || !now.has_stills;
@@ -602,7 +618,7 @@ function codecOf(data) {
 
 async function supports(codec) {
   try {
-    return (await VideoDecoder.isConfigSupported({ codec })).supported;
+    return (await VideoDecoder.isConfigSupported({ codec })).supported === true;
   } catch {
     return false;
   }
@@ -661,7 +677,6 @@ function draw(frame, screen) {
 async function play(run, headers) {
   let decoder = null;
   let codec = null;
-  let count = 0;
   let screen = null;
   const { signal } = run.controller;
   try {
@@ -676,14 +691,17 @@ async function play(run, headers) {
       if (isKey && wanted && wanted !== codec) {
         codec = wanted;
         decoder ??= new VideoDecoder({
-          output: (frame) => signal.aborted ? frame.close() : draw(frame, screen),
+          output: (frame) => {
+            if (signal.aborted || now.hidden || frame.timestamp < run.discardBefore) frame.close();
+            else draw(frame, screen);
+          },
           error: () => interrupt(run),
         });
         decoder.configure({ codec, optimizeForLatency: true });
       }
       if (!codec) return;
       // The iPhone's own times are not needed: every frame is shown at once.
-      decoder.decode(new EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: count++, data }));
+      decoder.decode(new EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: run.frames++, data }));
     }));
   } finally {
     if (decoder && decoder.state !== "closed") decoder.close();
@@ -699,26 +717,33 @@ async function watch(run) {
       return;
     }
     while (!signal.aborted) {
+      const began = performance.now();
+      const curtain = run.curtain;
       const timer = setTimeout(() => interrupt(run), SILENCE);
       try {
-        const answer = await ask("/still", { headers, signal });
+        const answer = await ask("/still", { headers, signal, cache: "no-store" });
         if (signal.aborted) return;
         if (answer.status === 401) isOver = true;
         // A protected app or login can keep a still back.
         if (!answer.ok && answer.status !== 404) return;
-        if (answer.ok) {
+        if (answer.status === 404) clearPicture();
+        else {
           const blob = await answer.blob();
           if (signal.aborted) return;
-          const image = $("still");
-          if (image.src) URL.revokeObjectURL(image.src);
-          image.src = URL.createObjectURL(blob);
-          image.hidden = false;
-          $("video").hidden = true;
+          if (performance.now() - began >= STILL_LIMIT) clearPicture();
+          else if (!now.hidden && curtain === run.curtain) {
+            const image = $("still");
+            if (image.src) URL.revokeObjectURL(image.src);
+            image.src = URL.createObjectURL(blob);
+            image.hidden = false;
+            $("video").hidden = true;
+          }
         }
       } finally {
         clearTimeout(timer);
       }
-      await wait(STILL);
+      // One request at a time. The privacy delay counts towards the interval.
+      await wait(Math.max(0, STILL - (performance.now() - began)));
     }
   } catch {
     // No automatic retry of a lost picture.
@@ -737,6 +762,7 @@ if (!isOver) {
   // Marks and the line also change while nothing new comes.
   setInterval(show, 250);
   follow();
-  canPlay = "VideoDecoder" in self && (await supports("hev1.1.6.L120.B0"));
+  canPlay = typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function"
+    && await supports("hev1.1.6.L120.B0");
   show();
 }

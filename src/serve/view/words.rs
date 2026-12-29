@@ -268,8 +268,13 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("closed", "The page is closed.", "페이지가 닫혔습니다."),
     (
         "no_picture",
-        "This browser cannot play the iPhone's video. Chrome and Safari play it. Everything else here works.",
-        "이 브라우저는 아이폰의 영상을 재생하지 못합니다. Chrome과 Safari에서는 나옵니다. 나머지는 모두 쓸 수 있습니다.",
+        "The iPhone screen is unavailable. Everything else here works.",
+        "아이폰 화면을 볼 수 없습니다. 나머지는 모두 쓸 수 있습니다.",
+    ),
+    (
+        "locked",
+        "The screen is hidden while the iPhone is locked.",
+        "아이폰이 잠겨 있어서 화면을 보여 주지 않습니다.",
     ),
     (
         "password",
@@ -318,8 +323,8 @@ const WORDS: &[(&str, &str, &str)] = &[
     ),
     (
         "stills",
-        "This browser cannot play the iPhone's video, so the picture changes every 3 seconds. Chrome and Safari play it.",
-        "이 브라우저는 아이폰의 영상을 재생하지 못해서 그림이 3초마다 바뀝니다. Chrome과 Safari에서는 영상이 나옵니다.",
+        "This browser cannot play the iPhone's video. The page asks for a still picture about every 3 seconds.",
+        "이 브라우저는 아이폰 영상을 재생할 수 없어 약 3초마다 새 화면을 요청합니다.",
     ),
 ];
 

@@ -1151,6 +1151,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_script_hash_uses_the_line_endings_seen_by_the_browser() {
+        let hash = BASE64_STANDARD.encode(Sha256::digest("first\nsecond\n"));
+        for ending in ["\n", "\r\n", "\r"] {
+            let script = format!("first{ending}second{ending}");
+            let page = protected_page(String::new(), &script);
+            let policy = page.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap();
+            assert!(policy.contains(&format!("script-src 'sha256-{hash}'")));
+        }
+    }
+
+    #[test]
     fn stopping_the_wait_reports_only_this_invitation() {
         use crate::serve::state::{hash, temporary};
 

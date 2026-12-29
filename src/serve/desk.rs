@@ -1099,21 +1099,23 @@ impl Desk {
         if self.logins.is_running() {
             return Err(Hidden::Password);
         }
-        if !protects_any(&*self.access) {
-            return Ok(Shows::Everything);
-        }
-        if self.switcher.is_open() {
-            return Err(Hidden::Switcher);
-        }
-        match front.ok_or(Hidden::NoAnswer)? {
-            Front::App(id) => match self.access.is_protected(id) {
+        match front {
+            Some(Front::Locked) => Err(Hidden::Locked),
+            // An empty list removes the delay for app changes. It says
+            // nothing about whether the iPhone has been unlocked.
+            Some(Front::Home | Front::App(_)) if !protects_any(&*self.access) => {
+                Ok(Shows::Everything)
+            }
+            _ if self.switcher.is_open() => Err(Hidden::Switcher),
+            None => Err(Hidden::NoAnswer),
+            Some(Front::App(id)) => match self.access.is_protected(id) {
                 Ok(false) => Ok(Shows::ThisApp),
                 Ok(true) => Err(Hidden::Protected),
                 Err(_) => Err(Hidden::Unclear),
             },
-            Front::Home | Front::Locked => Ok(Shows::ThisApp),
-            front if front.asks().is_some() => Err(Hidden::IosAsks),
-            Front::Hidden | Front::Unclear(_) => Err(Hidden::Unclear),
+            Some(Front::Home) => Ok(Shows::ThisApp),
+            Some(front) if front.asks().is_some() => Err(Hidden::IosAsks),
+            Some(Front::Hidden | Front::Unclear(_)) => Err(Hidden::Unclear),
         }
     }
 
@@ -1377,6 +1379,8 @@ pub enum Shows {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hidden {
+    /// The Lock Screen can show private notifications.
+    Locked,
     /// The owner protects the app in front.
     Protected,
     /// `ohand login` is running.

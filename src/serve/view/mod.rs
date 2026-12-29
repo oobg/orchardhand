@@ -10,6 +10,7 @@
 //! The picture goes from the iPhone to the page and is not kept. An agent on this
 //! computer could see the page, so protected apps are not on it either.
 
+mod still;
 mod words;
 
 use std::{
@@ -37,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncWriteExt, DuplexStream},
     net::TcpListener,
-    sync::{broadcast, watch},
+    sync::{Semaphore, broadcast, watch},
     time::{sleep, timeout},
 };
 use tokio_util::{
@@ -63,7 +64,7 @@ use crate::{
     },
     control::{
         Fronts, Heard, Link,
-        watching::{Film, VideoFrame, Viewer},
+        watching::{Film, Reports, VideoFrame, Viewer},
     },
     phone::{Error, Result},
 };
@@ -71,8 +72,7 @@ use crate::{
 pub(super) const FILE: &str = "view.json";
 /// Seconds that a new address waits to be opened.
 const CODE_LIFE: u64 = 120;
-/// A browser without video asks for a picture every 3 seconds. Without this, the
-/// reason why there is none would come and go.
+/// Keep the reason visible briefly after a view ends, e.g. on taking control.
 const LINGER: Duration = Duration::from_secs(5);
 /// Seconds that a page works.
 const PAGE_LIFE: u64 = 12 * 60 * 60;
@@ -94,7 +94,7 @@ const LATE: Duration = Duration::from_secs(2);
 /// How many frames may wait until they can be shown, about five seconds.
 const HELD_BACK: usize = 300;
 /// How long a still picture waits for that.
-const STILL: Duration = Duration::from_secs(5);
+pub(super) const STILL: Duration = Duration::from_secs(5);
 /// From one request for a key frame to the next.
 const ASK_KEY: Duration = Duration::from_secs(1);
 
@@ -107,6 +107,17 @@ pub trait Screen: Send + Sync + 'static {
     fn wants_key(&self);
     /// What the iPhone tells on its own about the app in front. `None` while it does not.
     fn fronts(&self) -> Option<Fronts>;
+    /// On an iPhone the listener closes along with the stream.
+    fn keep_reports(&self) -> Option<Reports> {
+        None
+    }
+    /// The last report means nothing once the listener is gone.
+    fn heard(&self) -> Option<Heard> {
+        let fronts = self.fronts()?;
+        let heard = fronts.borrow().clone();
+        fronts.has_changed().ok()?;
+        heard
+    }
     /// There is no picture while the owner uses the iPhone.
     fn is_paused(&self) -> bool {
         false
@@ -116,14 +127,9 @@ pub trait Screen: Send + Sync + 'static {
     fn size(&self) -> Option<(u32, u32)> {
         None
     }
-    /// A PNG, for browsers that cannot show the video.
-    fn still(&self) -> Option<Vec<u8>>;
-    fn has_stills(&self) -> bool {
-        true
-    }
 }
 
-/// A real iPhone. It has no still pictures yet.
+/// Both video and still pictures come from the same stream.
 impl Screen for Film {
     fn watch(&self) -> Viewer {
         Film::watch(self)
@@ -137,20 +143,16 @@ impl Screen for Film {
         Film::fronts(self)
     }
 
+    fn keep_reports(&self) -> Option<Reports> {
+        Some(Film::keep_reports(self))
+    }
+
     fn is_paused(&self) -> bool {
         Film::is_paused(self)
     }
 
     fn size(&self) -> Option<(u32, u32)> {
         Film::size(self)
-    }
-
-    fn still(&self) -> Option<Vec<u8>> {
-        None
-    }
-
-    fn has_stills(&self) -> bool {
-        false
     }
 }
 
@@ -276,7 +278,7 @@ impl Curtain {
                 sleep(LOOK).await;
                 continue;
             }
-            let heard = screen.fronts().and_then(|fronts| fronts.borrow().clone());
+            let heard = screen.heard();
             let result = match screen.is_paused() {
                 true => Err(Hidden::Taken),
                 false => desk.may_show(heard.as_ref().map(|heard| &heard.front)),
@@ -284,7 +286,6 @@ impl Curtain {
             if result == Err(Hidden::Switcher) {
                 forbidden = Some(now);
             }
-            let before = self.seen.borrow().hidden;
             self.seen.send_replace(match result {
                 Ok(Shows::Everything) => Seen {
                     fine: Fine::All,
@@ -296,10 +297,10 @@ impl Curtain {
                     }),
                     hidden: None,
                 },
-                // What is on the page already may stay there.
+                // Losing the listener cannot lift a lock or leave a picture up.
                 Err(Hidden::NoAnswer) => Seen {
                     fine: Fine::None,
-                    hidden: before,
+                    hidden: Some(Hidden::Unclear),
                 },
                 Err(hidden) => Seen {
                     fine: Fine::None,
@@ -363,6 +364,8 @@ struct Page {
     desk: Desk,
     screen: Option<Arc<dyn Screen>>,
     curtain: Curtain,
+    /// Bound the work even if pages leave while a decoder is running.
+    decoders: Arc<Semaphore>,
     /// The last picture was left out because nobody knows when it was made.
     is_undated: Arc<AtomicBool>,
     /// By the hashes of their tokens.
@@ -391,6 +394,7 @@ struct Session {
     takes: u64,
     link: watch::Receiver<Link>,
     video_started: AtomicBool,
+    still: tokio::sync::Mutex<()>,
     stop: CancellationToken,
 }
 
@@ -441,6 +445,7 @@ pub(super) async fn open_in(
         desk,
         screen,
         curtain: Curtain::new(),
+        decoders: Arc::new(Semaphore::new(2)),
         is_undated: Arc::default(),
         tokens: Arc::default(),
         origin: format!("http://127.0.0.1:{port}").into(),
@@ -626,16 +631,21 @@ async fn still(
     let Some(session) = page.watching(&token, &headers) else {
         return StatusCode::FORBIDDEN.into_response();
     };
+    let Ok(_one) = session.still.try_lock() else {
+        return StatusCode::CONFLICT.into_response();
+    };
     let result = tokio::select! {
         biased;
         () = session.stop.cancelled() => return StatusCode::FORBIDDEN.into_response(),
-        result = timeout(STILL, page.still()) => result,
+        result = timeout(STILL, page.still(session.began)) => result,
     };
     if !page.is_open(&token) || !session.active(&page) {
         return StatusCode::FORBIDDEN.into_response();
     }
     match result {
-        Ok(Some(png)) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        Ok(Some(picture)) if picture.allowed(&page) => {
+            ([(header::CONTENT_TYPE, "image/png")], picture.png).into_response()
+        }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -700,6 +710,7 @@ impl Page {
             takes: self.store.read().ok()?.takes(),
             link,
             video_started: AtomicBool::new(false),
+            still: tokio::sync::Mutex::new(()),
             stop: self.stop.child_token(),
         });
         if !session.active(self) {
@@ -719,24 +730,6 @@ impl Page {
         let session = tokens.get(&token.0)?.watching.clone()?;
         drop(tokens);
         (same(&session.id, id) && session.active(self)).then_some(session)
-    }
-
-    /// The next still picture that may be shown.
-    async fn still(&self) -> Option<Vec<u8>> {
-        let screen = self.screen.as_ref()?;
-        let _watching = self.curtain.watch();
-        let mut seen = self.curtain.seen.subscribe();
-        seen.wait_for(|seen| seen.fine.allows_new()).await.ok()?;
-        // Only the pretend iPhone has any, and it takes them at this moment. For a real one,
-        // the time at which it was taken has to come with the picture.
-        let png = screen.still()?;
-        let made = Instant::now();
-        let allows = |seen: &Seen| seen.fine.allows(Some(made), made);
-        let is_typed = || !self.desk.logins().may_show(Some(made), made);
-        let is_known = |seen: &Seen| allows(seen).is_some();
-        let seen = seen.wait_for(is_known).await.ok()?;
-        let is_fine = allows(&seen) == Some(true) && !is_typed();
-        (is_fine && !screen.is_paused()).then_some(png)
     }
 
     fn now(&self) -> Now {
@@ -774,7 +767,7 @@ impl Page {
             connected: live.is_connected(),
             cause: live.cause().map(|cause| words::cause(cause, self.language)),
             has_picture: self.screen.is_some(),
-            has_stills: self.screen.as_ref().is_some_and(|s| s.has_stills()),
+            has_stills: self.screen.is_some(),
             is_late: matches!(seen.fine, Fine::Between(..)),
             hidden: seen.hidden.or(is_undated.then_some(Hidden::Undated)),
             names: live.names(&events, screen.names()),
@@ -848,7 +841,15 @@ async fn live(
         None
     };
     let shown = page.clone();
+    // A still can be on its way, or already on display, indefinitely after
+    // its handler finishes. Follow privacy changes until the viewing POST
+    // ends. An activity-only GET needs neither the curtain nor a viewer.
+    let watching = session.as_ref().map(|_| {
+        let reports = page.screen.as_ref().and_then(|s| s.keep_reports());
+        (page.curtain.watch(), reports)
+    });
     let mut response = page.stream(token, session.clone(), |mut to| async move {
+        let _watching = watching;
         let mut last = Vec::new();
         let mut sent = Instant::now();
         loop {
@@ -897,10 +898,8 @@ async fn video(
     let logins = page.desk.logins().clone();
     let is_undated = page.is_undated.clone();
     let mut viewer = screen.watch();
-    let watching = page.curtain.watch();
     let mut seen = page.curtain.seen.subscribe();
     page.stream(token, Some(session), |mut to| async move {
-        let _watching = watching;
         let mut needs_key = true;
         // Until a look says that they may be shown.
         let mut held = VecDeque::<VideoFrame>::new();

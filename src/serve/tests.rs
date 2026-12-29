@@ -4610,6 +4610,10 @@ impl Window {
     /// Reads what the page is told until it is what the test waits for.
     async fn until(&self, wanted: impl Fn(&Value) -> bool) -> Value {
         let mut answer = self.get("/live").send().await.unwrap();
+        Self::read_until(&mut answer, wanted).await
+    }
+
+    async fn read_until(answer: &mut reqwest::Response, wanted: impl Fn(&Value) -> bool) -> Value {
         let mut text = String::new();
         let read = async {
             loop {
@@ -4681,6 +4685,9 @@ async fn only_the_page_itself_can_use_the_page() {
     let policy = page.headers()["content-security-policy"].to_str().unwrap();
     assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
     assert!(policy.contains("default-src 'none'"), "{policy}");
+    assert!(policy.contains("script-src 'self'; style-src 'self'; img-src 'self' blob:;"));
+    assert!(policy.contains("connect-src 'self';"));
+    assert!(!policy.contains("unsafe-inline"));
     assert_eq!(page.headers()["cache-control"], "no-store");
 }
 
@@ -5049,10 +5056,17 @@ async fn a_waiting_picture_ends_on_take_close_or_expiry() {
     }
 }
 
+/// The test supplies the frames and the pretend iPhone reports the foreground.
+fn reporting_film(phone: &Fake) -> Film {
+    let film = Film::default();
+    film.hears(view::Screen::fronts(phone));
+    film
+}
+
 #[tokio::test]
 async fn a_new_view_skips_late_frames_from_before_it_started() {
-    let film = Film::default();
     let (phone, store) = (Fake::default(), temporary());
+    let film = reporting_film(&phone);
     store.update(|s| s.protected.clear()).unwrap();
     let desk = desk_for(&phone, store.clone());
     let screen = Arc::new(film.clone());
@@ -5083,8 +5097,8 @@ async fn a_new_view_skips_late_frames_from_before_it_started() {
 
 #[tokio::test]
 async fn nothing_goes_to_the_page_once_the_owner_took_the_iphone_back() {
-    let film = Film::default();
     let (phone, store) = (Fake::default(), temporary());
+    let film = reporting_film(&phone);
     let desk = desk_for(&phone, store.clone());
     let screen = Arc::new(film.clone());
     let window = window_showing(screen, Language::English, phone, store, desk).await;
@@ -5130,24 +5144,233 @@ async fn nothing_goes_to_the_page_once_the_owner_took_the_iphone_back() {
 }
 
 #[tokio::test]
+async fn a_still_uses_a_fresh_key_frame_and_a_slow_viewer_does_not_hold_up_a_tap() {
+    let (phone, store) = (Fake::default(), temporary());
+    store.update(|s| s.protected.clear()).unwrap();
+    let desk = desk_for(&phone, store.clone());
+    let film = reporting_film(&phone);
+    let screen = Arc::new(film.clone());
+    let window = window_showing(screen, Language::English, phone, store, desk).await;
+    let (connection, _) = connect(&window.store, Rights::ALL, "test");
+    let who = Caller {
+        connection,
+        app: "Test".into(),
+    };
+    let Answer::View(seen) = window.desk.submit(who.clone(), Order::Screenshot).await else {
+        panic!("no picture");
+    };
+    let looks = window.phone.looks();
+    let before = tokio::time::Instant::now();
+    let pictures = window.watch().await;
+    assert!(!film.is_watched());
+    let serve = async {
+        wait_while!(!film.is_watched());
+        let now = tokio::time::Instant::now();
+        let light = include_bytes!("view/pretend-light.h265").as_slice();
+        for (is_key, made, data) in [
+            (true, before, &[1][..]),
+            (false, now, &[2][..]),
+            (true, now, light),
+        ] {
+            film.show(VideoFrame {
+                is_key,
+                data: data.into(),
+                made: Some(made),
+                came: now,
+            });
+        }
+    };
+    let (still, ()) = tokio::join!(pictures.get("/still").send(), serve);
+    let still = still.unwrap();
+    assert_eq!(still.status(), 200);
+    assert_eq!(still.headers()["content-type"], "image/png");
+    assert_eq!(still.headers()["cache-control"], "no-store");
+    assert!(film.is_wanted(), "the foreground listener must stay open");
+    assert!(!film.is_watched());
+    assert_eq!(window.phone.looks(), looks);
+
+    // Leave the body unread and a second request waiting for a key frame.
+    // Neither may enter the worker or supersede the agent's capture.
+    let mut waiting = std::pin::pin!(pictures.get("/still").send());
+    let input = async {
+        wait_while!(!film.is_watched());
+        let tap = Order::Tap {
+            at: Point::new(0.25, 0.5).unwrap(),
+            press: Press::Once,
+            capture: seen.capture,
+            then: Then::Nothing,
+        };
+        assert_eq!(outcome(&window.desk.submit(who, tap).await), Outcome::Sent);
+    };
+    tokio::select! {
+        result = &mut waiting => panic!("still ended before the tap: {:?}", result.unwrap().status()),
+        () = input => {}
+    }
+    assert_eq!(window.phone.looks(), looks);
+    assert!(still.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    film.pause(true);
+    assert_eq!(waiting.await.unwrap().status(), 403);
+    film.pause(false);
+    wait_while!(film.is_wanted());
+}
+
+#[tokio::test]
+async fn stills_wait_for_a_live_unlocked_foreground_even_without_protected_apps() {
+    let (phone, store) = (Fake::default(), temporary());
+    store.update(|s| s.protected.clear()).unwrap();
+    let desk = desk_for(&phone, store.clone());
+    let film = Film::default();
+    let screen = Arc::new(film.clone());
+    let window = window_showing(screen, Language::English, phone, store, desk).await;
+    let activity = window.get("/live").send().await.unwrap();
+    assert!(!film.is_wanted());
+    let pictures = window.watch().await;
+    let request = async || {
+        let frames = async {
+            loop {
+                let now = tokio::time::Instant::now();
+                film.show(VideoFrame {
+                    is_key: true,
+                    data: include_bytes!("view/pretend-light.h265").as_slice().into(),
+                    made: Some(now),
+                    came: now,
+                });
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::select! {
+            reply = pictures.get("/still").send() => reply.unwrap(),
+            () = frames => unreachable!(),
+        }
+    };
+    let withheld = async || {
+        let reply = request().await;
+        assert_eq!(reply.status(), 404);
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+        assert!(reply.bytes().await.unwrap().is_empty());
+    };
+
+    // The video stream can be ready before the listener exists.
+    withheld().await;
+    let (reports, fronts) = tokio::sync::watch::channel(None);
+    film.hears(Some(fronts));
+    let report = |front| {
+        let now = tokio::time::Instant::now();
+        reports.send_replace(Some(crate::control::Heard {
+            front,
+            since: now,
+            asked: now,
+            moving_since: None,
+        }));
+    };
+    for front in [
+        Front::Hidden,
+        Front::Unclear("unknown".into()),
+        Front::Locked,
+    ] {
+        assert!(window.desk.may_show(Some(&front)).is_err());
+    }
+    report(Front::Home);
+    let reply = request().await;
+    assert_eq!(reply.status(), 200);
+    assert!(reply.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    report(Front::Locked);
+    window.until(|now| now["hidden"] == "locked").await;
+    drop(reports);
+    window.until(|now| now["hidden"] == "unclear").await;
+    withheld().await;
+
+    // Only a new listener reporting an unlocked foreground can resume pictures.
+    film.hears(view::Screen::fronts(&window.phone));
+    assert_eq!(request().await.status(), 200);
+    drop(pictures);
+    wait_while!(film.is_wanted());
+    drop(activity);
+}
+
+#[tokio::test]
+async fn the_live_view_keeps_hiding_pictures_between_still_requests() {
+    async fn check(reason: &str) {
+        let window = window().await;
+        window.store.update(|s| s.protected.clear()).unwrap();
+        let mut pictures = window.watch().await;
+        let reply = pictures.get("/still").send().await.unwrap();
+        assert_eq!(reply.status(), 200);
+        // The body may still be in transit after the old five-second grace period.
+        sleep(Duration::from_millis(5400)).await;
+        let _login = match reason {
+            "locked" => {
+                window.phone.show(Front::Locked);
+                None
+            }
+            "password" => Some(window.desk.logins().begin(&window.desk.screen_memory())),
+            _ => unreachable!(),
+        };
+        let hidden = Window::read_until(&mut pictures.live, |now| now["hidden"] == reason);
+        timeout(Duration::from_secs(2), hidden).await.unwrap();
+        drop(reply);
+    }
+    tokio::join!(check("locked"), check("password"));
+}
+
+#[tokio::test]
+async fn locking_hides_stills_even_without_a_protected_app() {
+    let window = window().await;
+    window.store.update(|s| s.protected.clear()).unwrap();
+    window.phone.show(Front::Locked);
+    let pictures = window.watch().await;
+    let (reply, now) = tokio::join!(
+        pictures.get("/still").send(),
+        window.until(|now| now["hidden"] == "locked"),
+    );
+    let reply = reply.unwrap();
+    assert_eq!(now["has_stills"], true);
+    assert_eq!(reply.status(), 404);
+    assert!(reply.bytes().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn protected_apps_are_not_on_the_page() {
+    async fn withheld(reply: reqwest::Response) {
+        assert_eq!(reply.status(), 404);
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+        assert!(reply.bytes().await.unwrap().is_empty());
+    }
+
     let bank = || "com.example.bank".to_owned();
     let window = window().await;
     window
         .store
         .update(|s| s.protected = [bank()].into())
         .unwrap();
-    let still = async || {
-        let pictures = window.watch().await;
-        pictures.get("/still").send().await.unwrap().status()
+    let visible = async || {
+        let mut pictures = window.watch().await;
+        // Wait for this view to hear about the safe foreground. The initial
+        // status can have no reason to hide yet and no report either.
+        Window::read_until(&mut pictures.live, |now| {
+            now["hidden"].is_null() && now["is_late"] == true
+        })
+        .await;
+        let request = async || pictures.get("/still").send().await.unwrap();
+        let began = std::time::Instant::now();
+        let mut reply = request().await;
+        // After a change the first key waits for both safety delays. If
+        // decoding misses the deadline, the page asks again in the same view.
+        if reply.status() == 404 && began.elapsed() >= view::STILL {
+            withheld(reply).await;
+            reply = request().await;
+        }
+        assert_eq!(reply.status(), 200);
+        assert_eq!(reply.headers()["content-type"], "image/png");
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+        assert!(reply.bytes().await.unwrap().starts_with(b"\x89PNG"));
+        assert_eq!(frame(&window, EVER).await, Some(1));
     };
-    assert_eq!(
-        (still().await.as_u16(), frame(&window, EVER).await),
-        (200, Some(1))
-    );
+    visible().await;
     let asks = Front::asked(Asks::Location);
-    for front in [Front::App(bank()), Front::Hidden, asks] {
+    for front in [Front::App(bank()), Front::Hidden, asks, Front::Locked] {
         let why = match front {
+            Front::Locked => "locked",
             Front::Hidden => "unclear",
             Front::Unclear(_) => "ios_asks",
             _ => "protected",
@@ -5160,15 +5383,12 @@ async fn protected_apps_are_not_on_the_page() {
             timeout(SOON, first_frame(&mut video)),
             window.until(|now| now["hidden"] == why),
         );
-        assert_eq!(still.unwrap().status(), 404);
+        withheld(still.unwrap()).await;
         assert!(frame.is_err());
         assert_eq!(now["has_picture"], true);
     }
     window.phone.show(Front::Home);
-    assert_eq!(
-        (still().await.as_u16(), frame(&window, EVER).await),
-        (200, Some(1))
-    );
+    visible().await;
 
     // It comes to the front while someone watches.
     let pictures = window.watch().await;

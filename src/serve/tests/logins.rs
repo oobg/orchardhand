@@ -313,7 +313,7 @@ async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
     let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
     store.update(|s| s.protected.clear()).unwrap();
     slow_keys(&phone, Duration::from_millis(100));
-    let film = Film::default();
+    let film = reporting_film(&phone);
     let (screen, desk) = (Arc::new(film.clone()), both.desk.clone());
     let window = window_showing(screen, Language::English, phone, store, desk).await;
     both.ask(Request::Screen).await;
@@ -392,8 +392,8 @@ async fn the_page_hears_the_size_of_the_screen_once_there_was_a_picture() {
     let window = window_showing(screen, Language::English, phone.clone(), store, desk).await;
     let pictures = window.watch().await;
     let mut video = pictures.get("/video").send().await.unwrap();
-    let still = crate::serve::view::Screen::still(&phone).unwrap();
-    film.has_size_of(&still);
+    let still = include_bytes!("../view/pretend-light.png");
+    film.has_size_of(still);
     // Something has to come from the iPhone before the page is told.
     film.show(VideoFrame {
         is_key: false,
@@ -425,6 +425,8 @@ async fn no_still_picture_comes_out_while_a_password_is_typed() {
         let pictures = window.watch().await;
         let still = pictures.get("/still").send().await.unwrap();
         assert_eq!(still.status(), 404);
+        assert_eq!(still.headers()["cache-control"], "no-store");
+        assert!(still.bytes().await.unwrap().is_empty());
         vault.agree();
     });
     assert_eq!(answer.outcome, Ending::Sent);
