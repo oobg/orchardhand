@@ -532,8 +532,9 @@ pub(super) struct Worker<C: Connect> {
     prepared_view: Option<snapshot::View>,
     // Veto only, while a batch tap has no prepared view.
     pending_tap: Option<batch::TapEvents>,
-    // Only while sending a Calculator row. A video change vetoes its points.
-    row_layout: Option<row::Layout>,
+    /// A successful one-screen sequence may be followed by one result request.
+    /// No tree or point is retained for it.
+    sequence_end: Option<(Expect, Option<snapshot::View>)>,
     // A veto only. A field that silently replaced the last button at the
     // same point needs a new choice after the reader has seen that change.
     last_button: Option<(String, Front, tree::Place)>,
@@ -695,7 +696,7 @@ impl<C: Connect> Worker<C> {
             earliest_dump: None,
             prepared_view: None,
             pending_tap: None,
-            row_layout: None,
+            sequence_end: None,
             trust_events: false,
             app_label: None,
             button: None,
@@ -1026,6 +1027,7 @@ impl<C: Connect> Worker<C> {
         self.reading_view = None;
         self.earliest_dump = None;
         self.app_label = None;
+        self.sequence_end = None;
         self.button = None;
         self.prepared_view = None;
         self.last_button = None;
@@ -1240,6 +1242,7 @@ impl<C: Connect> Worker<C> {
             self.lift_held().await;
         }
         let sample = self.sample.take();
+        let sequence_end = self.sequence_end.take();
         self.prepared_view = None;
         self.pending_tap = None;
         self.trust_events = false;
@@ -1302,9 +1305,12 @@ impl<C: Connect> Worker<C> {
                 self.trust_events = check.is_none() && snapshot::eligible(&how);
                 let read = how.clone();
                 let began = Instant::now();
-                let reading = match check {
-                    Some(check) => self.read_shown(how, None, Some(check)).await,
-                    None => self.read(how, sample).await,
+                let reading = match (check, sequence_end) {
+                    (Some(check), _) => self.read_shown(how, None, Some(check)).await,
+                    (None, Some(end)) if how.is_result && !how.quick && !how.is_part => {
+                        self.read_sequence_result(how, end).await
+                    }
+                    _ => self.read(how, sample).await,
                 };
                 let tree = reading.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
@@ -1436,9 +1442,9 @@ impl<C: Connect> Worker<C> {
                 self.release().await;
                 self.finish(result, tx).await;
             }
-            Ask::Batch(batch, tracks, tx) => {
+            Ask::Batch(batch, tracks, sequence, tx) => {
                 self.tracks = tracks;
-                Box::pin(self.batch(batch, tx)).await;
+                Box::pin(self.batch(batch, sequence, tx)).await;
                 self.button = None;
                 self.snapshot = None;
             }
@@ -1669,6 +1675,51 @@ impl<C: Connect> Worker<C> {
     }
 
     // --- Reading ---
+
+    /// Let the last key finish drawing before starting the identifier scan.
+    /// Use the live app for the opening check and one independent process
+    /// list at the end. A changed screen fails this look without retrying.
+    async fn read_sequence_result(
+        &mut self,
+        how: Read,
+        (expect, view): (Expect, Option<snapshot::View>),
+    ) -> Result<(Tree, Option<Front>), Unread> {
+        self.keep_out = how.keep_out.clone();
+        self.trust_events = true;
+        self.may_show().map_err(Unread::Refused)?;
+        self.check_news()?;
+        if let Some(up) = self.last_up
+            && self.scene().is_some()
+        {
+            // Feedback may already be visible at lift, before the usual
+            // earliest response time. Do not wait for a second change.
+            self.hold(PICTURE_AFTER.saturating_sub(up.elapsed()))
+                .await
+                .map_err(Unread::Refused)?;
+            if self.scene().is_some_and(|scene| !scene.is_still) {
+                self.until_drawn(up + BEFORE_CAPTURE)
+                    .await
+                    .map_err(Unread::Refused)?;
+            }
+        }
+        self.check_news()?;
+        if view.is_some() && self.monitored() != view {
+            return Err(Unread::Refused(Reason::ScreenMoved));
+        }
+        let read = self.read_watched(&how).await?;
+        if !read.tree.has_ended() {
+            return Err(Unread::CleanupUnconfirmed);
+        }
+        if read.front.as_ref().is_none_or(|f| !is_expected(f, &expect))
+            || view.is_some() && self.monitored() != view
+        {
+            return Err(Unread::Refused(Reason::ScreenMoved));
+        }
+        if !read.is_sure {
+            return Err(Unread::Refused(Reason::KeptChanging));
+        }
+        Ok((read.tree, read.front))
+    }
 
     /// Like [`Self::read_tree`]. What an input did may still change on its way, so this
     /// watches as long as [`Self::picture_of_result`], and also reads again only once.
@@ -1957,6 +2008,7 @@ impl<C: Connect> Worker<C> {
         });
         let mut unchanged = false;
         let after = if self.trust_events
+            && !how.is_result
             && !root_changed
             && monitor.is_some()
             && let Some(view) = self.monitored_screen()
@@ -1996,6 +2048,9 @@ impl<C: Connect> Worker<C> {
             {
                 return Err(moved());
             }
+            // A sequence result has the same coverage plus a direct
+            // closing answer, even on a device with no video.
+            unchanged |= how.is_result && self.trust_events && live.as_ref() == Some(&old);
             unchanged &= old.layout == new.layout;
             self.reading_view = unchanged.then_some(new);
             self.app_label = Some((old.source, old.app_changes, label));
@@ -2813,15 +2868,25 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    /// Record a contact without consulting video during a row.
+    fn note_down(&mut self) -> Watched {
+        let down = Instant::now();
+        if self.reached.is_none() {
+            self.last_down.send_replace(Some(down));
+        }
+        Watched {
+            changes: None,
+            down,
+            is_clear: false,
+        }
+    }
+
     /// Look at the screen stream right before a touch.
     fn watch(&mut self, before: Option<&Screen>) -> Watched {
         let changes = self.device.as_mut().and_then(Device::changes);
         let scene = changes.as_ref().map(|c| *c.borrow()).unwrap_or_default();
         let is_clear = self.is_clear(scene);
-        let down = Instant::now();
-        if self.reached.is_none() {
-            self.last_down.send_replace(Some(down));
-        }
+        let down = self.note_down().down;
         if self.tracks.batch.is_some() {
             // An older capture can authorize a tap even when the current
             // reading is empty or cannot tell whether the app is covered.
@@ -3180,9 +3245,6 @@ impl<C: Connect> Worker<C> {
         // Check after the permit callback, before the first down. Never
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
-        if !self.row_is_current() {
-            return Err(Reason::Interrupted);
-        }
         let latest = self.device.as_ref().and_then(Device::front_revision);
         // Pin the counter even if the first process list is still in flight.
         // Keep checking it through permission and the next actual down.
@@ -3774,6 +3836,11 @@ impl<C: Connect> Worker<C> {
         (began, changes): (Instant, Option<Changes>),
         expect: &mut Option<Expect>,
     ) -> Result<Shown, Reason> {
+        // A partial dump can also be missing elements or the app root.
+        // Neither condition may turn a failed stop into a retryable miss.
+        if !tree.has_ended() {
+            return Err(unread_to_tap(Unread::CleanupUnconfirmed));
+        }
         let arrived = Instant::now();
         // Otherwise nobody knows what was read.
         let front = front.ok_or(Reason::Moved)?;
@@ -3788,10 +3855,6 @@ impl<C: Connect> Worker<C> {
         self.lacks_ids = tree.missing == ["identifier"];
         if !tree.complete {
             return Err(Reason::Incomplete);
-        }
-        if !tree.has_ended() {
-            let why = Unread::CleanupUnconfirmed.to_string();
-            return Err(Reason::NoScreen(Fault::Failed(why)));
         }
         Ok(Shown {
             monitored: false,
@@ -3838,13 +3901,12 @@ impl<C: Connect> Worker<C> {
     /// Only upright readings have made it this far. Ask independently of the
     /// stream, which can miss a turn. Never use an answer from before arming
     /// finished to authorize a touch.
-    async fn ready_for_reading(
+    async fn arm_and_turn(
         &mut self,
-        how: &Read,
         expect: &Expect,
         press: Press,
         said: Option<&told::Said>,
-    ) -> Result<Option<Report>, Reason> {
+    ) -> Result<Option<Reason>, Reason> {
         let (send, ready) = oneshot::channel();
         let asking = self
             .device
@@ -3858,7 +3920,17 @@ impl<C: Connect> Worker<C> {
         };
         let (_, answer) = tokio::try_join!(prepare, async { Ok(asking.await) })?;
         self.go_on()?;
-        let Some(reason) = turned(answer) else {
+        Ok(turned(answer))
+    }
+
+    async fn ready_for_reading(
+        &mut self,
+        how: &Read,
+        expect: &Expect,
+        press: Press,
+        said: Option<&told::Said>,
+    ) -> Result<Option<Report>, Reason> {
+        let Some(reason) = self.arm_and_turn(expect, press, said).await? else {
             return Ok(None);
         };
         // Keep the refusal even if the screen turns back or cannot be read.

@@ -8,17 +8,9 @@ use crate::control::{Batch, PickRow, RowReport, Step, Stopped, TapRow, When, bat
 
 /// What is tapped, in this order, and on which reading.
 struct Row {
-    keys: Arc<[(tree::Element, Point)]>,
+    keys: Vec<(tree::Element, Point)>,
     expect: Expect,
     ground: Ground,
-}
-
-pub(super) struct Layout {
-    keys: Arc<[(tree::Element, Point)]>,
-    how: Read,
-    began: Instant,
-    checked_at: usize,
-    video: Option<(Scene, Changes)>,
 }
 
 /// How long each part took.
@@ -38,7 +30,7 @@ impl<C: Connect> Worker<C> {
         let mut taps = batch_begun(input);
         let mut unsure = None;
         let mut sent = false;
-        match self.ready_row(&row, &mut pick, &mut times).await {
+        match self.ready_row(&row, &mut pick, &mut times, false).await {
             Err(reason) => {
                 let refused = self.explain(Err(reason)).await;
                 taps.stopped = Some(Stopped {
@@ -59,7 +51,6 @@ impl<C: Connect> Worker<C> {
                 let mut run = Run::on(ready.ground, ready.expect.clone());
                 let (first_tap, all) = (Instant::now(), (0, row.count));
                 Box::pin(self.quick(&mut batch, all, &mut run, &mut taps)).await;
-                self.row_layout = None;
                 times.push(("taps", first_tap.elapsed()));
                 sent = run.sent;
                 if taps.stopped.is_none() {
@@ -88,12 +79,71 @@ impl<C: Connect> Worker<C> {
         });
     }
 
+    /// Resolve the whole command before the first contact. Only the points
+    /// survive into the input loop. Keep the original steps for the gate.
+    pub(super) async fn ready_sequence(
+        &mut self,
+        steps: &[Step],
+        expect: Expect,
+    ) -> Result<(Ground, Vec<Point>), Reason> {
+        self.show_keyboard().await;
+        self.trust_events = true;
+        let mut picks = Vec::with_capacity(steps.len());
+        for step in steps {
+            let Step::TapRead { pick, .. } = step else {
+                return Err(Reason::Invalid("expected a named tap".into()));
+            };
+            picks.push(pick.clone());
+        }
+        let row = TapRow {
+            count: picks.len(),
+            how: Read {
+                reader: picks[0].1.into(),
+                keep_out: self.keep_out.clone(),
+                quick: true,
+                ..Read::default()
+            },
+            expect: Some(expect),
+            retry_after: false,
+            halt: self.halt.clone(),
+        };
+        let mut select: PickRow = Box::new(move |tree, _| {
+            picks
+                .iter()
+                .map(|pick| {
+                    let id = pick.0(tree).map_err(|_| "not every button is on this screen")?;
+                    let element = tree
+                        .elements
+                        .iter()
+                        .find(|e| e.id == id)
+                        .ok_or("no such button")?;
+                    if pick.1 != picks[0].1 || !snapshot::reusable(tree, element) {
+                        return Err("this target needs a fresh reading of its own".into());
+                    }
+                    Ok(id)
+                })
+                .collect()
+        });
+        let ready = self
+            .ready_row(&row, &mut select, &mut Vec::new(), true)
+            .await?;
+        let points: Vec<_> = ready.keys.into_iter().map(|(_, point)| point).collect();
+        if points
+            .iter()
+            .any(|point| point.y() < crate::control::TOP_EDGE)
+        {
+            return Err(Reason::OffLimits);
+        }
+        Ok((ready.ground, points))
+    }
+
     /// Everything before the first tap, like for a tap by name.
     async fn ready_row(
         &mut self,
         row: &TapRow,
         pick: &mut PickRow,
         times: &mut Times,
+        sequence: bool,
     ) -> Result<Row, Reason> {
         self.is_settled()?;
         let most = self.limits.batch_steps;
@@ -105,7 +155,9 @@ impl<C: Connect> Worker<C> {
         let mut expect = row.expect.clone();
         self.keep_out = row.how.keep_out.clone();
         let mut began = Instant::now();
-        if self.trust_events
+        if self.prepared_view.is_some() {
+            self.check_prepared_view()?;
+        } else if self.trust_events
             && let (Some(view), Some(expect)) = (self.monitored(), &expect)
         {
             self.may_show()?;
@@ -129,12 +181,28 @@ impl<C: Connect> Worker<C> {
             times.push(("get ready", began.elapsed()));
             began = Instant::now();
         }
+        if sequence && self.prepared_view.is_none() {
+            let revision = self.device.as_ref().and_then(Device::front_revision);
+            self.track_tap_events(revision.as_ref())?;
+        }
         let mut shown = match self.keypad_reading(&row.how, &mut expect) {
             Some(shown) => shown,
             None => self.read_to_tap(&row.how, &mut expect).await?,
         };
         times.push(("read keys", began.elapsed()));
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
+        if self.prepared_view.is_none() && self.armed_at.is_some() {
+            if shown.monitored {
+                self.prepared_view = self.reading_view.clone();
+            } else if sequence && let Some(view) = self.monitored() {
+                // The first listener may start during the scan. Both direct
+                // checks must agree and no intervening event is allowed.
+                let revision = self.device.as_ref().and_then(Device::front_revision);
+                self.track_tap_events(revision.as_ref())?;
+                self.judge(view.front.clone(), &expect)?;
+                self.prepared_view = Some(view);
+            }
+        }
         let says = shown.tree.says();
         let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
         let mut readings = 1;
@@ -142,12 +210,12 @@ impl<C: Connect> Worker<C> {
             let points = keys.iter().map(|key| shown.tree.point_of(key));
             let points = points.collect::<Result<Vec<_>, _>>()?;
             began = Instant::now();
-            let known = if self.prepared_view.is_some() {
-                if let Some(report) = self
-                    .ready_for_reading(&row.how, &expect, Press::Once, None)
+            let known = if sequence || self.prepared_view.is_some() {
+                if let Some(reason) = self
+                    .arm_and_turn(&expect, Press::Once, shown.said.as_ref())
                     .await?
                 {
-                    return Err(report.reason.unwrap_or(Reason::OrientationUnknown));
+                    return Err(reason);
                 }
                 self.check_prepared_view()?;
                 Instant::now()
@@ -164,32 +232,18 @@ impl<C: Connect> Worker<C> {
             self.stay_in(&expect);
             self.go_on()?;
             times.push(("get ready", began.elapsed()));
-            if self.may_go(&shown, readings) {
+            if ((sequence || shown.monitored) && self.prepared_view.is_some())
+                || self.may_go(&shown, readings)
+            {
                 let read = shown.began;
-                let keys: Arc<[_]> = keys.into_iter().zip(points).collect();
-                if self.trust_events {
-                    // Keep the stream from the reading. A different stream
-                    // or motion since then cannot attest to these points.
-                    let video = shown.changes.and_then(|changes| {
-                        let scene = *changes.borrow();
-                        (scene.is_still && scene.last_moved().is_none_or(|at| at < read))
-                            .then_some((scene, changes))
-                    });
-                    self.row_layout = Some(Layout {
-                        keys: keys.clone(),
-                        how: row.how.clone(),
-                        began: read,
-                        checked_at: 0,
-                        video,
-                    });
-                }
+                let keys = keys.into_iter().zip(points).collect();
                 return Ok(Row {
                     keys,
                     expect,
                     ground: Ground { read, known },
                 });
             }
-            if readings == TAP_READINGS {
+            if sequence || readings == TAP_READINGS {
                 return Err(Reason::Moved);
             }
             began = Instant::now();
@@ -204,51 +258,6 @@ impl<C: Connect> Worker<C> {
             }
             readings += 1;
         }
-    }
-
-    pub(super) fn row_is_current(&mut self) -> bool {
-        let Some(layout) = self.row_layout.take() else {
-            return true;
-        };
-        let reuse = (layout.checked_at != self.tracks.current).then_some(layout.began);
-        let same = !self.is_flickering() && self.same_video(reuse, &layout.video);
-        self.row_layout = Some(layout);
-        same
-    }
-
-    /// A redraw might only affect the display, but video alone cannot say
-    /// that. Recheck the remaining keys before using the planned points.
-    pub(super) async fn recheck_row(&mut self, expect: &Expect) -> Result<(), Reason> {
-        if self.row_is_current() {
-            return Ok(());
-        }
-        let mut layout = self.row_layout.take().ok_or(Reason::Moved)?;
-        for _ in 0..TAP_READINGS {
-            self.check_prepared_view()?;
-            let before = Some(self.watched_still().ok_or(Reason::Moved)?);
-            let shown = self
-                .read_to_tap(&layout.how, &mut Some(expect.clone()))
-                .await?;
-            self.check_prepared_view()?;
-            for (key, point) in &layout.keys[self.tracks.current..] {
-                let mut matches = shown.tree.elements.iter().filter(|e| e.is_still(key));
-                let found = matches.next().ok_or(Reason::KeysMoved)?;
-                if matches.next().is_some() || shown.tree.point_of(found)? != *point {
-                    return Err(Reason::KeysMoved);
-                }
-            }
-            // A delayed frame can land during the scan. Retry only the
-            // reading, never a contact or a change of listener.
-            if !self.same_video(None, &before) {
-                continue;
-            }
-            layout.began = shown.began;
-            layout.checked_at = self.tracks.current;
-            layout.video = before;
-            self.row_layout = Some(layout);
-            return Ok(());
-        }
-        Err(Reason::Moved)
     }
 
     /// Whether everything is where it was tapped.

@@ -115,7 +115,7 @@ fn name(request: &Request) -> String {
     let kind = match request {
         // Not the text only to learn that it is one.
         Request::Type { .. } | Request::TypeRead { .. } => return "type".into(),
-        Request::Batch { .. } => return "batch".into(),
+        Request::Batch { .. } | Request::Taps { .. } => return "batch".into(),
         // Not the steps only to learn what it is.
         Request::CheckRun { .. } => return "check_run".into(),
         Request::Keys { .. } => return "keys".into(),
@@ -258,7 +258,10 @@ impl Desk {
         if let Err(why) = request.check_size() {
             return refused(why);
         }
-        if let Request::Batch { steps, .. } | Request::CheckRun { steps, .. } = request {
+        if let Request::Batch { steps, .. }
+        | Request::Taps { steps, .. }
+        | Request::CheckRun { steps, .. } = request
+        {
             let (least, most) = (at_least(steps, &self.limits), batch_time());
             if least > most {
                 return refused(Why::new(

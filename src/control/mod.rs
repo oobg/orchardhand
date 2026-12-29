@@ -2011,7 +2011,7 @@ enum Ask {
     PasswordField(Expect, oneshot::Sender<Result<(), Reason>>),
     CheckPasswordField(Expect, oneshot::Sender<Result<Option<Unsure>, Reason>>),
     Password(Expect, Secret, bool, oneshot::Sender<Report>),
-    Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
+    Batch(Batch, Tracks, bool, oneshot::Sender<BatchReport>),
     CheckBatch(Batch, bool, oneshot::Sender<Result<CheckReport, Reason>>),
 }
 
@@ -2787,9 +2787,20 @@ impl Control {
 
     /// Several steps without coming back to the caller in between.
     pub async fn batch(&self, batch: Batch) -> BatchReport {
+        self.run_batch(batch, false).await
+    }
+
+    /// Resolve all names on one screen, then tap the planned points. The
+    /// only other allowed step is an initial launch. Use `batch` instead
+    /// when a step navigates to a different screen.
+    pub async fn tap_sequence(&self, batch: Batch) -> BatchReport {
+        self.run_batch(batch, true).await
+    }
+
+    async fn run_batch(&self, batch: Batch, sequence: bool) -> BatchReport {
         let tracks = self.queue_batch(&batch);
         let input = tracks.batch.as_ref().map(|track| track.input);
-        self.ask(|tx| Ask::Batch(batch, tracks, tx))
+        self.ask(|tx| Ask::Batch(batch, tracks, sequence, tx))
             .await
             .unwrap_or_else(|(begun, reason)| batch_failed(input, failed(begun, reason)))
     }
