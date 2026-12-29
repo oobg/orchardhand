@@ -4,9 +4,37 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, CheckReport, Condition, Next, Picker, Step, Stopped, Unpicked, Unsure,
-    batch_begun, event::Evidence, tree::Tapped,
+    Batch, BatchReport, CheckReport, Condition, FrontRevision, Next, Picker, Step, Stopped,
+    Unpicked, Unsure, batch_begun, event::Evidence, tree::Tapped,
 };
+
+/// The listener may not even have a channel when the first finger goes down.
+pub(super) struct TapEvents {
+    source: Option<u64>,
+    app_changes: u64,
+}
+
+impl<C: Connect> Worker<C> {
+    /// A listener that appears mid-contact can join only with a clean log.
+    /// Once observed, its identity and event count must both stay fixed.
+    pub(super) fn track_tap_events(
+        &mut self,
+        revision: Option<&FrontRevision>,
+    ) -> Result<(), Reason> {
+        let source = revision.map(|r| r.source);
+        let app_changes = revision.map_or(0, |r| r.app_changes);
+        if let Some(old) = &self.pending_tap
+            && (old.app_changes != app_changes || (old.source.is_some() && old.source != source))
+        {
+            return Err(Reason::Interrupted);
+        }
+        self.pending_tap = Some(TapEvents {
+            source,
+            app_changes,
+        });
+        Ok(())
+    }
+}
 
 /// What a [`Picker`] found right before a text.
 enum Chosen {
@@ -132,6 +160,8 @@ pub(super) struct Run {
     turns: Option<Turns>,
     /// Set when all steps are taps on points of one reading.
     pub ground: Option<Ground>,
+    /// Never resume a chain of monitored taps after loss of continuity.
+    consecutive: Option<snapshot::View>,
     gate: Option<Arc<dyn Gate>>,
 }
 
@@ -158,6 +188,7 @@ impl Run {
             holds: None,
             turns: None,
             ground: None,
+            consecutive: None,
             gate: batch.gate.clone(),
         }
     }
@@ -175,6 +206,7 @@ impl Run {
             holds: None,
             turns: None,
             ground: Some(ground),
+            consecutive: None,
             gate: None,
         }
     }
@@ -399,6 +431,18 @@ impl<C: Connect> Worker<C> {
             let row_ends = row_ends.into_iter().flatten().filter(|at| *at > i);
             let end = row_ends.min().unwrap_or(count);
             let quick = self.quick_steps(&batch.steps[i..end]);
+            if !matches!(
+                batch.steps[i],
+                Step::TapRead {
+                    press: Press::Once,
+                    ..
+                }
+            ) {
+                run.consecutive = None;
+                self.pending_tap = None;
+                self.button = None;
+                self.snapshot = None;
+            }
             if quick > 1 {
                 run.last = i + quick == count && run.turns.is_none();
                 // Boxed, because the futures of all steps together are large.
@@ -1165,6 +1209,12 @@ impl<C: Connect> Worker<C> {
                 // Any app may be in front, but not the lock screen.
                 let fallback = Expect::App(app.app.clone());
                 let report = self.open(app, run.gate.as_deref()).await?;
+                // Only a successful arm and matching launch confirmation
+                // can supply the first named tap's live touch service.
+                run.consecutive = self
+                    .prepared_view
+                    .take()
+                    .filter(|view| Some(&view.front) == report.front.as_ref());
                 run.expect = Some(match &report.front {
                     Some(Front::App(opened)) => Expect::App(opened.clone()),
                     _ => fallback,
@@ -1379,12 +1429,20 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Report, Reason> {
         // The keyboard on the screen moves everything when it comes back.
         self.show_keyboard().await;
-        if run.sent {
+        let quick = !run.before_text;
+        let trust = quick && press == Press::Once && self.reached.is_none();
+        let previous = run.consecutive.take();
+        if self.pending_tap.is_some() {
+            let revision = self.device.as_ref().and_then(Device::front_revision);
+            self.track_tap_events(revision.as_ref())?;
+        }
+        let monitored = trust && self.monitored().is_some();
+        if run.sent && !monitored {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
         let until = Instant::now() + self.limits.settle;
         // One reading then also says whether the field is for a password.
-        let quick = !run.before_text;
+        let reader = pick.1;
         let mut without_ids = 0;
         loop {
             self.go_on()?;
@@ -1417,6 +1475,7 @@ impl<C: Connect> Worker<C> {
                     // Reading takes over the list.
                     keep_out: self.keep_out.clone(),
                     quick,
+                    reader: reader.into(),
                     ..Read::default()
                 },
                 seen: None,
@@ -1424,9 +1483,35 @@ impl<C: Connect> Worker<C> {
                 press,
                 wait,
             };
+            self.trust_events = trust;
+            if let Some(old) = &previous {
+                let now = self.monitored().ok_or(Reason::Interrupted)?;
+                if old.source != now.source
+                    || old.app_changes != now.app_changes
+                    || old.front != now.front
+                {
+                    return Err(Reason::Interrupted);
+                }
+                // The preceding tap already armed the same live touch service.
+                self.prepared_view = (trust && old == &now).then_some(now);
+            }
             let result = self
                 .tap_read(tap, super::Pick::new(choose), Act::Press)
                 .await;
+            let view = self.prepared_view.take();
+            self.trust_events = false;
+            // Only the view checked before down can take over from the
+            // event counter. An answer after lift could hide a round trip.
+            if matches!(&result, Ok(r) if r.outcome == Outcome::Sent) {
+                if view.is_some() {
+                    self.pending_tap = None;
+                }
+                run.consecutive = view;
+            }
+            if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent && r.reason.is_none() && r.front_changed == Some(false))
+            {
+                self.button = None;
+            }
             let chosen = {
                 let mut chosen = chosen.lock().unwrap_or_else(PoisonError::into_inner);
                 std::mem::replace(&mut *chosen, Chosen::Nothing)

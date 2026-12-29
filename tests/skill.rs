@@ -28,7 +28,7 @@ const TYPED: &str = "hunter2";
 fn page(things: &[(&str, u64)]) -> RawTree {
     let thing = |(i, (name, traits)): (usize, &(&str, u64))| RawElement {
         name: Some((*name).into()),
-        frame: Some([20.0, 50.0 * i as f64, 300.0, 40.0]),
+        frame: Some([20.0, 80.0 + 50.0 * i as f64, 300.0, 40.0]),
         traits: Some(*traits),
         ..RawElement::default()
     };

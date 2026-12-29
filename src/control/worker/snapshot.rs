@@ -5,7 +5,15 @@ use super::*;
 
 pub(super) struct Button {
     pub screen: Snapshot,
-    pub id: String,
+    /// None before the first tap on a screen delivered to this reader.
+    pub id: Option<String>,
+}
+
+/// A launch confirmation may start one AX scan, never authorize a touch.
+pub(super) struct Opening {
+    front: Front,
+    asked: Instant,
+    revision: Option<(u64, u64)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -38,6 +46,8 @@ fn public_copy(tree: &Tree) -> Option<Tree> {
     for e in &tree.elements {
         if e.kind.is_field()
             || e.kind == tree::Kind::Key
+                && !crate::elements::calculator_key(tree, e)
+                && !crate::elements::calculator_extra(tree, e)
             || e.value_status == tree::ValueStatus::Withheld && e.value.is_some()
             || e.withheld.iter().any(|what| match *what {
                 "name" => e.name.is_some(),
@@ -61,9 +71,92 @@ impl Snapshot {
     fn matches(&self, how: &Read) -> bool {
         eligible(how) && self.reader == how.reader && self.keep_out == how.keep_out
     }
+
+    pub(super) fn delivered(&self) -> bool {
+        self.tree.told.is_set()
+    }
+}
+
+pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
+    (picked.kind == tree::Kind::Button || crate::elements::calculator_key(tree, picked))
+        && picked.name.is_some()
+        && !is_read_twice(tree, picked, true)
+        && !tree
+            .elements
+            .iter()
+            .any(|e| !e.withheld.is_empty() || e.value_status == tree::ValueStatus::Withheld)
 }
 
 impl<C: Connect> Worker<C> {
+    fn revision(&self) -> Option<(u64, u64)> {
+        let rev = self.device.as_ref()?.front_revision()?;
+        Some((rev.source, rev.changes))
+    }
+
+    pub(super) fn note_opening(&mut self, front: &Front) {
+        if let Some((seen, asked)) = &self.front
+            && seen == front
+            && self.last_input.is_some_and(|last| *asked >= last)
+        {
+            self.opened = Some(Opening {
+                front: front.clone(),
+                asked: *asked,
+                revision: self.revision(),
+            });
+        }
+    }
+
+    pub(super) fn opening_answer(&mut self) -> Option<(Front, Instant)> {
+        let opened = self.opened.take()?;
+        if !self.trust_events
+            || self.look_after.is_some()
+            || opened.asked.elapsed() > WHILE_OPENING
+            || opened.revision != self.revision()
+            || self
+                .news()
+                .is_some_and(|h| h.front != opened.front || h.moving_since.is_some())
+            || self.device.as_ref()?.front_revision().is_some_and(|rev| {
+                rev.unclear
+                    || rev.provisional
+                    || rev
+                        .last
+                        .as_deref()
+                        .is_some_and(|last| last != &opened.front)
+            })
+        {
+            return None;
+        }
+        Some((opened.front, opened.asked))
+    }
+
+    /// The listener can finish its first process list while AX is reading.
+    /// Require a heartbeat before the dump and an uninterrupted generation
+    /// from submission through reconciliation, with the same foreground.
+    pub(super) fn reconciled_during_read(
+        &mut self,
+        start: crate::control::FrontRevision,
+        before: &Front,
+    ) -> Option<View> {
+        // Only a first publication can qualify. A previous baseline lost
+        // to a touch, switch or gap needs fresh evidence after that event.
+        if !matches!(before, Front::App(_))
+            || start.screen.is_some()
+            || start.last.is_some()
+            || start.gaps != 0
+            || start.unclear
+            || start.provisional
+        {
+            return None;
+        }
+        let now = self.device.as_ref()?.front_revision()?;
+        if now.first_beat?.0 > self.earliest_dump? {
+            return None;
+        }
+        self.monitored().filter(|view| {
+            view.front == *before && view.source == start.source && view.layout == start.changes
+        })
+    }
+
     /// The first text read starts the listener itself. Its first heartbeat
     /// must predate the data, and nothing may have changed since. This only
     /// nominates a candidate. Delivery requires the reconciled live view.
@@ -134,23 +227,33 @@ impl<C: Connect> Worker<C> {
             return false;
         }
         let now = self.monitored_screen();
-        let changes = self.device.as_mut().and_then(Device::changes);
-        if now.as_ref() != Some(&cached.view) {
-            return false;
-        }
-        match (&cached.video, changes) {
+        now.as_ref() == Some(&cached.view) && self.same_video(Some(cached.began), &cached.video)
+    }
+
+    /// A fresh selection needs an unchanged scene through permission.
+    /// Reusing one across inputs also requires continuous, dated coverage.
+    pub(super) fn same_video(
+        &mut self,
+        reuse_since: Option<Instant>,
+        video: &Option<(Scene, Changes)>,
+    ) -> bool {
+        match (video, self.device.as_mut().and_then(Device::changes)) {
             (None, None) => true,
             (Some((scene, old)), Some(rx)) => {
-                let Some((from, through)) = self.device.as_ref().and_then(Device::video_span)
-                else {
-                    return false;
-                };
+                // Video cannot distinguish a display redraw from a moved key.
                 old.same_channel(&rx)
                     && rx.has_changed().is_ok()
                     && *rx.borrow() == *scene
-                    && from <= cached.began
-                    && through >= cached.began
-                    && through.elapsed() <= PICTURE_AFTER
+                    && reuse_since.is_none_or(|began| {
+                        self.device
+                            .as_ref()
+                            .and_then(Device::video_span)
+                            .is_some_and(|(from, through)| {
+                                from <= began
+                                    && through >= began
+                                    && through.elapsed() <= PICTURE_AFTER
+                            })
+                    })
             }
             _ => false,
         }
@@ -162,23 +265,64 @@ impl<C: Connect> Worker<C> {
         self.view_is_current(&button.screen)
     }
 
+    pub(super) fn keypad_reading(
+        &mut self,
+        how: &Read,
+        expect: &mut Option<Expect>,
+    ) -> Option<Shown> {
+        let cached = self.snapshot.take()?;
+        if self.prepared_view.is_none()
+            || !cached.matches(how)
+            || !cached.delivered()
+            || cached.began.elapsed() > self.limits.seen
+            || !self.view_is_current(&cached)
+            || cached
+                .tree
+                .elements
+                .iter()
+                .any(|e| !e.withheld.is_empty() || e.value_status == tree::ValueStatus::Withheld)
+        {
+            return None;
+        }
+        let mut shown = self
+            .fit_to_tap(
+                (cached.tree, Some(cached.view.front), None),
+                (cached.began, cached.video.map(|(_, changes)| changes)),
+                expect,
+            )
+            .ok()?;
+        shown.monitored = true;
+        Some(shown)
+    }
+
     pub(super) fn repeat_point(
         &mut self,
-        button: &Button,
+        button: &mut Button,
         how: &Read,
         pick: &mut Pick,
-    ) -> Option<Point> {
+    ) -> Option<(Point, tree::Place)> {
         if !button.screen.matches(how) || !self.can_repeat(button) {
             return None;
         }
-        // Re-run the caller's selector and all geometry checks. A different
-        // choice, even in the same view, needs its own fresh reading.
+        // Always re-run the selector, risk and geometry checks. Only a
+        // complete Calculator pad can change keys between consecutive taps.
         let tree = &button.screen.tree;
         let picked = choose(pick, tree, None).ok()?;
-        if picked.id != button.id {
+        if !reusable(tree, &picked) {
             return None;
         }
-        tree.point_of(&picked).ok()
+        if let Some(previous) = &button.id
+            && previous != &picked.id
+            && !(crate::elements::calculator_key(tree, &picked)
+                && tree
+                    .elements
+                    .iter()
+                    .any(|e| &e.id == previous && crate::elements::calculator_key(tree, e)))
+        {
+            return None;
+        }
+        button.id = Some(picked.id.clone());
+        Some((tree.point_of(&picked).ok()?, picked.tap?))
     }
 
     pub(super) async fn read_view(&mut self, how: &Read) -> Result<(Tree, Option<Front>), Unread> {
@@ -208,6 +352,7 @@ impl<C: Connect> Worker<C> {
         let began = Instant::now();
         let view = self.monitored_screen();
         let (tree, front) = self.read_shown(how.clone(), None, None).await?;
+        let view = view.or_else(|| self.reading_view.take());
         self.snapshot = self.remember_view(how, &tree, view, began);
         Ok((tree, front))
     }
@@ -359,5 +504,47 @@ async fn the_first_home_read_can_outpace_the_monitors_initial_list() {
     assert_ne!(tree.screen_id, next.screen_id);
     assert_eq!(tree.captured_at, next.captured_at);
     assert_eq!(phone.counts().lists, 2);
+    worker.device.as_mut().unwrap().release().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_initial_app_list_can_finish_during_the_first_dump() {
+    use crate::control::iphone::synthetic::{CALC, Phone};
+
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    let mut worker = Worker::new(
+        phone.clone(),
+        Limits::default(),
+        watch::Sender::new(Link::Connecting),
+        watch::channel(false).1,
+        Arc::new(Mutex::new(true)),
+        Arc::new(Hub::new()),
+    );
+    let app = Front::App(CALC.into());
+    assert_eq!(device.ask_front().await, Ok(app.clone()));
+    sleep(Duration::from_millis(1)).await;
+    assert!(matches!(
+        device.read_tree(true).await,
+        Err(Unread::ServiceMissing)
+    ));
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(device.ask_front().await, Ok(app.clone()));
+    let start = device.front_revision().unwrap();
+    let (on, _) = start.first_beat.unwrap();
+    assert!(start.last.is_none());
+    worker.device = Some(device);
+    sleep(Duration::from_millis(500)).await;
+    worker.earliest_dump = Some(on - Duration::from_millis(1));
+    assert!(worker.reconciled_during_read(start.clone(), &app).is_none());
+    worker.earliest_dump = Some(Instant::now());
+    assert!(worker.reconciled_during_read(start.clone(), &app).is_some());
+    let mut changed = start.clone();
+    changed.changes += 1;
+    assert!(worker.reconciled_during_read(changed, &app).is_none());
+    let mut lost = start.clone();
+    lost.last = Some(Arc::new(app.clone()));
+    assert!(worker.reconciled_during_read(lost, &app).is_none());
+    assert!(worker.reconciled_during_read(start, &Front::Home).is_none());
     worker.device.as_mut().unwrap().release().await;
 }

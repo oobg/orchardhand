@@ -521,6 +521,7 @@ async fn goes_on(both: &Both) {
 /// Another command.
 fn goes_home_and_waits(seconds: f64) -> Request {
     Request::Batch {
+        read: false,
         steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds }],
         capture: None,
         show: false,
@@ -1787,6 +1788,7 @@ async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
         show: true,
     };
     let batch = Request::Batch {
+        read: false,
         steps: vec![Step::Open {
             app,
             link: Some(link),
@@ -2291,6 +2293,7 @@ async fn a_check_tells_a_command_no_more_than_a_run_after_the_login_of_an_agent(
     assert!(check("Password").await.is_empty());
     let problems = check("Nowhere").await;
     let run = Request::Batch {
+        read: false,
         steps: steps("Nowhere"),
         capture: None,
         show: false,

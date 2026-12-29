@@ -236,6 +236,9 @@ impl<C: Connect> Worker<C> {
                 })
             }
         };
+        if run.ground.is_some() {
+            self.recheck_row(&watch.expect).await?;
+        }
         self.go_on()?;
         if let Some(track) = &self.track {
             track.begin(Some(&watch.expect), Some(point));
@@ -257,9 +260,17 @@ impl<C: Connect> Worker<C> {
         }
         if watch.question.is_none() && self.is_worth_asking(watch, left) {
             // On a fast connection the answer is there before the next tap.
-            watch.question = Some((Instant::now(), self.question()?));
+            watch.question = Some((Instant::now(), self.delivery_question()?));
         }
-        self.hold(self.limits.tap_gap).await
+        // A verified keypad keeps the full contact and a distinct up
+        // interval. Ordinary coordinate taps keep their original spacing.
+        let gap =
+            if self.prepared_view.is_some() && self.limits.tap_gap == Limits::default().tap_gap {
+                Duration::from_millis(40)
+            } else {
+                self.limits.tap_gap
+            };
+        self.hold(gap).await
     }
 
     /// Nothing covers the app, as far as the phone can tell.
@@ -269,6 +280,11 @@ impl<C: Connect> Worker<C> {
         };
         if ground.read.elapsed() > self.limits.seen {
             return Err(Reason::TooSlow);
+        }
+        if self.prepared_view.is_some() {
+            self.check_prepared_view()?;
+            self.basis = Some(Basis::Tree);
+            return Ok(());
         }
         // Most phones do not support this, and then it takes no time.
         let screen = self.read_screen().await;
@@ -315,7 +331,7 @@ impl<C: Connect> Worker<C> {
             }
             let (asked, mut question) = match watch.question.take() {
                 Some(question) => question,
-                None => (Instant::now(), self.question()?),
+                None => (Instant::now(), self.delivery_question()?),
             };
             let wait = if must_wait { NOTICE } else { Duration::ZERO };
             match self.answer(&mut question, wait).await? {

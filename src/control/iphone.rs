@@ -1171,6 +1171,15 @@ impl IPhone {
         Ok(())
     }
 
+    /// Begin reconciling while the launch confirmation is in flight.
+    /// Never open video or compete with an active passive app wait.
+    fn listen_for_screen(&mut self) {
+        if !self.film.is_paused() && self.film.withdraw_idle_offer() {
+            self.idle = None;
+            self.listen();
+        }
+    }
+
     fn acts(&self, is_down: bool) {
         self.quiet
             .send_modify(|quiet| quiet.acts(is_down, Instant::now()));
@@ -1274,10 +1283,7 @@ impl Device for IPhone {
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         // Text-only commands need app and layout invalidations too. Never
         // open video for them or compete with a pending passive app wait.
-        if !self.film.is_paused() && self.film.withdraw_idle_offer() {
-            self.idle = None;
-            self.listen();
-        }
+        self.listen_for_screen();
         match self.rsd.services.get(tree::SERVICE) {
             Some(service) => {
                 let reading =
@@ -1364,7 +1370,10 @@ impl Device for IPhone {
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.acts(false);
         match self.try_launch(app).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.listen_for_screen();
+                Ok(())
+            }
             Err(IdeviceError::CoreDevice(CoreDeviceError::DeviceError(_))) => Err(Fault::Failed(
                 "the iPhone refused to open the app. Check the bundle ID, and unlock the iPhone if it is locked".into(),
             )),

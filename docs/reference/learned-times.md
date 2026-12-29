@@ -75,10 +75,14 @@ would count for the other.
 
 ## What gets faster
 
-A consecutive single tap by name can reuse one button from the current monitored screen. This separate in-memory
+An ordinary named tap can reuse a delivered screen, and consecutive taps can reuse the same button.
+An unambiguous Calculator keypad also supports different arithmetic keys in sequence, including in
+[`ohand taps`](../cli.md#tap-several-buttons) and named steps of a batch. This separate in-memory
 selection lasts only while the same reader, protection rules, listener, foreground and layout agree. It needs no
-saved history. Movement or a gap in an active video stream, a possible local touch, an app or lock event and
-handover invalidate it. Fast taps exclude the top 8% of the screen because a notification can be absent from the
+saved history. A gap in an active video stream, a possible local touch, an app or lock event and
+handover invalidate it. Video movement also invalidates a selection during a
+[Calculator sequence](../spec/sources-control.md#opening-an-app-and-tapping-its-buttons).
+Fast taps and point taps exclude the top 8% of the screen because a notification can be absent from the
 accessibility tree. See [tap by name](../cli.md#tap-by-name) for checks and limitations.
 
 On one connection, ordinary taps by name and picks from a list can get faster without saving a preset. After two
@@ -94,7 +98,7 @@ a lost tap or an unknown result cannot teach a shortcut or trigger a second pres
   change time with a margin. It only starts after the actual change and a still screen. The full second for late
   changes and the retry of a stale result still apply. After repeated successful launches, the first checks for
   arrival can be closer together. The deadline stays the same.
-- Without live video, learning a button initially needs two fresh matching readings. The second comes
+- Without live video or a reconciled event listener, learning a button initially needs two fresh matching readings. The second comes
   after preparing the input, so a notification or Control Center appearing over the button can stop the tap.
   Mandatory repeat checks for risky buttons, the app in front, orientation, overlap, notification cover and the
   owner's permission still apply. The owner still has to approve a saved routine.

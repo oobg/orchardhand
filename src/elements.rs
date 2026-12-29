@@ -8,13 +8,14 @@ use crate::{check::is_hidden, control::tree::Tree};
 mod choices;
 mod find;
 
+pub(crate) use choices::CALCULATOR;
 pub use choices::{Item, List, Lists, NoPick, check_goal, choices};
 pub(crate) use choices::{OF_A_CODE, may_be_of_a_code};
 pub use find::{
     Bounds, Choice, Kind, Named, Says, Spot, Unclear, Wanted, WhyNot, field_for_batch, find,
     picker, picker_for_batch, says, shown_for_batch, spot,
 };
-pub(crate) use find::{is_read_twice, named, with_hint};
+pub(crate) use find::{is_read_twice, named, picker_for_cli, with_hint};
 
 mod outline;
 mod row;
@@ -23,6 +24,7 @@ mod summary;
 
 pub use outline::{NoSection, Part, part, part_for_agent, text_for_agent};
 pub use row::{KEYS, Row};
+pub(crate) use row::{calculator_extra, calculator_key};
 pub use slider::{Slider, Unfit, slider};
 pub use summary::Language;
 

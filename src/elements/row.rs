@@ -1,6 +1,7 @@
 //! Finds the keys of a row that is pressed on one reading.
 
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use super::{Kind, choices::CALCULATOR};
 use crate::control::{
@@ -10,6 +11,59 @@ use crate::control::{
 
 /// What a key can be on the screen.
 pub const KEYS: [Kind; 2] = [Kind::Key, Kind::Button];
+
+#[derive(Deserialize)]
+struct Pad {
+    keys: BTreeMap<String, Vec<String>>,
+}
+
+static PAD: LazyLock<Pad> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../cli/presets/calc.json")).expect("built-in keypad")
+});
+
+/// Keep the exception local to a complete, unambiguous Calculator keypad.
+fn arithmetic_pad(tree: &Tree) -> bool {
+    tree.app.bundle_id.as_deref() == Some(CALCULATOR)
+        && !tree.elements.iter().any(|e| e.kind.is_field())
+        && PAD
+            .keys
+            .iter()
+            .filter(|(key, _)| key.as_str() != "clear")
+            .all(|(_, names)| only(tree, names).is_some())
+}
+
+/// Only the fixed arithmetic keys can be reused as targets.
+pub(crate) fn calculator_key(tree: &Tree, element: &Element) -> bool {
+    KEYS.contains(&element.kind.into())
+        && element.value.is_none()
+        && element.withheld.is_empty()
+        && arithmetic_pad(tree)
+        && PAD
+            .keys
+            .iter()
+            .any(|(key, names)| key != "clear" && is_called(element, names))
+}
+
+/// The mode key and Clear can occur alongside the arithmetic keys, but
+/// must not themselves become reusable targets.
+pub(crate) fn calculator_extra(tree: &Tree, element: &Element) -> bool {
+    element.value.is_none()
+        && element.withheld.is_empty()
+        && arithmetic_pad(tree)
+        && (matches!(
+            element.name.as_deref(),
+            Some("Calculator" | "계산기" | "Delete" | "삭제")
+        ) || is_called(element, &PAD.keys["clear"]))
+}
+
+/// For unqualified CLI taps only. Never turn a missing digit or a word
+/// such as "clear" into a different action.
+pub(super) fn operator<'a>(tree: &'a Tree, symbol: &str) -> Option<&'a Element> {
+    if !matches!(symbol, "+" | "-" | "*" | "/" | "%" | "." | "=") || !arithmetic_pad(tree) {
+        return None;
+    }
+    only(tree, PAD.keys.get(symbol)?)
+}
 
 /// Keys that belong together, by the names that they may have.
 #[derive(Clone, Serialize, Deserialize)]

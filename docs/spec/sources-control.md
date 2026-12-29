@@ -145,7 +145,7 @@ On a real iPhone, one check of the app in front took 1.5 to 2.0 seconds, so wait
 |---|---|
 | Taps that can still go out after the app changed | At most 3 (`Limits::quick_taps`). Before, it was 1, when the change came between the check and the tap |
 | Waits for the answer when the last check that said the app is right is older than this | 3 seconds (`Limits::fresh`) |
-| Time between taps | 150 ms (`Limits::tap_gap`), assumed |
+| Time between taps | 150 ms for point batches by default. A monitored Calculator row assumes a 40 ms gap. Explicit nondefault gaps are preserved |
 
 Only taps that were followed by an answer that the app is right are noted as sent. The others are unknown. The batch is reported as stopped at the first of them, and `Stopped::more_sent` has the number of the rest. On devices where the screen tells about Control Center, and on those that hide the app in front, every tap is checked as before.
 
@@ -375,15 +375,15 @@ The following times use a paused clock and the fake phone in `tests/control.rs`.
 
 ### Repeated requests on a monitored connection
 
-The worker keeps one complete quick screen in memory for text delivery on the same uninterrupted listener. It must have reached the same reader under the same protection rules. Fields, keyboard keys and warnings rule out reuse. A `withheld` marker can stay only when the corresponding text is absent. The worker checks for copies of withheld values in the app name, bundle ID and other elements before it discards those values. If a copy remains, the worker skips the cache. The worker removes device handles and private slider values. A new delivery gets a fresh screen ID and retains its capture time. A lock, app or accessibility event, handover, listener gap or changed video invalidates the screen. The worker treats `hostInspectorMonitoredEventTypeChanged:` as a possible touch and requires a new baseline. The [observations](screen-reading-protocol.md) do not distinguish automation from the user or guarantee an event for every touch. A monitor can miss changes, particularly without video.
+The worker keeps one complete quick screen in memory for text delivery on the same uninterrupted listener. It must have reached the same reader under the same protection rules. Fields, keyboard keys outside the verified Calculator pad and warnings rule out reuse. A `withheld` marker can stay only when the corresponding text is absent. The worker checks for copies of withheld values in the app name, bundle ID and other elements before it discards those values. If a copy remains, the worker skips the cache. The worker removes device handles and private slider values. A new delivery gets a fresh screen ID and retains its capture time. A lock, app or accessibility event, handover, listener gap or changed video invalidates the screen. The worker treats `hostInspectorMonitoredEventTypeChanged:` as a possible touch and requires a new baseline. The [observations](screen-reading-protocol.md) do not distinguish automation from the user or guarantee an event for every touch. A monitor can miss changes, particularly without video.
 
 Home has no app bundle ID. A blank accessibility name qualifies only when the foreground says Home and there are no app cards. If the read starts monitoring, the first heartbeat must precede the data and the listener must report no intervening changes. The next request can wait up to 300 ms for the listener to adopt the closing list. A live, reconciled view is required before delivery. This cannot tell Home from every system overlay.
 
 The iOS 27 Home Screen run spent about 3.5 seconds reading elements each time. In the simulation with withheld names and values, each scan took 1,750 ms. The first monitored read took one scan with or without protected apps. The next two requests made no scans or direct foreground calls, even with direct calls set to take 1,911 and 2,311 ms.
 
-A single named tap can keep a separate, handle-free button selection. It requires the same reader, rules, monitor, app and layout. When video is present it must be live and unchanged. Without video, two matching scans are required to learn the button. A repeat can use the existing evidence immediately, before any new frame or delayed notification arrives. The selector and overlap checks run again. A different choice, stale video or movement requires a fresh scan. Fields and choices that need two readings cannot use this path. The worker checks orientation, permission and the view again before finger down. Delivery can use the next background heartbeat.
+A single named tap can keep a separate, handle-free button selection. It requires the same reader, rules, monitor, app and layout. When video is present it must be live and unchanged. Without video, the worker can use one complete scan if the input service was prepared first and a reconciled listener covered the scan. Otherwise it needs two matching scans. A repeat can use the existing evidence immediately, before any new frame or delayed notification arrives. The selector and overlap checks run again. A different choice, stale video or movement requires a fresh scan. Fields and choices that need two readings cannot use this path. The worker checks orientation, permission and the view again before finger down. Delivery can use the next background heartbeat.
 
-The existing top-edge boundary of 0.08 also excludes fast taps and monitored raw point taps from the top strip. This guard checks the final point locally. It does not infer a banner from an app button's label. Explicit screen comparisons still allow normal navigation buttons after fresh overlap checks. The overlap policy and the owner's excluded zones apply everywhere. A banner below the strip can still go undetected.
+The top-edge boundary of 0.08 excludes fast taps and raw point taps from the top strip, even without a listener. This guard checks the final point locally. It does not infer a banner from an app button's label. Explicit screen comparisons still allow normal navigation buttons after fresh overlap checks. The overlap policy and the owner's excluded zones apply everywhere. A banner below the strip can still go undetected.
 
 These paused-clock measurements use the fake phone in `tests/control.rs`. Each full foreground and lock check takes 1,000 ms and each complete tree takes 150 ms with a prompt stop reply. A late reply adds its actual delay up to the two-second deadline. Zero means no simulated phone wait. These figures exclude CLI startup, transport and host processing.
 
@@ -396,6 +396,47 @@ These paused-clock measurements use the fake phone in `tests/control.rs`. Each f
 | Three Korean characters with field verification | 3,300 ms | 3 |
 
 The paired comparison starts 350 ms after the previous lift. Additional repeats at 0, 25 and 12,000 ms each took 50 ms with and without video. The key follows three seconds of still video. These intervals, initial synchronization, connecting a keyboard and waiting for visible tap results are outside the measurements. The typing test includes three field reads. Run `cargo test --locked --test control -- --nocapture monitor` to repeat the measurements.
+
+### Opening an app and tapping its buttons
+
+`ohand taps` uses the existing batch protocol. The command sends an optional open, then one named tap per argument.
+A launch starts the foreground listener while confirmation is pending. Its answer can supply the opening check of
+one quick scan for up to 1.5 seconds. A fresh closing check still applies unless an uninterrupted, reconciled listener
+covers the dump. A first process list that arrives during a dump can qualify only if a heartbeat preceded the data,
+there was no earlier publication or gap, the generation stayed unchanged and the same app is in front.
+
+A batch retains the touch service between consecutive monitored taps. A listener that becomes ready during the
+first scan guards the sequence from the first down. Each down still checks permission, exclusions,
+the screen generation and the expected app. Named steps also check orientation. A tap on an ordinary button can
+reuse that button while the view is unchanged. Different arithmetic keys require Apple's Calculator and a complete
+pad with unambiguous names. Video movement cannot distinguish a display update from a moved key.
+It requires a new tree for the next selection. A preset rechecks the remaining positions before continuing.
+If the stream has no frame times, it checks every key against a fresh tree. A gap, owner touch event,
+handover or app or lock event invalidates the proof. A listener check after lift confirms delivery only.
+It cannot authorize a down.
+A Calculator preset still checks the positions at the end. A successful `--read` asks for a fresh tree with identifiers.
+
+The following paired simulations used the same fake phone before and after the change. The monitor test starts
+with a delivered 150 ms screen and excludes that first screen from the input time. The phone takes 1,000 ms for a
+process list, 50 ms for a monitor reply and 50 ms for contact. Arming and orientation add no simulated delay.
+The capture test assigns 3,156 ms to each picture. The open lookup test runs the CLI against a fake service with
+a two-second installed-app list. Only that row uses host elapsed time.
+
+| Operation | Before (ms) | After (ms) | What changed |
+| --- | ---: | ---: | --- |
+| Resolve `Calculator` for `open` | 2,014 | 0 | Use the reserved name directly, one list to none |
+| First quick read after open, stable video without a listener | 2,150 | 1,150 | One scan in both cases, two foreground lists to one |
+| Open and tap by name after a used picture | 4,356 | 1,200 | One redundant picture comparison to none |
+| Ten preset taps, delivery included | 6,250 | 910 | Shorter gaps and monitor replies instead of blocking process lists |
+| Same preset with preparation and final check | 12,700 | 1,060 | Three arms to one, twelve lists to none |
+| Ten named batch steps | 70,450 | 1,000 | Twenty arms to one, no extra scans or process lists |
+| Ten separate named requests through `sent` | 3,500 | 500 | Twenty additional scans to none |
+
+Run `cargo test --locked --test control calculator:: -- --nocapture` and
+`cargo test --locked --test cli --test presets timed_open -- --nocapture`. The tests verify the contact order
+and simulate the arithmetic for `1234+5678=6912`. They do not measure an iPhone. The extra time for a real
+connection, animations, IPC and a final reading depends on the device. A missing or interrupted listener
+can require more scans and foreground questions. Inspect the final display before relying on the result.
 
 ### From reading a screen to checking a tap
 
