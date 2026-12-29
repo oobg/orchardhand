@@ -368,8 +368,8 @@ impl<C: Connect> Worker<C> {
                 self.prepared_view = Some(view);
                 return Ok(moved);
             }
-            let pending =
-                revision.is_some_and(|r| r.provisional || r.last.as_deref() == Some(&Front::Home));
+            let pending = revision
+                .is_some_and(|r| r.needs_first_list() || r.last.as_deref() == Some(&Front::Home));
             if self.prepared_view.is_none()
                 && !pending
                 && !(armed && self.awaits_first_news() && began.elapsed() < PICTURE_AFTER)

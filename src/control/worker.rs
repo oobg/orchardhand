@@ -1744,11 +1744,17 @@ impl<C: Connect> Worker<C> {
 
     // --- Reading ---
 
-    fn check_sequence_end(&mut self, end: &mut SequenceEnd) -> Result<(), Unread> {
+    fn check_sequence_end(&mut self, end: &mut SequenceEnd, scanning: bool) -> Result<(), Unread> {
         self.check_news()?;
         let moved = || Unread::Refused(Reason::ScreenMoved);
-        if let Some(view) = &end.view {
-            if self.monitored().as_ref() != Some(view) {
+        if let Some(view) = &mut end.view {
+            let now = self.monitored().ok_or_else(moved)?;
+            // The points are spent. A layout change before the fresh scan
+            // no longer moves a target. Pin the layout for the scan itself.
+            if !scanning {
+                view.layout = now.layout;
+            }
+            if now != *view {
                 return Err(moved());
             }
         } else {
@@ -1773,7 +1779,7 @@ impl<C: Connect> Worker<C> {
 
     /// Let the last key finish drawing before starting the identifier scan.
     /// Use the live app for the opening check and one independent process
-    /// list at the end. A changed screen fails this look without retrying.
+    /// list at the end. Never retry the input or the scan.
     async fn read_sequence_result(
         &mut self,
         how: Read,
@@ -1782,7 +1788,8 @@ impl<C: Connect> Worker<C> {
         self.keep_out = how.keep_out.clone();
         self.trust_events = true;
         self.may_show().map_err(Unread::Refused)?;
-        self.check_sequence_end(&mut end)?;
+        self.reader.defer_refresh();
+        self.check_sequence_end(&mut end, false)?;
         if let Some(up) = self.last_up
             && self.scene().is_some()
         {
@@ -1791,18 +1798,18 @@ impl<C: Connect> Worker<C> {
             self.hold(PICTURE_AFTER.saturating_sub(up.elapsed()))
                 .await
                 .map_err(Unread::Refused)?;
-            if self.scene().is_some_and(|scene| !scene.is_still) {
+            if end.view.is_none() && self.scene().is_some_and(|scene| !scene.is_still) {
                 self.until_drawn(up + BEFORE_CAPTURE)
                     .await
                     .map_err(Unread::Refused)?;
             }
         }
-        self.check_sequence_end(&mut end)?;
-        let read = self.read_watched(&how).await?;
+        self.check_sequence_end(&mut end, false)?;
+        let read = self.read_watched(&how, end.view.as_ref()).await?;
         if !read.tree.has_ended() {
             return Err(Unread::CleanupUnconfirmed);
         }
-        self.check_sequence_end(&mut end)?;
+        self.check_sequence_end(&mut end, true)?;
         if read
             .front
             .as_ref()
@@ -1836,7 +1843,7 @@ impl<C: Connect> Worker<C> {
                 // this reader. Never substitute the old tree or its foreground.
                 self.reader.state.ax = None;
                 let began = Instant::now();
-                let first = self.read_watched(&how).await?;
+                let first = self.read_watched(&how, None).await?;
                 let same = sample.is_some_and(|old| {
                     old.told.is_set()
                         && old.at.elapsed() <= READ_BEFORE
@@ -1868,7 +1875,7 @@ impl<C: Connect> Worker<C> {
         let begun = Instant::now();
         // Only a successful reading with a confirmed end can be superseded
         // by a change on video. A foreground veto may obscure a failed stop.
-        let first = self.read_watched(&how).await?;
+        let first = self.read_watched(&how, None).await?;
         if !first.tree.has_ended() {
             return self.read_shown(how, Some(first), None).await;
         }
@@ -1907,7 +1914,7 @@ impl<C: Connect> Worker<C> {
         for index in 0..TEXT_READINGS {
             let now = match first.take() {
                 Some(first) => first,
-                None => self.read_watched(&how).await?,
+                None => self.read_watched(&how, None).await?,
             };
             if let (Some(check), Some(prev)) = (&check, &earlier)
                 && (prev.front != now.front || !check(&prev.tree, &now.tree))
@@ -1961,7 +1968,11 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Use video when available. This starts none, because that shows on the phone.
-    async fn read_watched(&mut self, how: &Read) -> Result<Glance, Unread> {
+    async fn read_watched(
+        &mut self,
+        how: &Read,
+        sequence: Option<&snapshot::View>,
+    ) -> Result<Glance, Unread> {
         let is_open = how.keep_out.is_empty();
         let changes = self.device.as_mut().and_then(Device::changes);
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
@@ -1976,7 +1987,17 @@ impl<C: Connect> Worker<C> {
                     && self.device.as_mut().and_then(Device::changes).is_none()
                     && !self.is_flickering()
             }
-            Some((scene, _)) if !scene.is_still => false,
+            Some((scene, changes)) if !scene.is_still => {
+                // Overlapping highlights can start before the last lift.
+                // Only a sequence checks the root and a fresh closing list
+                // against the same monitor that covered the row.
+                sequence.is_some()
+                    && self.reading_view.as_ref() == sequence
+                    && scene.changed.is_some()
+                    && changes.has_changed().is_ok()
+                    && tree.is_known_screen()
+                    && self.look_after.is_none()
+            }
             Some((scene, changes)) => {
                 // News of a change comes later than the change.
                 let left = PICTURE_AFTER.saturating_sub(ended.elapsed());
@@ -3361,13 +3382,12 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::Interrupted);
         }
         if let Some(revision) = latest
-            && (revision.provisional
+            && (revision.needs_first_list()
                 || revision.unclear
                 || revision
                     .last
                     .as_deref()
-                    .is_some_and(|front| !is_expected(front, expect))
-                || (revision.gaps != 0 && revision.observed == 0))
+                    .is_some_and(|front| !is_expected(front, expect)))
             && !revision
                 .after_end
                 .as_ref()
