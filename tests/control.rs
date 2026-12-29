@@ -42,6 +42,14 @@ const STILL: Scene = Scene {
 const APP: &str = "com.example.notes";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
 
+fn still_png() -> Vec<u8> {
+    let mut png = Vec::new();
+    let mut writer = png::Encoder::new(&mut png, 4, 8).write_header().unwrap();
+    writer.write_image_data(&[0; 32]).unwrap();
+    writer.finish().unwrap();
+    png
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Event {
     Down,
@@ -11242,6 +11250,40 @@ async fn what_has_a_number_or_a_risk_is_read_again_before_the_tap() {
         assert_not_sent(&report, &phone);
         assert_eq!(report.reason, Some(Reason::Moved));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_payment_is_checked_again_after_the_baseline_picture() {
+    let (phone, control, how) = monitored_phone(true).await;
+    let ms = Duration::from_millis;
+    {
+        let mut p = at(&phone);
+        tree_of(&mut p).elements[0].name = Some("Pay $10".into());
+        p.image = still_png();
+        p.picture_delay = ms(800);
+        // After refusal, protection rules can require another scan to
+        // return the new screen. Check the order at capture time instead.
+        p.before_picture = Some(|p| assert_eq!(p.trees_read, 1));
+    }
+    // Two 150 ms scans would both see the old amount if they came before
+    // the picture. The phone reports no motion or layout change.
+    let later = phone.clone();
+    let start = Instant::now();
+    tokio::spawn(async move {
+        sleep(ms(600)).await;
+        tree_of(&mut at(&later)).elements[0].name = Some("Pay $90".into());
+    });
+    let tap = TapRead {
+        how,
+        wait: Wait::Seen,
+        ..reading()
+    };
+    let report = control.tap_read(tap, first).await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::Moved));
+    let p = at(&phone);
+    assert_eq!(p.captures, 1);
+    assert!(p.pictured[0] >= start + ms(600));
 }
 
 /// A watched phone that takes this long for each answer about the app in front, and was

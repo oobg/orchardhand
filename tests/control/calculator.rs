@@ -169,11 +169,38 @@ async fn a_named_clear_still_checks_the_strip_turns_and_interruptions() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_named_clear_compares_highlights_accepted_just_after_lift() {
+    let ms = Duration::from_millis;
+    for delay in [60, 75, 90] {
+        let (phone, control, tap) = clear_key().await;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.image = still_png();
+            // After a 50 ms press this is at least 100 ms from down, but
+            // less than 100 ms from lift. All three settle 300 ms after lift.
+            p.moves.push((Event::Up, delay, 300));
+        }
+        let mut events = control.events();
+        let report = control.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{delay} ms: {report:?}");
+        assert_eq!(report.change, Change::Same, "{delay} ms");
+        assert_eq!(
+            states(&told(&mut events).await, report.input),
+            [State::Queued, State::Sent, State::NoChange],
+            "{delay} ms"
+        );
+        let p = at(&phone);
+        assert_eq!(p.events, [Event::Down, Event::Up]);
+        assert_eq!((p.trees_read, p.orientation_requests), (1, 1));
+        assert_eq!(p.captures, 2);
+        assert!(p.pictured[1] >= p.times[1] + ms(600));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_named_clear_only_compares_still_frames_from_the_same_app_and_stream() {
-    let mut png = Vec::new();
-    let mut writer = png::Encoder::new(&mut png, 4, 8).write_header().unwrap();
-    writer.write_image_data(&[0; 32]).unwrap();
-    writer.finish().unwrap();
+    let png = still_png();
     for case in ["flash", "quiet", "protected", "touch", "slow", "broken"] {
         let (phone, control, tap) = clear_key().await;
         let ms = Duration::from_millis;

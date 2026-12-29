@@ -338,7 +338,7 @@ struct BatchWatch {
 struct Watched {
     changes: Option<Changes>,
     /// Ask the worker for a comparison only after attributable motion.
-    compare: Option<oneshot::Sender<oneshot::Sender<bool>>>,
+    compare: Option<oneshot::Sender<(Instant, oneshot::Sender<bool>)>>,
     down: Instant,
     /// It was still, and no earlier tap can be the cause of a change from now on.
     is_clear: bool,
@@ -3162,10 +3162,12 @@ impl<C: Connect> Worker<C> {
                         // a tap after this one.
                         let is_mine =
                             |at| at >= down + soonest && (last == down || at < last + trip);
-                        if at.is_some_and(is_mine) {
+                        if let Some(at) = at
+                            && is_mine(at)
+                        {
                             if let Some(compare) = watched.compare {
                                 let (reply, same) = oneshot::channel();
-                                if compare.send(reply).is_ok() {
+                                if compare.send((at, reply)).is_ok() {
                                     is_same = same.await.unwrap_or(false);
                                 }
                             }
@@ -3246,9 +3248,9 @@ impl<C: Connect> Worker<C> {
                 () = over => return Ok(report),
                 () = async {
                     if let Some((before, request)) = compare
-                        && let Ok(reply) = request.await
+                        && let Ok((changed, reply)) = request.await
                     {
-                        let _ = reply.send(Box::pin(self.restored(before, answer)).await);
+                        let _ = reply.send(Box::pin(self.restored(before, answer, changed)).await);
                     }
                     let _ = following.await;
                 } => {}
@@ -3310,6 +3312,14 @@ impl<C: Connect> Worker<C> {
     /// still. Not every input changes it, so not longer than `latest`.
     async fn until_drawn(&mut self, latest: Instant) -> Result<(), Reason> {
         let first = self.input_at.map(|at| at + self.soonest());
+        self.until_drawn_since(first, latest).await
+    }
+
+    async fn until_drawn_since(
+        &mut self,
+        first: Option<Instant>,
+        latest: Instant,
+    ) -> Result<(), Reason> {
         let calm = self.practice.calm.unwrap_or(DRAWN);
         let mut still: Option<(Scene, Instant)> = None;
         loop {
@@ -3946,6 +3956,7 @@ impl<C: Connect> Worker<C> {
             place = None;
         }
         let mut readings = 1;
+        let mut before = None;
         loop {
             if act == Act::Focus {
                 self.stay_in(&expect);
@@ -3964,14 +3975,14 @@ impl<C: Connect> Worker<C> {
             };
             // Not for dragging a slider.
             let said = shown.said.take().filter(|_| path.is_none());
-            let before = if let Some(point) = aim
+            // A picture can take longer than a scan. Never wait for it
+            // after rechecking an amount or the wording of a prompt.
+            if readings == 1
                 && act == Act::Press
-                && (readings > 1 || !is_read_twice)
+                && let Some(point) = aim
             {
-                Box::pin(self.baseline(after, &shown.front, point)).await
-            } else {
-                None
-            };
+                before = Box::pin(self.baseline(after, &shown.front, point)).await;
+            }
             if aim.is_some()
                 && let Some(report) = self
                     .ready_for_reading(&how, &expect, tap.press, said.as_ref())

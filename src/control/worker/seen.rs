@@ -115,14 +115,21 @@ impl<C: Connect> Worker<C> {
         })
     }
 
-    pub(super) async fn restored(&mut self, before: Baseline, mut answer: Answered) -> bool {
+    pub(super) async fn restored(
+        &mut self,
+        before: Baseline,
+        mut answer: Answered,
+        changed: Instant,
+    ) -> bool {
         let until = Instant::now() + self.limits.change + DRAWN;
         let compare = async {
             let delivered = answer.wait_for(Option::is_some).await.ok()?.clone()?;
             if delivered.ok()? != before.app {
                 return None;
             }
-            self.until_drawn(until).await.ok()?;
+            // The motion already qualified relative to finger down. Measuring
+            // from lift again would discard a fast response to the same tap.
+            self.until_drawn_since(Some(changed), until).await.ok()?;
             let (_, now) = self.watched_still()?;
             if !now.same_channel(&before.stream) || Instant::now() >= until {
                 return None;
