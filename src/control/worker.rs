@@ -346,6 +346,8 @@ struct Watched {
     down: Instant,
     /// It was still, and no earlier tap can be the cause of a change from now on.
     is_clear: bool,
+    /// Only a new onset can be attributed while the requested key is missing.
+    waiting_for_key: bool,
 }
 
 impl Watched {
@@ -3103,6 +3105,7 @@ impl<C: Connect> Worker<C> {
             compare: None,
             down,
             is_clear: false,
+            waiting_for_key: false,
         }
     }
 
@@ -3136,6 +3139,7 @@ impl<C: Connect> Worker<C> {
             compare: None,
             down,
             is_clear,
+            waiting_for_key: false,
         }
     }
 
@@ -3159,7 +3163,10 @@ impl<C: Connect> Worker<C> {
         let last_down = self.last_down.subscribe();
         Some(tokio::spawn(async move {
             let mut is_same = false;
-            if let Some(mut changes) = watched.changes.filter(|_| watched.is_clear) {
+            if let Some(mut changes) = watched
+                .changes
+                .filter(|_| watched.is_clear || watched.waiting_for_key)
+            {
                 let down = watched.down;
                 // A highlight can start before the first round trip. It cannot
                 // prove delivery. Keep watching for later attributable motion,
@@ -3169,6 +3176,11 @@ impl<C: Connect> Worker<C> {
                     let Some(at) = scene.changed.filter(|at| *at >= down) else {
                         return false;
                     };
+                    // Motion dates the end of an uncertain interval as both
+                    // changed and settled. That alone is no evidence of input.
+                    if watched.waiting_for_key && scene.settled == Some(at) {
+                        return false;
+                    }
                     if at < down + soonest {
                         early = Some(at);
                         return false;
@@ -3178,7 +3190,7 @@ impl<C: Connect> Worker<C> {
                 let at = match timeout(limit, change).await {
                     Ok(scene) => scene.ok().and_then(|scene| scene.changed),
                     Err(_) => {
-                        is_same = early.is_none();
+                        is_same = watched.is_clear && early.is_none();
                         early
                     }
                 };
@@ -3640,7 +3652,7 @@ impl<C: Connect> Worker<C> {
             if let Some(watch) = watched.as_deref_mut()
                 && let Some(before) = watch.baseline.take()
             {
-                watch.baseline = before.at_down(device);
+                watch.baseline = before.at_down(device, watch);
             }
             // Read the closing watch before the last lock-free stop checks.
             if *self.closing.borrow() || self.turn.as_ref().is_some_and(|turn| turn.is_over()) {
@@ -3884,7 +3896,9 @@ impl<C: Connect> Worker<C> {
                 let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
                 self.pin_direction(button.screen.tree.screen.orientation)?;
                 self.button = Some(button);
-                let before = Box::pin(self.baseline(after, &view.front, point)).await;
+                // Requesting a key frame breaks the continuous coverage
+                // that authorizes this repeat, even if it arrives at once.
+                let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
                 if let Some(report) = self
                     .ready_for_reading(&how, &expect, tap.press, None)
                     .await?
@@ -4040,7 +4054,8 @@ impl<C: Connect> Worker<C> {
             if let Some(point) = sample
                 && !opening
             {
-                before = Box::pin(self.baseline(after, &shown.front, point)).await;
+                before =
+                    Box::pin(self.baseline(after, &shown.front, point, Some(shown.began))).await;
             }
             if aim.is_some()
                 && let Some(report) = self
@@ -4130,7 +4145,8 @@ impl<C: Connect> Worker<C> {
                     .as_ref()
                     .is_some_and(|d| !matches!(d.tap_frame(), super::TapFrame::Unsupported))
             {
-                before = Box::pin(self.baseline(after, &shown.front, point)).await;
+                before =
+                    Box::pin(self.baseline(after, &shown.front, point, Some(shown.began))).await;
             }
             if let Some(before) = &mut before {
                 before.before_rescan();

@@ -150,6 +150,77 @@ fn video_picture(digit: u16) -> TapFrame {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_repeat_never_spends_its_video_coverage_waiting_for_a_key_frame() {
+    let ms = Duration::from_millis;
+    for age in [0, 275] {
+        let (phone, control, how) = monitored_phone(true).await;
+        let mut tap = TapRead { how, ..reading() };
+        let first_tap = control.tap_read(tap.clone(), first).await;
+        assert_eq!(first_tap.outcome, Outcome::Sent);
+        sleep(ms(1200)).await;
+        {
+            let mut p = at(&phone);
+            p.video_until = Some(Instant::now() - ms(age));
+            p.tap_frame = Some(|_| TapFrame::Missing);
+            p.on_frame_request = Some(|_| {});
+            p.moves.push((Event::Down, 127, 300));
+        }
+        tap.wait = Wait::Seen;
+        let began = Instant::now();
+        let report = control.tap_read(tap, first).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+        assert_eq!(report.change, Change::Changed);
+        let p = at(&phone);
+        assert!(
+            p.on_frame_request.is_some(),
+            "a request breaks video coverage"
+        );
+        assert_eq!((p.trees_read, p.captures, p.downs.len()), (1, 0, 2));
+        assert_eq!(p.times[2], began);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_action_keeps_time_for_the_final_checks_before_contact() {
+    let ms = Duration::from_millis;
+    let phone = watched();
+    {
+        let mut p = at(&phone);
+        p.read_delay = ms(150);
+        p.orientation_delay = ms(100);
+        p.tap_frame = Some(|_| TapFrame::Missing);
+        p.on_frame_request = Some(|_| {});
+        p.moves.push((Event::Down, 127, 300));
+    }
+    telling(&phone);
+    sleep(ms(1)).await;
+    at(&phone).heard.as_ref().unwrap().log.reconciled();
+    let control = Control::start(
+        Fake(phone.clone()),
+        Limits {
+            action: ms(570),
+            ..Limits::default()
+        },
+    );
+    let tap = TapRead {
+        how: Read {
+            quick: true,
+            ..keep_out(BANK)
+        },
+        wait: Wait::Seen,
+        ..reading()
+    };
+    let began = Instant::now();
+    let report = control.tap_read(tap, first).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+    assert_eq!(report.change, Change::Changed);
+    let p = at(&phone);
+    assert!(p.on_frame_request.is_some());
+    assert_eq!((p.captures, p.downs.len()), (0, 1));
+    assert!(p.times[0] - began < ms(570));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_clear_waits_for_the_first_video_picture_before_a_127_ms_flash() {
     let ms = Duration::from_millis;
     for case in ["restored", "digit", "redraw", "late", "lost"] {
@@ -183,7 +254,15 @@ async fn a_clear_waits_for_the_first_video_picture_before_a_127_ms_flash() {
                 });
             }
             p.on_frame_request = Some(match case {
-                "lost" => |_| {},
+                "lost" => |p| {
+                    // Motion::asks_for_key breaks coverage immediately, even
+                    // when the iPhone never sends the requested key frame.
+                    p.video_since = None;
+                    p.stream.as_ref().unwrap().send_replace(Scene {
+                        changed: Some(Instant::now()),
+                        ..Scene::default()
+                    });
+                },
                 "redraw" | "late" => |p| {
                     request(p);
                     // The real motion detector cannot trust sizes during
@@ -212,7 +291,9 @@ async fn a_clear_waits_for_the_first_video_picture_before_a_127_ms_flash() {
             p.moves.push((Event::Down, 127, 300));
             p.after_touches = Some((
                 1,
-                if case != "digit" {
+                if case == "lost" {
+                    |_| {}
+                } else if case != "digit" {
                     |p| {
                         p.tap_frame = Some(|p| {
                             video_picture(if p.times[0].elapsed() < Duration::from_millis(300) {
@@ -243,7 +324,7 @@ async fn a_clear_waits_for_the_first_video_picture_before_a_127_ms_flash() {
         );
         let p = at(&phone);
         assert!(p.on_frame_request.is_none());
-        let scans = if matches!(case, "redraw" | "late") {
+        let scans = if matches!(case, "redraw" | "late" | "lost") {
             2
         } else {
             1
@@ -261,6 +342,44 @@ async fn a_clear_waits_for_the_first_video_picture_before_a_127_ms_flash() {
             "{case}"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_request_expiring_without_motion_is_not_a_seen_tap() {
+    let (phone, control, tap) = clear_key().await;
+    {
+        let mut p = at(&phone);
+        p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+        p.tap_frame = Some(|_| TapFrame::Missing);
+        p.on_frame_request = Some(|p| {
+            let stream = p.stream.clone().unwrap();
+            stream.send_replace(Scene {
+                changed: Some(Instant::now()),
+                ..Scene::default()
+            });
+            tokio::spawn(async move {
+                sleep(Duration::from_secs(1)).await;
+                // Motion ends its uncertainty, with no new onset.
+                let now = Instant::now();
+                stream.send_replace(Scene {
+                    changed: Some(now),
+                    settled: Some(now),
+                    ..STILL
+                });
+            });
+        });
+    }
+    let mut events = control.events();
+    let report = control.tap_read(tap, clear_picker()).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+    assert_eq!(report.change, Change::NotCompared);
+    assert_eq!(
+        states(&told(&mut events).await, report.input),
+        [State::Queued, State::Sent]
+    );
+    let p = at(&phone);
+    assert!(p.on_frame_request.is_none());
+    assert_eq!((p.captures, p.downs.len()), (0, 1));
 }
 
 #[tokio::test(start_paused = true)]
