@@ -420,9 +420,8 @@ pub struct FrontRevision {
     screen: Option<u64>,
     changes: u64,
     app_changes: u64,
-    // Only consecutive, positively identified arrivals of this one app.
-    // A touch, departure, lock or gap ends the run even if the app returns.
-    arrivals: Option<(u64, Arc<Front>)>,
+    // A launch can explain at most two consecutive foregrounds, in order.
+    arrivals: Option<Arrivals>,
     // The first definite value may already be covered by unclear news.
     last: Option<std::sync::Arc<Front>>,
     source: u64,
@@ -438,20 +437,41 @@ pub struct FrontRevision {
     unclear: bool,
 }
 
+#[derive(Clone)]
+struct Arrivals {
+    since: u64,
+    front: Arc<Front>,
+    previous: Option<(u64, Arc<Front>)>,
+}
+
 impl FrontRevision {
-    fn invalidate(&mut self, arrival: Option<&Front>) {
+    // The first publication does not invalidate a screen. It still matters
+    // to a launch that started before this listener had a process list.
+    fn foreground_events(&self) -> u64 {
+        self.app_changes + u64::from(self.last.is_some())
+    }
+
+    fn note_arrival(&mut self, arrival: Option<&Front>) {
         match arrival {
-            Some(front @ Front::App(_)) => {
+            Some(front @ (Front::App(_) | Front::Home)) => {
                 if !self
                     .arrivals
                     .as_ref()
-                    .is_some_and(|(_, app)| **app == *front)
+                    .is_some_and(|run| *run.front == *front)
                 {
-                    self.arrivals = Some((self.app_changes, Arc::new(front.clone())));
+                    self.arrivals = Some(Arrivals {
+                        since: self.foreground_events(),
+                        front: Arc::new(front.clone()),
+                        previous: self.arrivals.take().map(|run| (run.since, run.front)),
+                    });
                 }
             }
             _ => self.arrivals = None,
         }
+    }
+
+    fn invalidate(&mut self, arrival: Option<&Front>) {
+        self.note_arrival(arrival);
         self.changes += 1;
         self.app_changes += 1;
         self.screen = None;
@@ -511,11 +531,8 @@ impl FrontLog {
     }
 
     /// An arrival invalidates snapshots even before the full list is available.
-    fn arrived(&self, app: &str) {
-        self.0
-            .lock()
-            .unwrap()
-            .invalidate(Some(&Front::App(app.into())));
+    fn arrived(&self, front: &Front) {
+        self.0.lock().unwrap().invalidate(Some(front));
     }
 
     // A direct question can disprove the listener but cannot publish news.
@@ -523,7 +540,7 @@ impl FrontLog {
     // additional switches. Retain contradictory answers in the history.
     fn answered(&self, answer: Option<&Front>) {
         let mut rev = self.0.lock().unwrap();
-        let arrival = rev.arrivals.as_ref().map(|(_, app)| app.as_ref());
+        let arrival = rev.arrivals.as_ref().map(|run| run.front.as_ref());
         match (rev.last.as_deref(), answer) {
             (Some(last), Some(front))
                 if last == front && arrival.is_some_and(|app| app != front) =>
@@ -552,6 +569,8 @@ impl FrontLog {
         if unclear || revision.last.as_deref().is_some_and(|last| last != front) {
             let from_screen = matches!(revision.last.as_deref(), Some(Front::Home | Front::App(_)));
             revision.invalidate(from_screen.then_some(front));
+        } else if revision.last.is_none() {
+            revision.note_arrival(Some(front));
         }
         if unclear && !revision.unclear {
             revision.doubts += 1;

@@ -607,11 +607,17 @@ impl<A: Ask> Session<'_, A> {
             return;
         }
         let change = message.arguments.first().and_then(|a| change_from(a));
-        match change
+        // A process list calls SpringBoard Home. Use the same identity for
+        // notifications, including those that precede the very first list.
+        let arrival = change
             .as_ref()
             .and_then(|c| c.shown.as_ref()?.bundle_id.as_deref())
-        {
-            Some(id) => self.log.arrived(id),
+            .map(|id| match id {
+                HOME_SCREEN => Front::Home,
+                _ => Front::App(id.into()),
+            });
+        match &arrival {
+            Some(front) => self.log.arrived(front),
             _ => self.log.changed(true),
         }
         self.changes += 1;
@@ -628,8 +634,8 @@ impl<A: Ask> Session<'_, A> {
                 let Some(shown) = &mut self.shown else {
                     // An arrival can contradict the target. It cannot prove the
                     // full foreground, so leave Heard empty until the list.
-                    match change.shown.and_then(|app| app.bundle_id) {
-                        Some(id) => self.log.observe(&Front::App(id), true),
+                    match arrival {
+                        Some(front) => self.log.observe(&front, true),
                         None => self.log.gap(),
                     }
                     return;
@@ -1166,6 +1172,30 @@ mod tests {
         s.phone.input_saw_keyboards(&[9]);
         heard.wait_for(Option::is_some).await.unwrap();
         assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn springboard_before_the_first_list_is_home_and_never_a_verified_screen() {
+        let mut s = start(Answers {
+            is_busy: true,
+            ..Answers::default()
+        });
+        assert_eq!(s.switched.recv().await, Some(true));
+        s.orders
+            .send(change(1, HOME_SCREEN, IN_FRONT))
+            .ok()
+            .unwrap();
+        sleep(Duration::from_millis(2)).await;
+        let home = s.listener.revision();
+        assert_eq!(home.last.as_deref(), Some(&Front::Home));
+        assert!(home.provisional && home.screen.is_none());
+        s.orders.send(change(3, NOTES, IN_FRONT)).ok().unwrap();
+        sleep(Duration::from_millis(2)).await;
+        let now = s.listener.revision();
+        assert_eq!(now.last.as_deref(), Some(&app(NOTES)));
+        assert!(now.provisional && now.screen.is_none());
+        assert!(s.listener.heard().unwrap().borrow().is_none());
         s.listener.stop().await;
     }
 

@@ -220,6 +220,138 @@ fn open_sum() -> Batch {
     }
 }
 
+// The two iOS 27 runs, in milliseconds. Only the direct pre-launch
+// question has seen the starting screen when the listener starts.
+#[tokio::test(start_paused = true)]
+async fn the_first_list_can_cover_the_launch_while_confirmation_and_arming_overlap() {
+    use orchardhand::cli::calls::{Calls, Measured};
+
+    let ms = Duration::from_millis;
+    for (connect, before, launch, confirm, arm) in
+        [(0, 958, 398, 1252, 1250), (1221, 1474, 268, 1320, 1147)]
+    {
+        for case in [
+            "home",
+            "app",
+            "touch",
+            "lock",
+            "protected",
+            "other",
+            "return",
+            "top",
+        ] {
+            let phone = watched();
+            let origin = if case == "app" {
+                Front::App(APP.into())
+            } else {
+                Front::Home
+            };
+            {
+                let mut p = at(&phone);
+                p.front = origin.clone();
+                p.unlock_wait = (connect != 0).then(|| ms(connect));
+                p.front_delay = ms(before);
+                p.launch_reply_delay = ms(launch);
+                p.arm_delay = ms(arm);
+                p.after_touches = Some((1, update_display));
+                show_keys(&mut p);
+                if case == "top" {
+                    tree_of(&mut p).elements[1].frame = Some([100., 10., 80., 80.]);
+                }
+            }
+            let calls = Calls::default();
+            let control = Control::start(
+                Measured::new(Fake(phone.clone()), calls.clone()),
+                Limits::default(),
+            );
+            let listener = async {
+                sleep(ms(connect + before + launch / 2)).await;
+                assert_eq!(at(&phone).questions, 1);
+                at(&phone).front_delay = ms(confirm);
+                sleep(ms(launch - launch / 2 + 100)).await;
+                telling_after(&phone, ms(500));
+                {
+                    let p = at(&phone);
+                    assert_eq!(p.launched, [CALC]);
+                    assert_eq!((p.questions, p.times_armed, p.tree_requests), (2, 0, 0));
+                    let heard = p.heard.as_ref().unwrap();
+                    tell(heard, origin.clone());
+                    tell(heard, origin.clone());
+                }
+                sleep(ms(200)).await;
+                let mut p = at(&phone);
+                let heard = p.heard.as_ref().unwrap();
+                tell(heard, p.front.clone());
+                match case {
+                    "touch" => heard.log.changed(true),
+                    "lock" => tell(heard, Front::Locked),
+                    "protected" => tell(heard, Front::App(BANK.into())),
+                    "other" => tell(heard, Front::App(WEB.into())),
+                    "return" => tell(heard, origin),
+                    _ => {}
+                }
+                // The final snapshot is identical even after a round trip.
+                tell(heard, p.front.clone());
+                heard.log.reconciled();
+                p.arm_delay = Duration::ZERO;
+            };
+            let began = Instant::now();
+            let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), listener);
+            let ready = ms(connect + before + launch + confirm.max(arm));
+            let timeline = calls.since(began);
+            let duration = |name: &str| timeline.iter().find(|c| c.call == name).unwrap();
+            let confirmation = timeline
+                .iter()
+                .filter(|c| c.call == "app in front")
+                .nth(1)
+                .unwrap();
+            assert_eq!(duration("get ready").at_ms, confirmation.at_ms);
+            assert_eq!(duration("get ready").ms, arm);
+            assert_eq!(confirmation.ms, confirm);
+            assert_eq!(duration("launch").ms, launch);
+            if !matches!(case, "home" | "app") {
+                let p = at(&phone);
+                assert!(p.downs.is_empty(), "{case}");
+                if case == "top" {
+                    assert_eq!(stop(&report).2, Reason::OffLimits);
+                } else {
+                    assert_eq!(
+                        stop(&report),
+                        (1, Outcome::NotSent, Reason::Interrupted),
+                        "{case}"
+                    );
+                    assert_eq!((p.questions, p.tree_requests), (2, 0), "{case}");
+                    assert!(began.elapsed().abs_diff(ready) <= ms(5), "{case}");
+                }
+                continue;
+            }
+            assert_eq!(report.done.len(), 11, "{case}: {:?}", report.stopped);
+            assert_eq!(
+                duration("read elements").at_ms,
+                confirmation.at_ms + confirm
+            );
+            {
+                let p = at(&phone);
+                assert_eq!((p.questions, p.tree_requests), (2, 1));
+                assert!(p.times[0] >= began + ready + p.read_delay);
+                check_sum(&p);
+            }
+            let tree = control
+                .read_tree(Read {
+                    is_result: true,
+                    ..keep_out(BANK)
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                tree.elements.last().unwrap().identifier.as_deref(),
+                Some("StandardInputView;value:6912")
+            );
+            assert_eq!(at(&phone).tree_requests, 2);
+        }
+    }
+}
+
 fn calculator_arrives(p: &mut Phone) {
     p.front_delay = Duration::from_millis(1063);
     tell(p.heard.as_ref().unwrap(), p.front.clone());
