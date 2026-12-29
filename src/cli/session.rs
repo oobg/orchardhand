@@ -1477,6 +1477,9 @@ impl Session {
                 self.still_permitted()?;
                 // What is in front now says more.
                 timer.time("check", self.front()).await?;
+                if matches!(unread, Unread::Refused(Reason::AppSwitcher)) {
+                    self.switcher.shown().saw_app_switcher(asked);
+                }
                 return Err(match &unread {
                     Unread::Refused(
                         Reason::ScreenMoved | Reason::KeptOut(_) | Reason::NotInFront(_),

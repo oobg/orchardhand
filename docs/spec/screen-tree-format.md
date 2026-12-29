@@ -156,7 +156,15 @@ All the reasons above are `not_sent`. If the result after pressing is not known,
 
 On an iPhone 13 Pro Max with iOS 27.2.1, `app.name` was the name of the app whenever the elements were those of an app. It was a single space for the Home Screen, Control Center, Notification Center and the app switcher. The elements were then those of the covering screen, while the question about the app in front could still name the app below.
 
-So a reading whose `app.name` is empty or has nothing to see in it, like a space, is not used for a press in an app. The reason is `covered_by_system`. On the Home Screen this cannot tell whether Control Center is open, but only what is on top is in the list.
+So a reading whose `app.name` is missing, empty or has nothing to see in it, like a space, vetoes a press in an app
+(`CoveredBySystem`, CLI `covered`). On the Home Screen a blank name alone cannot tell whether Control Center is open.
+
+For [state](../reference/state.md), a blank root and trait bit 62 identify app cards. With any protected app,
+this check runs on the whole dump before truncation and before comparing the root with a previous reading.
+Other names require a complete list and an explicit sign. The tests use English and Korean headings,
+container identifiers (`ControlCenter`, `NotificationCenter`, `SystemAlert`, `Siri`) and buttons for both
+allowing and denying a permission. These examples still need device verification. Ordinary text, a lone
+button and conflicting signs cannot identify the cover. An input never relies on the specific name.
 
 ### How to confirm the orientation
 

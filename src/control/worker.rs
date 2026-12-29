@@ -550,6 +550,8 @@ pub(super) struct Worker<C: Connect> {
     prepared_view: Option<snapshot::View>,
     // Veto only, while a batch tap has no prepared view.
     pending_tap: Option<batch::TapEvents>,
+    // One AX check covers a run of points only until the listener reports a change.
+    point_watch: Option<batch::TapEvents>,
     choice_watch: Option<ChoiceWatch>,
     /// A successful one-screen sequence may be followed by one result request.
     /// No tree or point is retained for it.
@@ -711,6 +713,7 @@ impl<C: Connect> Worker<C> {
             earliest_dump: None,
             prepared_view: None,
             pending_tap: None,
+            point_watch: None,
             choice_watch: None,
             sequence_end: None,
             trust_events: false,
@@ -1554,6 +1557,7 @@ impl<C: Connect> Worker<C> {
 
     /// Forget what the input before this one did.
     fn start_input(&mut self) {
+        self.point_watch = None;
         self.prepared_direction = None;
         self.touched = false;
         self.prepared_view = None;
@@ -2149,6 +2153,16 @@ impl<C: Connect> Worker<C> {
         let ended = Instant::now();
         self.last_call = ended;
         let raw = result?;
+        // A switcher opened by hand can change a trusted AX root. Refuse
+        // before the generic root mismatch and before the public tree is cut.
+        if !is_open && raw.is_app_list() {
+            self.block_screen();
+            return Err(if raw.has_ended {
+                Unread::Refused(Reason::AppSwitcher)
+            } else {
+                Unread::CleanupUnconfirmed
+            });
+        }
         if raw.has_ended {
             check_launch(self)?;
         }
@@ -2650,6 +2664,56 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::MayBeCovered);
             }
         };
+        Ok(())
+    }
+
+    /// A permission prompt can leave the app underneath in front. A picture
+    /// is still required. AX can veto it once per run of points, never grant it.
+    async fn check_point_cover(
+        &mut self,
+        expect: &Expect,
+        before: Option<&Screen>,
+    ) -> Result<(), Reason> {
+        if self.basis != Some(Basis::Capture)
+            || *expect == Expect::Home
+            || self.point_watch.is_some()
+        {
+            return Ok(());
+        }
+        self.may_show()?;
+        self.allowed(&expected_front(expect))?;
+        if let Some(screen) = before {
+            self.judge(screen.front.clone(), expect)?;
+        } else if let Some((front, _)) = self.front_in_hand() {
+            self.allowed(&front)?;
+        }
+        if let Some(heard) = self.news() {
+            self.allowed(&heard.front)?;
+        }
+        self.watch_point();
+        let reading = self.start_reading(true)?;
+        let tree = self.wait_for_tree(reading).await?.ok_or_else(|| {
+            Reason::NoScreen(Fault::Failed("could not check what covers the app".into()))
+        })?;
+        self.check_point_root(&tree)?;
+        // Do not extend the lifetime of the named picture while waiting for AX.
+        self.uncovered(before)
+    }
+
+    fn watch_point(&mut self) {
+        let revision = self.device.as_ref().and_then(Device::front_revision);
+        self.point_watch = Some(batch::TapEvents::new(revision.as_ref(), true));
+    }
+
+    fn check_point_root(&mut self, tree: &RawTree) -> Result<(), Reason> {
+        if !tree.is_of_an_app() {
+            self.block_screen();
+            return Err(if !self.keep_out.is_empty() && tree.is_app_list() {
+                Reason::AppSwitcher
+            } else {
+                Reason::CoveredBySystem
+            });
+        }
         Ok(())
     }
 
@@ -3355,6 +3419,9 @@ impl<C: Connect> Worker<C> {
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
+        if let Some(events) = &mut self.point_watch {
+            events.update(latest.as_ref())?;
+        }
         self.check_choice(latest.as_ref())?;
         // A stream first seen during permission cannot vouch for the point
         // selected before the callback.
@@ -3584,6 +3651,9 @@ impl<C: Connect> Worker<C> {
         };
         self.point_direction(before.as_ref()).await?;
         self.uncovered(before.as_ref())?;
+        if matches!(point, TapPoint::Direct(_)) {
+            self.check_point_cover(&expect, before.as_ref()).await?;
+        }
         self.get_ready(&expect, tap.press, None).await?;
         self.press_at(&expect, point, tap.press, before.as_ref(), after)
             .await

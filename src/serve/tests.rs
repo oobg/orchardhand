@@ -3739,7 +3739,10 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
 async fn a_tap_that_leads_to_a_protected_app_shows_no_picture() {
     let server = start(Fake::default()).await;
     let capture = server.look().await;
-    server.phone.show_during_look(app_in_front(VAULT));
+    let phone = server.phone.clone();
+    server
+        .phone
+        .during_input(move || phone.show_during_look(app_in_front(VAULT)));
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
     let tap = result(server.call("iphone_tap", tap)).await;
     assert_eq!(tap["structuredContent"]["outcome"], "sent");

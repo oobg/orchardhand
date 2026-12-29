@@ -2715,6 +2715,67 @@ async fn the_server_says_what_it_last_knew_about_the_screen() {
     assert_eq!(now["reason"]["code"], "taken_over");
 }
 
+#[tokio::test]
+async fn state_names_system_screens_without_repeating_their_text() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let state = || async { keeper::state(&both.dir, &both.address).await.unwrap() };
+    for (title, value, description) in [
+        ("제어 센터", "control_center", "Control Center"),
+        (
+            "Notification Center",
+            "notification_center",
+            "Notification Center",
+        ),
+        ("Siri", "siri", "Siri"),
+        ("Permission", "alert", "an alert"),
+        ("Unrecognized", "system", "something of iOS"),
+    ] {
+        let mut tree = keypad_tree();
+        tree.app_name = Some(String::new());
+        tree.elements[1].traits = Some(1 << 16);
+        tree.elements[1].name = Some(title.into());
+        if value == "alert" {
+            tree.elements[0].name = Some("Allow".into());
+            tree.elements[2].name = Some("Don’t Allow".into());
+        }
+        phone.shows(tree);
+        let answer = both.ask(read(false, false)).await;
+        assert_eq!(answer.outcome, Ending::Ok, "{answer:?}");
+        let asked = phone.questions();
+        let screen = state().await;
+        assert_eq!(phone.questions(), asked);
+        assert!(screen.text().contains(description), "{}", screen.text());
+        let json = serde_json::to_value(screen).unwrap();
+        assert_eq!(json["place"], "app");
+        assert_eq!(json["covered_by"], value);
+        assert!(!json.to_string().contains("Secret plan"));
+    }
+
+    // The owner opened the list by hand. The refusal alone can be kept.
+    let mut cards = keypad_tree();
+    cards.app_name = Some(" ".into());
+    cards.elements[2].traits = Some(1 << 62);
+    phone.shows(cards);
+    let answer = both.ask(read(true, false)).await;
+    assert_eq!(code(&answer), "app_switcher");
+    assert!(answer.text.as_deref().unwrap_or_default().is_empty());
+    assert!(answer.list.is_none());
+    assert!(
+        !serde_json::to_string(&answer)
+            .unwrap()
+            .contains("Secret plan")
+    );
+    let screen = state().await;
+    assert!(screen.text().contains("app switcher"));
+    let json = serde_json::to_value(screen).unwrap();
+    assert_eq!(json["place"], "app_switcher");
+    assert_eq!(json["app"], Value::Null);
+    assert_eq!(json["keyboard"], "unknown");
+    assert_eq!(json["orientation"], "unknown");
+    assert!(!json.to_string().contains("Secret plan"));
+}
+
 /// Like it is without the server.
 #[tokio::test]
 async fn a_command_can_wait_for_an_element_while_the_server_runs() {

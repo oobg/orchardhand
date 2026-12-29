@@ -99,6 +99,23 @@ async fn an_input_relies_on_the_last_picture() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_point_is_refused_when_ios_asks_over_the_app_in_the_picture() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    for press in [Press::Once, Press::Twice] {
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        let mut alert = keypad();
+        alert.app_name = Some(String::new());
+        alert.elements[0].name = Some("Don’t Allow".into());
+        alert.elements[2].name = Some("Allow".into());
+        phone.at().tree = Some(alert);
+        assert_refused(&ask(&mut session, pressing(press)).await, "covered");
+        assert_eq!(phone.taps(), 0);
+        assert_eq!(phone.at().front, Front::App(APP.into()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_second_tap_on_another_screen_is_refused() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);

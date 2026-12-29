@@ -9,6 +9,26 @@ async fn daemon() -> (Shared, Control, Read) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn switcher_cards_veto_even_a_changed_root_or_a_truncated_list() {
+    for late_card in [false, true] {
+        let (phone, control, how) = daemon().await;
+        control.read_tree(how.clone()).await.unwrap().told.set();
+        {
+            let mut p = at(&phone);
+            p.heard.as_ref().unwrap().log.changed(false);
+            let tree = tree_of(&mut p);
+            tree.app_name = Some(" ".into());
+            if late_card {
+                tree.elements.resize(3001, RawElement::default());
+            }
+            tree.elements.last_mut().unwrap().traits = Some(1 << 62);
+        }
+        let result = control.read_tree(how).await;
+        assert!(matches!(result, Err(Unread::Refused(Reason::AppSwitcher))));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn screen_find_and_wait_share_one_scan_and_keep_distinct_deliveries() {
     let (phone, control, how) = daemon().await;
     let screen = control.read_tree(how.clone()).await.unwrap();

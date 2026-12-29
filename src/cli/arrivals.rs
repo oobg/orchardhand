@@ -445,7 +445,7 @@ mod tests {
         /// Somebody reads the screen, which is turned like this.
         async fn reads(&mut self, turned: Orientation) -> Vec<String> {
             let surface = Surface {
-                is_of_an_app: true,
+                overlay: None,
                 keyboard: None,
             };
             self.device.ask_front().await.unwrap();

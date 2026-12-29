@@ -2553,6 +2553,9 @@ impl Hands<'_> {
                     Some(_) => self.front_there(run).await?.0,
                     None => self.front(run).await?,
                 };
+                if guided.is_none() && reason == Reason::AppSwitcher {
+                    self.switcher.memory.shown().saw_app_switcher(asked);
+                }
                 return Err(match &reason {
                     Reason::ScreenMoved | Reason::KeptOut(_) | Reason::NotInFront(_) => {
                         CHANGED_WHILE_READING.into()

@@ -268,15 +268,22 @@ function say(id, text, after = 0) {
 }
 
 const KEYBOARDS = { korean: T.korean_keys, english: T.english_keys, other: T.other_keys };
+const COVERS = {
+  control_center: T.control_center,
+  notification_center: T.notification_center,
+  alert: T.system_alert,
+  siri: T.siri,
+};
 
 /** The app in front and what covers it, or nothing when nobody knows. */
 function front() {
   const { place, app, covered_by } = now.screen;
-  if (place === "home") return T.front_home;
   if (place === "app_switcher") return T.front_switcher;
   if (place === "locked") return T.front_locked;
-  if (place !== "app") return "";
-  const name = app === "hidden" ? T.front_hidden : now.names[app] ?? app;
+  const cover = COVERS[covered_by];
+  if (place !== "app" && place !== "home") return cover ?? "";
+  const name = place === "home" ? T.front_home : app === "hidden" ? T.front_hidden : now.names[app] ?? app;
+  if (cover) return fill(T.covered_by, { name, cover });
   return covered_by === "system" ? fill(T.covered, { name }) : name;
 }
 

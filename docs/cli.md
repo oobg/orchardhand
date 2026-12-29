@@ -57,6 +57,12 @@ sent and the reason is `screen_changed`. To tap several times quickly, use `run`
 `key`, `type` or `open`, a new picture is needed. Use `--capture <NAME>` when
 someone else may have taken a picture in between.
 
+Before tapping a point in an app, `ohand` also checks the app name in a quick accessibility reading.
+A missing or blank name stops the tap (`covered`), even if the iPhone still names the app underneath a permission
+question. If the check fails, nothing is tapped. A row of consecutive single point taps in `run` shares one check.
+A reported layout change stops the row. A prompt that appears after the check without a notification can still
+receive a tap. Leave the screen alone during the run.
+
 `swipe up` moves the finger up, so it shows what is further down. `swipe X1 Y1 X2 Y2` drags from one point to another in
 half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at the first point before it moves, which is
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
