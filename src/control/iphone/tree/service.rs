@@ -20,7 +20,7 @@ impl<S> Default for Service<S> {
 
 struct Standby<S> {
     take: oneshot::Sender<()>,
-    // Dropping the service also cancels a pending connect.
+    // Dropping the service gives up the claim on any pending connection.
     task: JoinSet<Option<S>>,
 }
 
@@ -60,11 +60,16 @@ impl Service {
         let open = move || {
             let mut adapter = opener.clone();
             async move {
-                match timeout(OPEN, adapter.connect(port)).await {
-                    Ok(Ok(stream)) => Ok(Box::new(stream) as super::super::Socket),
-                    Ok(Err(e)) => Err(Unread::BadData(format!("the service refused: {e}"))),
-                    Err(_) => Err(Unread::NoData(OPEN)),
-                }
+                // The adapter can complete a handshake after we stop waiting.
+                // Keep a receiver for that socket so its handle drops and
+                // sends FIN even on timeout, cancellation or standby eviction.
+                let opening = tokio::spawn(async move { adapter.connect(port).await });
+                let stream = timeout(OPEN, opening)
+                    .await
+                    .map_err(|_| Unread::NoData(OPEN))?
+                    .map_err(|_| Unread::Disconnected("the AX connection task ended".into()))?
+                    .map_err(|e| Unread::BadData(format!("the service refused: {e}")))?;
+                Ok(Box::new(stream) as super::super::Socket)
             }
         };
         let adapter = adapter.clone();

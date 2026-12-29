@@ -68,7 +68,7 @@ impl Received {
     /// Acknowledgement or a return value. An invocation or unknown payload
     /// type cannot confirm that a screen reading stopped.
     pub(super) fn is_return(&self) -> bool {
-        is_return_kind(self.kind)
+        RETURNS.contains(&self.kind)
     }
 
     pub fn answers(&self, id: u32) -> bool {
@@ -94,23 +94,47 @@ struct Pieces {
     length: usize,
 }
 
-fn is_return_kind(kind: u32) -> bool {
-    matches!(kind, 0 | 3)
+const RETURNS: [u32; 2] = [0, 3];
+
+/// Compare even the low bytes of an unfinished little-endian field.
+fn agrees(bytes: &[u8], at: usize, expected: &[u8]) -> bool {
+    bytes
+        .get(at..)
+        .is_none_or(|rest| rest.starts_with(expected) || expected.starts_with(rest))
+}
+
+/// An argument area needs a 16-byte header and each entry needs at least
+/// a four-byte type. A low byte of 1 can still mean 257, if that would fit.
+fn possible_arguments(prefix: &[u8], remaining: usize) -> bool {
+    let bytes = prefix.get(4..).unwrap_or_default();
+    let n = bytes.len().min(4);
+    let mut word = [0; 4];
+    word[..n].copy_from_slice(&bytes[..n]);
+    let low = u32::from_le_bytes(word) as usize;
+    let fits = |size| size <= remaining && matches!(size, 0 | 16 | 20..);
+    fits(low) || (n < 4 && fits(low + (1 << (8 * n))))
 }
 
 /// A FIN can truncate a reply. Never let it hide a refusal or an impossible
 /// length already visible in the payload header, even across DTX fragments.
 fn check_reply_prefix(prior: Option<&Pieces>, length: usize, data: &[u8]) -> io::Result<()> {
     let (before, length) = prior.map_or((&[][..], length), |p| (&p.data[..], p.length));
-    let prefix: Vec<_> = before.iter().chain(data).take(12).copied().collect();
+    let prefix: Vec<_> = before.iter().chain(data).take(32).copied().collect();
     let remaining = length
         .checked_sub(16)
         .ok_or_else(|| broken("short reply"))?;
-    if u32_at(&prefix, 0).is_some_and(|kind| !is_return_kind(kind))
-        || u32_at(&prefix, 4).is_some_and(|args| args as usize > remaining)
-        || u32_at(&prefix, 8).is_some_and(|total| total as usize != remaining)
+    if !RETURNS
+        .iter()
+        .any(|kind| agrees(&prefix, 0, &kind.to_le_bytes()))
+        || !possible_arguments(&prefix, remaining)
+        || !agrees(&prefix, 8, &(remaining as u32).to_le_bytes())
     {
         return Err(broken("invalid reply payload"));
+    }
+    if let Some(args) = u32_at(&prefix, 4).filter(|&n| n != 0)
+        && !agrees(&prefix, 24, &u64::from(args - 16).to_le_bytes())
+    {
+        return Err(broken("invalid reply argument length"));
     }
     Ok(())
 }
@@ -154,43 +178,57 @@ impl Inbox {
         }
     }
 
-    /// The reply has started but has not been handled yet.
+    /// Until the channel is complete a reset can still have cut off this
+    /// reply. Exclude only frames whose available bytes rule it out.
     pub(super) fn pending_reply(&self, id: u32) -> bool {
         self.pieces
             .keys()
             .any(|&(number, turn, channel)| number == id && turn > 0 && channel == 0)
-            || (u32_at(&self.bytes, 16) == Some(id)
-                && u32_at(&self.bytes, 20).is_some_and(|turn| turn > 0)
-                && u32_at(&self.bytes, 24) == Some(0))
+            || (!self.bytes.is_empty()
+                && agrees(&self.bytes, 16, &id.to_le_bytes())
+                && u32_at(&self.bytes, 20) != Some(0)
+                && agrees(&self.bytes, 24, &0_u32.to_le_bytes()))
     }
 
     /// Take one piece out of the buffer. The outer `None` means that more bytes
     /// have to come, and the inner one that the piece did not complete a message.
     fn take(&mut self, reply: Option<u32>) -> io::Result<Option<Option<Received>>> {
-        let Some(header) = self.bytes.get(..HEADER) else {
+        if reply.is_none() && self.bytes.len() < HEADER {
             return Ok(None);
-        };
-        let word = |at| u32_at(header, at).unwrap_or_default();
-        if word(0) != START || word(4) as usize != HEADER {
+        }
+        if !agrees(&self.bytes, 0, &START.to_le_bytes())
+            || !agrees(&self.bytes, 4, &(HEADER as u32).to_le_bytes())
+        {
             return Err(broken("not the start of a message"));
         }
+        let word = |at| u32_at(&self.bytes, at).unwrap_or_default();
+        if self.bytes.len() < 12 {
+            return Ok(None);
+        }
         let (piece, pieces) = (word(8) & 0xFFFF, word(8) >> 16);
-        let length = word(12) as usize;
-        let (id, turn, channel) = (word(16), word(20), word(24));
-        let wants_reply = word(28) == 1;
+        if reply.is_some() && piece >= pieces {
+            return Err(broken("invalid reply fragment"));
+        }
+        let Some(length) = u32_at(&self.bytes, 12).map(|n| n as usize) else {
+            return Ok(None);
+        };
         if length > LARGEST {
             return Err(broken("too large"));
         }
+        if reply.is_some() && piece == 0 && length < 16 {
+            return Err(broken("short reply"));
+        }
+        if self.bytes.len() < 28 {
+            return Ok(None);
+        }
+        let (id, turn, channel) = (word(16), word(20), word(24));
         // A service close may interrupt a valid stop reply. Reject a bad
         // header before waiting for a body the peer may never send.
         let key = (id, turn, channel);
         let checked = reply == Some(id) && turn > 0 && channel == 0;
         if checked {
-            if piece >= pieces {
-                return Err(broken("invalid reply fragment"));
-            }
             match (piece, self.pieces.get(&key)) {
-                (0, None) if length >= 16 => {}
+                (0, None) => {}
                 (_, Some(prior)) if prior.next == Some(piece) && prior.count == pieces => {
                     let total = prior.data.len() + length;
                     if total > prior.length || (piece + 1 == pieces && total != prior.length) {
@@ -199,7 +237,17 @@ impl Inbox {
                 }
                 _ => return Err(broken("unexpected reply fragment")),
             }
+            if ![0_u32, 1]
+                .iter()
+                .any(|n| agrees(&self.bytes, 28, &n.to_le_bytes()))
+            {
+                return Err(broken("invalid reply flag"));
+            }
         }
+        if self.bytes.len() < HEADER {
+            return Ok(None);
+        }
+        let wants_reply = word(28) == 1;
         // The first of several pieces is only a header, for the length of all.
         let is_announcement = pieces > 1 && piece == 0;
         let end = HEADER + if is_announcement { 0 } else { length };

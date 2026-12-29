@@ -155,6 +155,18 @@ async fn only_complete_replies_confirm_a_stop() {
     let (one, two) = rest.split_at(40);
     let mut unexpected = vec![];
     for (name, bytes) in [
+        ("wrong magic", vec![0]),
+        ("wrong header size", altered(&whole, 4, 31)[..5].to_vec()),
+        ("empty fragment count", altered(&whole[..12], 8, 0)),
+        ("bad flag", altered(&whole, 28, 2)[..29].to_vec()),
+        (
+            "first byte of refusal",
+            altered(&whole, 32, 4)[..33].to_vec(),
+        ),
+        (
+            "first byte in a fragment",
+            altered(&split, 64, 4)[..65].to_vec(),
+        ),
         ("refusal before EOF", altered(&whole, 32, 4)),
         ("partial refusal", altered(&whole[..36], 32, 4)),
         ("partial invocation", altered(&whole[..40], 32, 2)),
@@ -208,6 +220,29 @@ async fn only_complete_replies_confirm_a_stop() {
         }
     }
     assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_prefix_of_a_valid_stop_ack_can_end_in_fin() {
+    let ack = reply().await;
+    for bytes in [ack.clone(), in_pieces(&ack, 2)] {
+        for cut in 0..bytes.len() {
+            assert_eq!(exchange(&bytes[..cut]).await, End::HungUp, "cut at {cut}");
+        }
+        assert_eq!(exchange(&bytes).await, End::Confirmed);
+    }
+    // The first byte of the length is 1, but there is room for 257 bytes.
+    let mut large = altered(&ack, 12, 16 + 257);
+    large = altered(&large, 36, 257);
+    large = altered(&large, 40, 257);
+    large.extend(496_u64.to_le_bytes());
+    large.extend(241_u64.to_le_bytes());
+    large.extend(10_u32.to_le_bytes());
+    large.extend(2_u32.to_le_bytes());
+    large.extend(229_u32.to_le_bytes());
+    large.extend([0; 229]);
+    assert_eq!(exchange(&large[..37]).await, End::HungUp);
+    assert_eq!(exchange(&large).await, End::Confirmed);
 }
 
 #[tokio::test(start_paused = true)]

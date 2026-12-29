@@ -20,26 +20,45 @@ struct Peer<'a> {
 
 impl<'a> Peer<'a> {
     async fn accept(wire: &'a mut DuplexStream) -> Self {
+        let mut peer = Self::incoming(wire).await;
+        peer.establish().await;
+        peer
+    }
+
+    async fn incoming(wire: &'a mut DuplexStream) -> Self {
         loop {
             let syn = packet(wire).await;
             if syn.flags.syn {
-                let mut peer = Self {
+                return Self {
                     wire,
                     port: syn.source_port,
                     seq: 7,
                     ack: syn.sequence_number.wrapping_add(1),
                 };
-                peer.send(
-                    TcpFlags {
-                        syn: true,
-                        ..Default::default()
-                    },
-                    &[],
-                )
-                .await;
-                return peer;
             }
         }
+    }
+
+    async fn establish(&mut self) {
+        self.send(
+            TcpFlags {
+                syn: true,
+                ..Default::default()
+            },
+            &[],
+        )
+        .await;
+    }
+
+    async fn finish(&mut self, bytes: &[u8]) {
+        self.send(
+            TcpFlags {
+                fin: true,
+                ..Default::default()
+            },
+            bytes,
+        )
+        .await;
     }
 
     async fn send(&mut self, mut flags: TcpFlags, bytes: &[u8]) {
@@ -153,15 +172,41 @@ async fn twenty_reads_over_one_tunnel_with_five_interrupted_stop_replies() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn twenty_partial_stop_replies_followed_by_fin_keep_their_own_screen() {
+    let (host, mut wire) = duplex(1 << 16);
+    let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+    let service = Service::default();
+    let turns = Turns::default();
+    for cut in [
+        1, 5, 11, 12, 16, 17, 20, 21, 23, 24, 27, 28, 29, 31, 32, 33, 37, 40, 41, 47,
+    ] {
+        let reading = service.read(&adapter, PORT, &turns, true);
+        let mut peer = Peer::accept(&mut wire).await;
+        let name = cut.to_string();
+        let reply = peer.screen(&name).await;
+        peer.finish(&reply[..cut]).await;
+        let tree = reading.await.unwrap();
+        assert!(tree.has_ended && !turns.are_stuck(), "cut at {cut}");
+        assert_eq!(tree.elements[0].identifier.as_ref(), Some(&name));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_reset_mid_reply_or_a_lost_tunnel_is_not_a_service_fin() {
-    for lost in [false, true] {
+    for (lost, cut) in [
+        (false, 1),
+        (false, 24),
+        (false, 27),
+        (false, 40),
+        (true, 40),
+    ] {
         let (host, mut wire) = duplex(1 << 16);
         let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
         let turns = Turns::default();
         let reading = Service::default().read(&adapter, PORT, &turns, true);
         let mut peer = Peer::accept(&mut wire).await;
         let reply = peer.screen("partial").await;
-        peer.send(TcpFlags::default(), &reply[..40]).await;
+        peer.send(TcpFlags::default(), &reply[..cut]).await;
         if lost {
             drop(wire);
         } else {
@@ -174,8 +219,81 @@ async fn a_reset_mid_reply_or_a_lost_tunnel_is_not_a_service_fin() {
             )
             .await;
         }
-        assert!(!reading.await.unwrap().has_ended);
+        assert!(!reading.await.unwrap().has_ended, "cut at {cut}");
         assert_eq!(turns.are_stuck(), lost);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fin_cannot_make_a_damaged_stop_reply_safe() {
+    let (host, mut wire) = duplex(1 << 16);
+    let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+    let turns = Turns::default();
+    let service = Service::default();
+    let mut accepted = vec![];
+    for (cut, length, field, value) in [
+        (28, 16, 8, 0),   // No fragments.
+        (28, 16, 12, 15), // Too short for the payload header.
+        (33, 16, 32, 4),  // The first byte alone identifies a refusal.
+        (37, 16, 36, 1),  // Arguments cannot fit.
+        (41, 16, 40, 1),  // Impossible payload length.
+        (48, 17, 36, 1),  // No room for the argument header.
+        (49, 18, 36, 1),
+        (57, 33, 56, 1), // Wrong length repeated inside the argument area.
+    ] {
+        let reading = service.read(&adapter, PORT, &turns, true);
+        let mut peer = Peer::accept(&mut wire).await;
+        let mut bytes = peer.screen("damaged").await;
+        bytes.resize(64, 0);
+        if field == 56 {
+            bytes[36] = 16;
+            bytes[48..52].copy_from_slice(&496_u32.to_le_bytes());
+        }
+        for (at, n) in [(12, length), (40, length - 16_u32), (field, value)] {
+            bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        peer.finish(&bytes[..cut]).await;
+        if reading.await.unwrap().has_ended {
+            accepted.push((cut, field));
+        }
+        assert!(!turns.are_stuck());
+    }
+    assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_standby_connection_that_opens_too_late_is_closed_without_a_start() {
+    for cancel in [false, true] {
+        let (host, mut wire) = duplex(1 << 16);
+        let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+        let turns = Turns::default();
+        let service = Service::default();
+        let reading = service.read(&adapter, PORT, &turns, true);
+        let mut peer = Peer::accept(&mut wire).await;
+        let reply = peer.screen("first").await;
+        peer.send(TcpFlags::default(), &reply).await;
+        assert!(reading.await.unwrap().has_ended);
+        let mut late = Peer::incoming(&mut wire).await;
+        if cancel {
+            drop(service);
+            tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(OPEN + Duration::from_millis(10)).await;
+        }
+        late.establish().await;
+        timeout(Duration::from_secs(1), async {
+            loop {
+                let sent = packet(late.wire).await;
+                if sent.source_port == late.port {
+                    assert!(sent.payload.is_empty());
+                    if sent.flags.fin {
+                        return;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("abandoned AX connection stayed open");
     }
 }
 
