@@ -1211,6 +1211,8 @@ impl World for Real<'_> {
         ));
         loop {
             tokio::select! {
+                // A relay tip already claimed for this session must reach the terminal.
+                biased;
                 Some(news) = heard.recv() => tell(news),
                 answer = &mut asked => {
                     let mut answer = answer?;

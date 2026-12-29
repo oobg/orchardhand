@@ -85,6 +85,11 @@ pub enum ToKeeper {
         version: String,
         address: Address,
     },
+    /// A slow command found a relay. Only the first one in this session should say so.
+    RelayNotice {
+        version: String,
+        address: Address,
+    },
     /// Makes a draft with this name of the steps so far. Works without the iPhone.
     Draft {
         version: String,
@@ -133,6 +138,7 @@ pub enum FromKeeper {
     /// Trying again does not help. Says what the person can do.
     Refused(String),
     Described(Found),
+    RelayNotice(bool),
     State(Box<ScreenState>),
     /// Something on the screen moved. Not what.
     Moved,

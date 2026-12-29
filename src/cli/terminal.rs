@@ -84,7 +84,7 @@ impl Terminal {
     }
 
     pub fn say(&self, words: &Words) {
-        self.show(&self.text(words));
+        self.show_line(&self.text(words), Some(words.line));
     }
 
     pub fn text(&self, words: &Words) -> String {
@@ -94,12 +94,16 @@ impl Terminal {
     /// Says the same way, for as long as the process runs.
     pub fn voice(&self) -> impl Fn(&Words) + Send + 'static {
         let (language, ohand) = (self.language, self.ohand.clone());
-        move |words| print(&words.told_in(language, &ohand))
+        move |words| print(&words.told_in(language, &ohand), Some(words.line))
     }
 
     /// What is to be copied or seen, as it is. Nothing of `ohand` may fail because
     /// the terminal is gone.
     pub fn show(&self, text: &str) {
+        self.show_line(text, None);
+    }
+
+    fn show_line(&self, text: &str, line: Option<Line>) {
         if let Ok(mut said_at) = self.said_at.lock() {
             *said_at = Instant::now();
         }
@@ -107,7 +111,7 @@ impl Terminal {
         if let Some(hears) = &self.hears {
             return hears(text);
         }
-        print(text);
+        print(text, line);
     }
 
     /// Says `line` whenever nothing was said for this long, until the work is done. Whoever
@@ -164,9 +168,13 @@ impl Default for Terminal {
     }
 }
 
-fn print(text: &str) {
+fn print(text: &str, line: Option<Line>) {
     use std::io::Write as _;
-    let _ = writeln!(std::io::stdout(), "{text}");
+    if line == Some(Line::ThroughRelay) {
+        let _ = writeln!(std::io::stderr(), "{text}");
+    } else {
+        let _ = writeln!(std::io::stdout(), "{text}");
+    }
 }
 
 fn read_lines() -> mpsc::UnboundedReceiver<String> {

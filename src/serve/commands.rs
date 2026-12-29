@@ -4,7 +4,10 @@
 
 use std::{
     path::Path,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -49,6 +52,7 @@ struct Door {
     address: Address,
     /// Whether a command has reached the iPhone before.
     was_up: AtomicBool,
+    relay_noted: AtomicBool,
     stop: CancellationToken,
 }
 
@@ -68,6 +72,7 @@ pub async fn serve(
         rules: Rules::in_folder(folder.to_owned()),
         address,
         was_up: AtomicBool::new(false),
+        relay_noted: AtomicBool::new(false),
         stop: stop.clone(),
     });
     let mut clients = JoinSet::new();
@@ -119,11 +124,15 @@ impl Door {
             | ToKeeper::Await { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
+            | ToKeeper::RelayNotice { address, .. }
                 if is_other(&address) =>
             {
                 refused(OTHER_IPHONE)
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
+            ToKeeper::RelayNotice { .. } => FromKeeper::RelayNotice(
+                self.address.proxy.is_none() && !self.relay_noted.swap(true, Ordering::Relaxed),
+            ),
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.desk.screen(&self.rules))),
             ToKeeper::Work { request, asked, .. } => {
                 return self.work(client, request, asked).await;

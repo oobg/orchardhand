@@ -120,7 +120,7 @@ pub const MORE: &[More] = &[
         group: "Connect",
         notes: &[
             "Saves the address and the place of the pairing file, not its contents.",
-            "A name is looked up once, in Tailscale on this computer, and its address is saved. If several devices have the name, it asks which one, and without a terminal it saves nothing.",
+            "Give the whole Tailscale name before the first dot. Case does not matter. If no iPhone matches or several do, nothing is saved. Give the iPhone's Tailscale address instead.",
         ],
         examples: &[
             "ohand use 100.101.102.103 --pairing-file ~/iphone.plist",
