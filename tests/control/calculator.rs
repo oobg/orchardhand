@@ -462,6 +462,90 @@ async fn a_protected_reread_never_reaches_the_picker() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_app_notification_can_follow_the_launch_answer_by_fifty_ms() {
+    let ms = Duration::from_millis;
+    for case in [
+        "late",
+        "touch",
+        "lock",
+        "protected",
+        "other",
+        "replaced",
+        "missing",
+    ] {
+        let phone = watched();
+        if case == "missing" {
+            at(&phone).heard = Some(Publisher::default());
+        } else {
+            telling_after(&phone, ms(350));
+        }
+        {
+            let mut p = at(&phone);
+            p.front = Front::App(APP.into());
+            p.front_delay = ms(100);
+            p.arm_delay = ms(75);
+            p.read_delay = ms(50);
+            p.on_launch = Some(|p| {
+                let heard = p.heard.as_ref().unwrap();
+                tell(heard, Front::App(APP.into()));
+                heard.log.reconciled();
+            });
+            show_keys(&mut p);
+            p.after_touches = Some((1, update_display));
+        }
+        let control = start(&phone);
+        let listener = async {
+            // Two 100 ms questions. The second runs alongside the 75 ms arm.
+            sleep(ms(250)).await;
+            let mut p = at(&phone);
+            assert_eq!((p.questions, p.times_armed, p.tree_requests), (2, 1, 0));
+            if case == "missing" {
+                return;
+            }
+            if case == "replaced" {
+                p.heard = Some(Publisher::default());
+            }
+            let heard = p.heard.as_ref().unwrap();
+            match case {
+                "touch" => heard.log.changed(true),
+                "lock" => tell(heard, Front::Locked),
+                "protected" => tell(heard, Front::App(BANK.into())),
+                "other" => tell(heard, Front::App(WEB.into())),
+                _ => {}
+            }
+            tell(heard, p.front.clone());
+            heard.log.reconciled();
+        };
+        let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), listener);
+        if case != "late" {
+            assert_eq!(
+                stop(&report),
+                (1, Outcome::NotSent, Reason::Interrupted),
+                "{case}"
+            );
+            let p = at(&phone);
+            assert!(p.downs.is_empty() && p.tree_requests == 0, "{case}");
+            continue;
+        }
+        assert_eq!(report.done.len(), SUM.len() + 1, "{:?}", report.stopped);
+        check_sum(&at(&phone));
+        assert_eq!(at(&phone).tree_requests, 1);
+        let result = control
+            .read_tree(Read {
+                is_result: true,
+                ..keep_out(BANK)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            result.elements.last().unwrap().identifier.as_deref(),
+            Some("StandardInputView;value:6912")
+        );
+        assert_eq!(at(&phone).tree_requests, 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_launch_from_an_app_tracks_the_whole_transition() {
     let other: Then = |p| {
         let heard = p.heard.as_ref().unwrap();

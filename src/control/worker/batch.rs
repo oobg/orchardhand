@@ -89,23 +89,39 @@ impl TapEvents {
         revision: Option<&FrontRevision>,
         expect: &Expect,
     ) -> Result<bool, Reason> {
+        self.poll_opening(revision, expect)?
+            .ok_or(Reason::Interrupted)
+    }
+
+    /// Before the first scan, the last publication may still be the app we
+    /// just left. Keep the original history and pin the channel while waiting.
+    pub(super) fn poll_opening(
+        &mut self,
+        revision: Option<&FrontRevision>,
+        expect: &Expect,
+    ) -> Result<Option<bool>, Reason> {
         let now = Self::new(revision, true);
         if self.source.is_some() && self.source != now.source {
             return Err(Reason::Interrupted);
         }
-        if let Some(rev) = revision
-            && (rev.unclear
-                || !self.covers_launch(rev, expect)
-                || rev
-                    .last
-                    .as_deref()
-                    .is_some_and(|f| *f != Front::Home && !is_expected(f, expect)))
-        {
-            return Err(Reason::Interrupted);
+        if let Some(rev) = revision {
+            if rev.unclear || !self.covers_launch(rev, expect) {
+                return Err(Reason::Interrupted);
+            }
+            if let Some(last) = rev.last.as_deref()
+                && *last != Front::Home
+                && !is_expected(last, expect)
+            {
+                if self.origin.as_ref() != Some(last) {
+                    return Err(Reason::Interrupted);
+                }
+                self.source = Some(rev.source);
+                return Ok(None);
+            }
         }
         let moved = self.layout != now.layout;
         *self = now;
-        Ok(moved)
+        Ok(Some(moved))
     }
 }
 
@@ -2050,6 +2066,32 @@ fn typing(step: &Step, expect: Option<Expect>) -> Option<Type> {
         clear: *clear,
         submit: *submit,
     })
+}
+
+#[test]
+fn a_fresh_list_can_reveal_a_return_to_the_provisional_launch_origin() {
+    use crate::control::FrontLog;
+    let target = Front::App("example.target".into());
+    let expect = Expect::App("example.target".into());
+    for origin in [Front::Home, Front::App("example.previous".into())] {
+        let log = FrontLog::default();
+        let mut events = TapEvents::before_launch(None, Some(origin.clone()));
+        log.arrived(&origin);
+        log.observe(&origin, crate::control::Publication::Provisional);
+        log.answered(Some(&target));
+        // The direct answer did not publish anything. A new list that
+        // repeats the provisional screen still contradicts that answer.
+        log.record(&origin);
+        log.reconciled();
+        log.arrived(&target);
+        log.record(&target);
+        log.reconciled();
+        assert_eq!(
+            events.opening(Some(&log.revision()), &expect),
+            Err(Reason::Interrupted),
+            "{origin:?}"
+        );
+    }
 }
 
 #[test]

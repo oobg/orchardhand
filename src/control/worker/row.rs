@@ -181,8 +181,16 @@ impl<C: Connect> Worker<C> {
             if self.prepared_view.is_some() {
                 self.launch_view(events, expect, false).await?;
             } else {
-                let rev = self.device.as_ref().and_then(Device::front_revision);
-                events.opening(rev.as_ref(), expect)?;
+                loop {
+                    let rev = self.device.as_ref().and_then(Device::front_revision);
+                    if events.poll_opening(rev.as_ref(), expect)?.is_some() {
+                        break;
+                    }
+                    if began.elapsed() >= self.limits.settle {
+                        return Err(Reason::Interrupted);
+                    }
+                    self.hold(NOTICE).await?;
+                }
             }
         }
         if self.prepared_view.is_some() {

@@ -444,11 +444,25 @@ struct Arrivals {
     previous: Option<(u64, Arc<Front>)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    Provisional,
+    List,
+    Cached,
+}
+
 impl FrontRevision {
     // The first publication does not invalidate a screen. It still matters
     // to a launch that started before this listener had a process list.
     fn foreground_events(&self) -> u64 {
         self.app_changes + u64::from(self.last.is_some())
+    }
+
+    // A direct answer can move ahead of the last published foreground.
+    fn contradicts_arrival(&self, front: &Front) -> bool {
+        self.arrivals
+            .as_ref()
+            .is_some_and(|run| *run.front != *front)
     }
 
     fn note_arrival(&mut self, arrival: Option<&Front>) {
@@ -542,9 +556,7 @@ impl FrontLog {
         let mut rev = self.0.lock().unwrap();
         let arrival = rev.arrivals.as_ref().map(|run| run.front.as_ref());
         match (rev.last.as_deref(), answer) {
-            (Some(last), Some(front))
-                if last == front && arrival.is_some_and(|app| app != front) =>
-            {
+            (Some(last), Some(front)) if last == front && rev.contradicts_arrival(front) => {
                 rev.invalidate(None)
             }
             (Some(last), Some(front)) if last == front => (),
@@ -558,19 +570,23 @@ impl FrontLog {
 
     /// Call inside the watch write, including when returning to the same app.
     pub fn record(&self, front: &Front) {
-        self.observe(front, false);
+        self.observe(front, Publication::List);
     }
 
     // A partial list can disprove the target but cannot authorize Return.
-    fn observe(&self, front: &Front, provisional: bool) {
+    fn observe(&self, front: &Front, source: Publication) {
         let mut revision = self.0.lock().unwrap();
-        revision.provisional = provisional;
+        revision.provisional = source == Publication::Provisional;
         let unclear = matches!(front, Front::Unclear(_));
         if unclear || revision.last.as_deref().is_some_and(|last| last != front) {
             let from_screen = matches!(revision.last.as_deref(), Some(Front::Home | Front::App(_)));
             revision.invalidate(from_screen.then_some(front));
         } else if revision.last.is_none() {
             revision.note_arrival(Some(front));
+        } else if source == Publication::List && revision.contradicts_arrival(front) {
+            // A fresh list can reveal a return to the last published screen.
+            // Repeating the cached screen on a heartbeat cannot.
+            revision.invalidate(None);
         }
         if unclear && !revision.unclear {
             revision.doubts += 1;

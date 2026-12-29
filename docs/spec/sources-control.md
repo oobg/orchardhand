@@ -413,7 +413,11 @@ The monitor may still be reporting the requested app's arrival while the first s
 The listener can start after the worker has checked the starting screen. Its first reports can still name
 that same Home Screen (SpringBoard) or permitted app before naming the requested app. The worker checks
 the order of both against the pre-launch observation, including the first publication even though it does
-not invalidate a snapshot. Once the target arrives, only repeats of that target can follow.
+not invalidate a snapshot. If the launch answer precedes the notification and the listener still names
+the permitted starting app, the worker waits up to the settling limit before the first scan, keeping
+the same channel and history. Once the target arrives, only repeats of that target can follow.
+A new list naming the starting screen again counts as a return even if the listener last published it
+provisionally. A heartbeat repeating a cached screen supplies no new foreground evidence.
 A touch, lock, gap, unknown departure, different app or return to the starting screen still stops the row.
 The worker checks again after orientation so the listener can finish adopting the closing list.
 If the launch animation left no proof of stillness, or a layout event arrived, one more scan before contact
