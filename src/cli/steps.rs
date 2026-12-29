@@ -488,7 +488,7 @@ impl Trail {
             } => self.left(),
             Request::Go { .. } => self.other(ELSEWHERE),
             Request::Key { .. } => self.other("a preset cannot press keys"),
-            Request::Batch { steps, .. } => self.batch(steps),
+            Request::Batch { steps, .. } | Request::Taps { steps, .. } => self.batch(steps),
             // A new kind of input may not go missing without a word.
             _ => self.other("a preset cannot do this"),
         }

@@ -56,7 +56,8 @@ pub struct Read {
     /// Whoever asked gets only a part of it. So after an input with an unknown result,
     /// they have not seen what it did.
     pub is_part: bool,
-    /// To see what the last input did. Reads once more when the screen changed again.
+    /// To see what the last input did. A tap sequence gets a single result
+    /// scan. Other inputs can read again when the screen changes.
     pub is_result: bool,
 }
 
@@ -1646,6 +1647,12 @@ impl Tree {
     /// The phone confirmed that it stopped reading its screen.
     pub(crate) fn has_ended(&self) -> bool {
         !self.warnings.contains(&UNCONFIRMED)
+    }
+
+    /// Compare the selected and resulting AX roots, including when the
+    /// selection came from a delivered screen. Never retain the name.
+    pub(super) fn app_mark(&self) -> u64 {
+        KEY.hash_one(&self.app.name)
     }
 
     /// Whether this shows an app. For the Home Screen, Control Center, Notification

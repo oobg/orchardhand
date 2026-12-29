@@ -12,26 +12,43 @@ use crate::control::{
 pub(super) struct TapEvents {
     source: Option<u64>,
     app_changes: u64,
+    // A normal run selects the next target anew. A row keeps its points.
+    layout: Option<u64>,
+}
+
+impl TapEvents {
+    pub(super) fn new(revision: Option<&FrontRevision>, fixed: bool) -> Self {
+        Self {
+            source: revision.map(|r| r.source),
+            app_changes: revision.map_or(0, |r| r.app_changes),
+            layout: fixed.then(|| revision.map_or(0, |r| r.changes)),
+        }
+    }
+
+    /// A listener that appears mid-contact can join only with a clean log.
+    /// Pin its identity as soon as it appears, even before reconciliation.
+    pub(super) fn update(&mut self, revision: Option<&FrontRevision>) -> Result<(), Reason> {
+        let now = Self::new(revision, self.layout.is_some());
+        if self.app_changes != now.app_changes
+            || self.layout != now.layout
+            || (self.source.is_some() && self.source != now.source)
+        {
+            return Err(Reason::Interrupted);
+        }
+        *self = now;
+        Ok(())
+    }
 }
 
 impl<C: Connect> Worker<C> {
-    /// A listener that appears mid-contact can join only with a clean log.
-    /// Once observed, its identity and event count must both stay fixed.
     pub(super) fn track_tap_events(
         &mut self,
         revision: Option<&FrontRevision>,
     ) -> Result<(), Reason> {
-        let source = revision.map(|r| r.source);
-        let app_changes = revision.map_or(0, |r| r.app_changes);
-        if let Some(old) = &self.pending_tap
-            && (old.app_changes != app_changes || (old.source.is_some() && old.source != source))
-        {
-            return Err(Reason::Interrupted);
+        if let Some(old) = &mut self.pending_tap {
+            return old.update(revision);
         }
-        self.pending_tap = Some(TapEvents {
-            source,
-            app_changes,
-        });
+        self.pending_tap = Some(TapEvents::new(revision, false));
         Ok(())
     }
 }
@@ -142,7 +159,7 @@ struct Turns {
 pub(super) struct Run {
     pub expect: Option<Expect>,
     /// The number of the step, from 0.
-    at: usize,
+    pub at: usize,
     pub last: bool,
     /// The last step shows the screen to the caller.
     pub show: bool,
@@ -160,6 +177,8 @@ pub(super) struct Run {
     turns: Option<Turns>,
     /// Set when all steps are taps on points of one reading.
     pub ground: Option<Ground>,
+    /// Indexed from `at`, so the gate still sees the original named tap.
+    pub points: Vec<Point>,
     /// Never resume a chain of monitored taps after loss of continuity.
     consecutive: Option<snapshot::View>,
     gate: Option<Arc<dyn Gate>>,
@@ -168,6 +187,8 @@ pub(super) struct Run {
 /// The reading that the points of a row of taps come from.
 #[derive(Clone, Copy)]
 pub(super) struct Ground {
+    /// AX root of the reading used to choose the points.
+    pub app_mark: u64,
     /// When it began.
     pub read: Instant,
     /// When the right app was surely in front.
@@ -188,6 +209,7 @@ impl Run {
             holds: None,
             turns: None,
             ground: None,
+            points: Vec::new(),
             consecutive: None,
             gate: batch.gate.clone(),
         }
@@ -206,6 +228,7 @@ impl Run {
             holds: None,
             turns: None,
             ground: Some(ground),
+            points: Vec::new(),
             consecutive: None,
             gate: None,
         }
@@ -369,7 +392,12 @@ impl<C: Connect> Worker<C> {
         (batch.steps.len(), Unsure::Later)
     }
 
-    pub(super) async fn batch(&mut self, mut batch: Batch, tx: oneshot::Sender<BatchReport>) {
+    pub(super) async fn batch(
+        &mut self,
+        mut batch: Batch,
+        sequence: bool,
+        tx: oneshot::Sender<BatchReport>,
+    ) {
         let time = batch.time.unwrap_or(self.limits.batch);
         let began = Instant::now();
         self.deadline = began + time;
@@ -379,7 +407,23 @@ impl<C: Connect> Worker<C> {
         let mut run = self.run_of(&batch);
         let input = self.tracks.batch.as_ref().map(|track| track.input);
         let mut report = batch_begun(input);
-        let mut problems = self.check_steps(&batch.steps, time).into_iter();
+        let first = usize::from(matches!(batch.steps.first(), Some(Step::Open(_))));
+        let mut problems = self.check_steps(&batch.steps, time);
+        if sequence
+            && (first == batch.steps.len()
+                || !batch.steps[first..].iter().all(|s| {
+                    matches!(
+                        s,
+                        Step::TapRead {
+                            press: Press::Once,
+                            ..
+                        }
+                    )
+                }))
+        {
+            problems.push((0, Reason::Invalid("give button names on one screen".into())));
+        }
+        let mut problems = problems.into_iter();
         if let Some((step, reason)) = problems.next() {
             report.stopped = Some(Stopped {
                 step,
@@ -430,6 +474,43 @@ impl<C: Connect> Worker<C> {
             let row_ends = [Some(left_out.start), run.turns.as_ref().map(|t| t.end)];
             let row_ends = row_ends.into_iter().flatten().filter(|at| *at > i);
             let end = row_ends.min().unwrap_or(count);
+            if sequence && i == first {
+                self.start_input();
+                self.tracks.current = i;
+                self.track = self.tracks.steps[i].clone();
+                self.prepared_view = run.consecutive.take();
+                run.last = true;
+                run.at = i;
+                let ready = async {
+                    if let Some(gate) = &batch.gate {
+                        self.pass(gate.as_ref(), i, &mut batch.steps[i], &run)
+                            .await?;
+                    }
+                    let expect = run.expect()?;
+                    self.ready_sequence(&batch.steps[i..], expect).await
+                }
+                .await;
+                match ready {
+                    Ok((ground, points)) => {
+                        run.ground = Some(ground);
+                        run.points = points;
+                        Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report)).await;
+                    }
+                    Err(reason) => {
+                        let refused = self.explain(Err(reason)).await;
+                        let step = self.conclude(refused);
+                        if let Some(gate) = &batch.gate {
+                            gate.after(i, &step);
+                        }
+                        report.stopped = Some(Stopped {
+                            step: i,
+                            more_sent: 0,
+                            report: step,
+                        });
+                    }
+                }
+                break;
+            }
             let quick = self.quick_steps(&batch.steps[i..end]);
             if !matches!(
                 batch.steps[i],
@@ -633,6 +714,18 @@ impl<C: Connect> Worker<C> {
         }
         self.batch_watch = None;
         self.touched = run.sent;
+        if sequence
+            && report.stopped.is_none()
+            && !batch.show
+            && let (Some(expect), Some(ground)) = (run.expect, run.ground)
+        {
+            self.sequence_end = Some(SequenceEnd {
+                expect,
+                app_mark: ground.app_mark,
+                view: self.prepared_view.take(),
+                pending: self.pending_tap.take(),
+            });
+        }
         let _ = tx.send(report);
     }
 

@@ -2003,7 +2003,9 @@ pub fn aliased(words: &[String], root: &clap::Command) -> Result<Command> {
 fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
     let mut apps: Vec<&mut String> = match request {
         Request::Open { app, .. } | Request::Follow { app, .. } => vec![app],
-        Request::Batch { steps, .. } | Request::CheckRun { steps, .. } => {
+        Request::Batch { steps, .. }
+        | Request::Taps { steps, .. }
+        | Request::CheckRun { steps, .. } => {
             let each = steps.iter_mut().filter_map(|step| match step {
                 answer::Move::Open { app, .. } => Some(app),
                 _ => None,
@@ -3084,9 +3086,8 @@ fn request(command: Command) -> Result<Asked> {
                 press: Press::Once,
             });
             (
-                Request::Batch {
+                Request::Taps {
                     steps: first.chain(taps).collect(),
-                    capture: None,
                     show: image.is_some(),
                     read,
                 },

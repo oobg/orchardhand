@@ -244,7 +244,7 @@ impl Live {
             },
             // Not even how long it is.
             Request::Login { .. } => event("input.text"),
-            Request::Batch { steps, .. } => Event {
+            Request::Batch { steps, .. } | Request::Taps { steps, .. } => Event {
                 steps: Some(steps.len()),
                 ..event("input.batch")
             },
