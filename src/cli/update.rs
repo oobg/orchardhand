@@ -57,18 +57,23 @@ const WORKING: Duration = Duration::from_secs(120);
 const PAUSE: Duration = Duration::from_secs(2);
 const REMIND: Duration = Duration::from_secs(30);
 
-/// Where the files for this system are, as in the release workflow.
+/// Archive names shared by the updater and the check of a release draft.
+const PACKAGES: [(&str, &str, &str); 5] = [
+    ("macos", "aarch64", "ohand-aarch64-apple-darwin.tar.gz"),
+    ("macos", "x86_64", "ohand-x86_64-apple-darwin.tar.gz"),
+    ("linux", "x86_64", "ohand-x86_64-unknown-linux-gnu.tar.gz"),
+    ("linux", "aarch64", "ohand-aarch64-unknown-linux-gnu.tar.gz"),
+    ("windows", "x86_64", "ohand-x86_64-pc-windows-msvc.zip"),
+];
+
 fn package() -> Option<&'static str> {
-    Some(match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "ohand-aarch64-apple-darwin.tar.gz",
-        ("macos", "x86_64") => "ohand-x86_64-apple-darwin.tar.gz",
-        ("linux", "x86_64") if cfg!(target_env = "gnu") => "ohand-x86_64-unknown-linux-gnu.tar.gz",
-        ("linux", "aarch64") if cfg!(target_env = "gnu") => {
-            "ohand-aarch64-unknown-linux-gnu.tar.gz"
-        }
-        ("windows", "x86_64") => "ohand-x86_64-pc-windows-msvc.zip",
-        _ => return None,
-    })
+    use std::env::consts::{ARCH, OS};
+    if OS == "linux" && !cfg!(target_env = "gnu") {
+        return None;
+    }
+    PACKAGES
+        .into_iter()
+        .find_map(|(os, arch, name)| (os == OS && arch == ARCH).then_some(name))
 }
 
 const PROGRAM: &str = if cfg!(windows) { "ohand.exe" } else { "ohand" };
@@ -698,6 +703,29 @@ mod tests {
 
     fn version(text: &str) -> Version {
         text.parse().unwrap()
+    }
+
+    /// Run on the tagged checkout before publishing. Nothing is unpacked or installed.
+    #[test]
+    #[ignore = "needs the draft release assets in OHAND_RELEASE_DIR"]
+    fn verify_release_draft() {
+        use sha2::{Digest, Sha256};
+
+        let dir = PathBuf::from(std::env::var_os("OHAND_RELEASE_DIR").expect("OHAND_RELEASE_DIR"));
+        let sums = fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+        let bundle = fs::read_to_string(dir.join(ATTESTATIONS)).unwrap();
+        assert!(bundle.len() <= LARGEST);
+        let releases = Releases::on_github();
+        assert_eq!(sums.lines().count(), PACKAGES.len());
+        for (_, _, name) in PACKAGES {
+            let file = fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(file.len() <= LARGEST, "{name} is too large to update");
+            let line = format!("{:x}  {name}", Sha256::digest(&file));
+            assert!(sums.lines().any(|sum| sum == line), "expected {line}");
+            releases
+                .check(name, &file, &bundle, Version::of_this())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
     }
 
     struct Reply {

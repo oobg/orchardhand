@@ -6,7 +6,7 @@
 - A macOS, Windows or Linux host. Keep it running for remote access.
 - [Tailscale](https://tailscale.com) on the host and iPhone. Join the same trusted Wi-Fi for guided pairing.
   You can also [pair manually by cable](connect.md#3-pair-for-tailscale).
-- Git, [Rust](https://rustup.rs) 1.89 or later, Perl and a C compiler.
+- For a source build, Git, [Rust](https://rustup.rs) 1.89 or later, Perl and a C compiler.
 
 | Host | Build tools | For a USB cable only |
 | --- | --- | --- |
@@ -19,7 +19,38 @@ Only the optional [runner](../guides/runner.md) needs a signed build.
 
 ## Install
 
-Build from the repository on the host.
+Until the first [public release](https://github.com/oobg/orchardhand/releases), use the
+[source build](#build-from-source). Both installers run as your user without administrator rights.
+If the install folder is outside your `PATH`, follow the printed instructions to add it.
+
+The first interactive installation starts [guided setup](first-start.md#2-pair-your-iphone).
+Press Control-C to stop and run `ohand setup` to resume. Updates keep your configuration and skip setup.
+
+### Install without building
+
+Once a stable release is available, these commands download it for Apple silicon or Intel Macs,
+x86-64 or ARM64 Linux with glibc, and x64 Windows. The scripts check the archive against
+`SHA256SUMS` before installing it. You can [read the scripts](../../scripts) first.
+
+**macOS and Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/oobg/orchardhand/main/scripts/install.sh | bash
+```
+
+**Windows (PowerShell)**
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/oobg/orchardhand/main/scripts/install.ps1)))
+```
+
+To update a script installation, run [`ohand update`](../cli.md#install-a-new-version) in a terminal.
+It also verifies who built the archive. If you installed through a package manager, use that manager
+to upgrade or uninstall. `ohand update` can tell you about a new version but cannot replace that copy.
+
+### Build from source
+
+Clone the repository on the host.
 
 ```sh
 git clone https://github.com/oobg/orchardhand
@@ -38,16 +69,13 @@ On Windows, run the PowerShell installer. The execution policy applies to this p
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-The installer builds the locked release profile and installs `ohand` for your user. It needs no administrator rights.
-If the install folder is outside your `PATH`, follow the printed instructions to add it.
-
-The first interactive installation starts [guided setup](first-start.md#2-pair-your-iphone).
-Press Control-C to stop and run `ohand setup` to resume. Updates keep your configuration and skip setup.
+The installer builds the locked release profile. To stay on source builds, run it again from an updated checkout.
 
 ## Installer options
 
 | macOS and Linux | Windows | Effect |
 | --- | --- | --- |
+| `--download` | `-Download` | Download the latest stable release even when running the script from a checkout |
 | `--no-setup` | `-NoSetup` | Skip interactive prompts. Use this when an agent installs the program |
 | `--from FILE` | `-From FILE` | Install a trusted local build |
 | `--check` | `-Check` | Check the requested operation without making changes |
@@ -56,7 +84,6 @@ Press Control-C to stop and run `ohand setup` to resume. Updates keep your confi
 | `--uninstall` | `-Uninstall` | Remove the program and keep pairings and saved settings |
 
 See [server installation options](../serve.md#install) for custom paths and login arguments.
-To update a source installation, run the installer again from an updated checkout.
 
 ## Build without installing
 

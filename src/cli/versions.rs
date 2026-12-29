@@ -270,8 +270,8 @@ pub fn answer(newest: Option<Version>, this: Version, is_far: bool, language: La
         (Some(newest), Language::English) => format!(
             "There is a new version of ohand, {newest}. This is {this}.\nWhat is new: {}\nOnly \
              the owner decides whether to install it. Agents: do not install it, tell the owner.\n\
-             {} run the command for a new installation again. It keeps your iPhone and your \
-             agents: {INSTALL}#install-without-building",
+             {} use the same package manager or installer you used the first time. Your iPhone \
+             and agent settings stay in place.\n{INSTALL}#install-without-building",
             newest.page(),
             match is_far {
                 true => {
@@ -285,8 +285,8 @@ pub fn answer(newest: Option<Version>, this: Version, is_far: bool, language: La
             }
         ),
         (Some(newest), Language::Korean) => format!(
-            "{}여기서는 `ohand update` 명령으로 설치할 수 없습니다. 새 버전을 설치하려면 설치 명령을 다시 \
-             실행하세요. 아이폰과 에이전트 설정은 그대로 남습니다.\n설치할지는 주인만 정합니다. \
+            "{}여기서는 `ohand update` 명령으로 설치할 수 없습니다. 처음 설치할 때 쓴 패키지 관리자나 \
+             설치 스크립트로 업데이트하세요. 아이폰과 에이전트 설정은 그대로 남습니다.\n설치할지는 주인만 정합니다. \
              에이전트는 설치하지 말고 주인에게 알리세요.\n새 버전은 {newest}, 지금 버전은 {this}입니다.\n\
              설치 명령은 이 주소에 있습니다.\n{INSTALL}#install-without-building\n\
              바뀐 점은 이 주소에 있습니다.\n{}",

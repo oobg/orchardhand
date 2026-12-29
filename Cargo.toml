@@ -3,9 +3,12 @@ name = "orchardhand"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Give your AI agent a real iPhone. Let it see, tap, and type."
+description = "Control an iPhone from the ohand CLI or an AI agent over Tailscale"
 license = "MIT"
 repository = "https://github.com/oobg/orchardhand"
+keywords = ["iphone", "ios", "automation", "mcp", "cli"]
+categories = ["command-line-utilities"]
+exclude = ["/.github", "/phone-link", "/runner", "/assets/social-preview.png", "/scripts/install-runner-macos.sh"]
 
 [[bin]]
 name = "ohand"
@@ -88,10 +91,9 @@ rqrr = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["test-util"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
-# Pinned past v0.1.68 for tunnel fixes that are not in a release yet.
+# The first release with the tunnel fixes from 49e95846.
 [dependencies.idevice]
-git = "https://github.com/jkcoxson/idevice"
-rev = "49e95846aede47a819177fcd51fcfbf92f1087a1"
+version = "=0.1.69"
 default-features = false
 features = ["ring", "amfi", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "mobile_image_mounter", "tss", "remote_pairing", "tunnel_tcp_stack", "xctest", "springboardservices"]
 

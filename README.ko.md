@@ -20,7 +20,8 @@ iOS 27 이상을 설치한 아이폰과 호스트로 쓸 컴퓨터(macOS, Window
 두 기기에서 [Tailscale](https://tailscale.com)을 켜고 페어링할 때는 같은 Wi-Fi에 연결하세요.
 무료 Apple ID로 충분하고 아이폰에 orchardhand 전용 앱을 설치할 필요는 없어요.
 
-먼저 Rust 1.89 이상, Perl, C 컴파일러 등 [운영체제별 빌드 도구](docs/start/install.md#what-you-need)를 준비하세요.
+정식 버전이 나오면 [빌드 없이 설치](docs/start/install.md#install-without-building)할 수 있어요.
+소스 코드로 설치하려면 Rust 1.89 이상, Perl, C 컴파일러 등 [운영체제별 빌드 도구](docs/start/install.md#what-you-need)를 준비하세요.
 
 ```sh
 git clone https://github.com/oobg/orchardhand
