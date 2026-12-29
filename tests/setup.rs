@@ -2118,7 +2118,11 @@ async fn finds_the_saved_iphone_behind_an_offline_address() {
 async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
     let folder = Folder::new();
     save(&folder, FIRST);
-    fs::write(folder.0.join("iphone.json"), b"{\"host\":").unwrap();
+    let damaged = folder.0.join("iphone.json");
+    fs::write(&damaged, b"{\"host\":").unwrap();
+    // The next pairing must be newer, even if both writes fit in one clock tick.
+    let file = fs::File::options().write(true).open(damaged);
+    file.unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
     let world = Pretend::ready();
     assert!(!world.run(&folder).await);
     assert!(world.heard("damaged") && world.heard("--pair-again"));

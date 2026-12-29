@@ -1,0 +1,47 @@
+[profile.ci]
+# Most tests wait for a simulated device or a deadline.
+test-threads = 24
+fail-fast = false
+
+[test-groups]
+guided-waits = { max-threads = 6 }
+timing = { max-threads = 1 }
+
+# These four check wall-clock deadlines, including the time to start the CLI.
+# Run them first and reserve the whole runner so unrelated tests cannot delay them.
+[[profile.ci.overrides]]
+filter = '''
+  (binary(=check) & test(=many_names_do_not_take_long))
+  | (binary(=history) & test(=a_history_that_hangs_does_not_hold_up_a_command))
+  | (binary(=speak) & test(=speaks_by_itself_only_for_who_listens_and_only_in_a_terminal))
+  | (binary(=state) & test(=asking_again_and_again_does_not_keep_the_connection_open))
+'''
+test-group = "timing"
+threads-required = "num-test-threads"
+priority = 100
+
+# These tests change the simulated screen or permissions between timed cues.
+[[profile.ci.overrides]]
+filter = 'binary(/^guide_/)'
+test-group = "guided-waits"
+priority = 50
+
+# These measurements also generate and resize full-size screenshots.
+[[profile.ci.overrides]]
+filter = 'test(/^serve::tests::speed::/)'
+test-group = "timing"
+priority = 50
+
+# This simulation keeps three CPUs busy. Start it while other tests are waiting.
+[[profile.ci.overrides]]
+filter = 'test(=serve::view::tests::no_picture_of_a_protected_app_goes_out_whatever_the_timestamps_say)'
+threads-required = 3
+priority = 25
+
+# Start long waits and repeated CLI calls early, alongside the server tests.
+[[profile.ci.overrides]]
+filter = '''
+  binary(=waiting) | (binary(=own) & test(stopped_fitting))
+  | (binary(=cli) & (test(=no_alias_hides_a_command) | test(=no_command_goes_around_tailscale)))
+'''
+priority = 50
