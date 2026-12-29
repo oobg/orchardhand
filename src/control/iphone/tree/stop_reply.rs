@@ -246,6 +246,40 @@ async fn every_prefix_of_a_valid_stop_ack_can_end_in_fin() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn every_argument_header_is_checked_across_reads_and_fragments() {
+    // The first value and the body contain bytes that are not tags. A
+    // second tag begins at 77, after a five-byte value, and its size at 81.
+    let mut bytes = altered(&reply().await, 12, 16 + 40 + 8);
+    bytes = altered(&bytes, 36, 40);
+    bytes = altered(&bytes, 40, 48);
+    bytes.extend(496_u64.to_le_bytes());
+    bytes.extend(24_u64.to_le_bytes());
+    for size in [5_u32, 3] {
+        bytes.extend(2_u32.to_le_bytes());
+        bytes.extend(size.to_le_bytes());
+        bytes.extend(vec![99; size as usize]);
+    }
+    bytes.extend([99; 8]);
+    for cut in 64..bytes.len() {
+        assert_eq!(exchange(&bytes[..cut]).await, End::HungUp, "cut at {cut}");
+    }
+    assert_eq!(exchange(&bytes).await, End::Confirmed);
+    let bad_tag = altered(&bytes, 77, 99);
+    let too_long = altered(&bytes, 81, 100);
+    for (bad, at) in [(&bad_tag, 77), (&too_long, 81)] {
+        for cut in at + 1..bytes.len() {
+            assert_eq!(exchange(&bad[..cut]).await, End::Unknown, "cut at {cut}");
+        }
+        // Four-byte pieces split both the tag and the length. Stop after
+        // the piece containing the first bad byte, before the final piece.
+        let split = in_pieces(bad, 16);
+        let cut = 32 + ((at - 32) / 4 + 1) * (32 + 4);
+        assert_eq!(exchange(&split[..cut]).await, End::Unknown);
+    }
+    assert_eq!(exchange(&in_pieces(&bytes, 16)).await, End::Confirmed);
+}
+
+#[tokio::test(start_paused = true)]
 async fn other_messages_may_still_be_in_pieces() {
     let whole = reply().await;
     let split = in_pieces(&whole, 2);

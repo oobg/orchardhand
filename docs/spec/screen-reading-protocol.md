@@ -156,7 +156,13 @@ The host accepts a complete acknowledgment or return value on channel zero with 
 
 The host returns as soon as the complete stop reply arrives. Silence leaves cleanup unconfirmed. After a hangup the local tunnel check has a 100 ms limit and must succeed. In a simulation with three readings, a late dump arrived 1,100 ms after the second stop and the matching response arrived at 1,400 ms. The third reading used the same tunnel. On an iPhone 13 Pro Max with iOS 27, normal stop acknowledgments (kind 0) took 102 to 122 ms. One read ended after part of a reply at 101 ms, well before the deadline.
 
-After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. The host waits up to five seconds for a connection. If the handshake completes after that timeout or after cancellation, the host closes the late socket without sending a start. This optimization has only been tested with a pretend iPhone.
+After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. This optimization has only been tested with a pretend iPhone.
+
+The host waits up to five seconds for a connection. After that timeout or cancellation, the connection task
+still receives and closes a late socket without sending a start. If the adapter itself times out (eight seconds
+with jktcp 0.1.8), it can still accept a late handshake but can no longer give the host a socket to close.
+In that case the host closes the affected tunnel, including its other services. The worker can reconnect
+on the next eligible request. A refusal or the five-second timeout alone leaves the tunnel in use.
 
 After sending stop, EOF on a live tunnel ends the service session even if only part of the reply arrived.
 The tunnel adapter reports a TCP FIN as `BrokenPipe` on the read after the last bytes. This counts as EOF only
@@ -164,7 +170,9 @@ with a successful tunnel check. A reset leaves cleanup unconfirmed whenever the 
 the stop reply, even before the channel number is complete. The host checks the fragment, payload and argument
 headers as bytes arrive. A zero fragment count, invalid sequence, impossible length or refusal fails the check
 as soon as the available bytes rule out a valid reply. For example, the first byte of type 4 reveals a refusal
-even if a FIN arrives before the other three bytes.
+even if a FIN arrives before the other three bytes. The host also checks every received argument tag and
+value length against the remaining argument area, including headers split across fragments. It skips the
+values and stops checking entries at the boundary with the message body.
 
 If the peer closes the write side while the host acknowledges a notification, a complete stop reply may still
 follow on the read side. The host keeps the original deadline. A failed notification write alone cannot confirm cleanup.

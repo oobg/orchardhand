@@ -5,16 +5,23 @@
 
 use super::*;
 use idevice::tcp::handle::AdapterHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::{io::AsyncReadExt, task::JoinSet};
 
 const IDLE: Duration = Duration::from_secs(30);
 const CLOSE: Duration = Duration::from_millis(100);
 
-pub struct Service<S = super::super::Socket>(Arc<Mutex<Option<Standby<S>>>>);
+pub struct Service<S = super::super::Socket> {
+    standby: Arc<Mutex<Option<Standby<S>>>>,
+    retired: Arc<AtomicBool>,
+}
 
 impl<S> Default for Service<S> {
     fn default() -> Self {
-        Self(Arc::default())
+        Self {
+            standby: Arc::default(),
+            retired: Arc::default(),
+        }
     }
 }
 
@@ -49,6 +56,15 @@ impl<S: AsyncRead + Unpin + Send + 'static> Standby<S> {
 }
 
 impl Service {
+    pub fn clear(&mut self) {
+        // A new standby slot on the same tunnel keeps its retirement flag.
+        self.standby = Arc::default();
+    }
+
+    pub fn needs_new_tunnel(&self) -> bool {
+        self.retired.load(Ordering::Relaxed)
+    }
+
     pub fn read(
         &self,
         adapter: &AdapterHandle,
@@ -56,14 +72,33 @@ impl Service {
         turns: &Turns,
         quick: bool,
     ) -> TreeReading {
+        if self.needs_new_tunnel() {
+            return Box::pin(async { Err(Unread::Disconnected("the AX tunnel closed".into())) });
+        }
         let opener = adapter.clone();
+        let retired = self.retired.clone();
         let open = move || {
             let mut adapter = opener.clone();
+            let retired = retired.clone();
             async move {
                 // The adapter can complete a handshake after we stop waiting.
                 // Keep a receiver for that socket so its handle drops and
                 // sends FIN even on timeout, cancellation or standby eviction.
-                let opening = tokio::spawn(async move { adapter.connect(port).await });
+                let opening = tokio::spawn(async move {
+                    let result = adapter.connect(port).await;
+                    if result
+                        .as_ref()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut)
+                    {
+                        // jktcp 0.1.8 gave up the receiver. A later SYN-ACK
+                        // can still open a socket with no handle to close it.
+                        // Only this adapter owns it. Retire the tunnel and
+                        // let the worker reconnect on a new authorized request.
+                        retired.store(true, Ordering::Relaxed);
+                        let _ = adapter.close().await;
+                    }
+                    result
+                });
                 let stream = timeout(OPEN, opening)
                     .await
                     .map_err(|_| Unread::NoData(OPEN))?
@@ -98,7 +133,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
         F: Future<Output = Result<S, Unread>> + Send + 'static,
         H: Future<Output = bool> + Send,
     {
-        let slot = Arc::downgrade(&self.0);
+        let slot = Arc::downgrade(&self.standby);
         let (mut caller, answer) = oneshot::channel();
         tokio::spawn(async move {
             let mut state = turns.0.lock().await;

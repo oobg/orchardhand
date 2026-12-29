@@ -92,6 +92,7 @@ struct Pieces {
     count: u32,
     next: Option<u32>,
     length: usize,
+    next_entry: usize,
 }
 
 const RETURNS: [u32; 2] = [0, 3];
@@ -111,30 +112,88 @@ fn possible_arguments(prefix: &[u8], remaining: usize) -> bool {
     let mut word = [0; 4];
     word[..n].copy_from_slice(&bytes[..n]);
     let low = u32::from_le_bytes(word) as usize;
-    let fits = |size| size <= remaining && matches!(size, 0 | 16 | 20..);
+    let fits = |size| size <= remaining && matches!(size, 0 | 16 | 20 | 24..);
     fits(low) || (n < 4 && fits(low + (1 << (8 * n))))
+}
+
+/// The tag, the width of its header and the size of its value.
+fn entry_layout(bytes: &[u8]) -> Option<(u32, usize, usize)> {
+    let kind = u32_at(bytes, 0)?;
+    let (width, size) = match kind {
+        0x0A => (4, 0), // Takes the place of a key.
+        0x01 | 0x02 => (8, u32_at(bytes, 4)? as usize),
+        0x03 => (4, 4),
+        0x06 | 0x09 => (4, 8),
+        _ => return None,
+    };
+    Some((kind, width, size))
+}
+
+/// Read a header across a fragment boundary without joining the entire
+/// message. Unknown high bytes of a length can only increase it.
+fn header_at<const N: usize>(before: &[u8], data: &[u8], at: usize) -> [u8; N] {
+    let earlier = before.get(at..).unwrap_or_default();
+    let current = &data[at.saturating_sub(before.len())..];
+    let mut header = [0; N];
+    for (out, byte) in header.iter_mut().zip(earlier.iter().chain(current)) {
+        *out = *byte;
+    }
+    header
 }
 
 /// A FIN can truncate a reply. Never let it hide a refusal or an impossible
 /// length already visible in the payload header, even across DTX fragments.
-fn check_reply_prefix(prior: Option<&Pieces>, length: usize, data: &[u8]) -> io::Result<()> {
-    let (before, length) = prior.map_or((&[][..], length), |p| (&p.data[..], p.length));
-    let prefix: Vec<_> = before.iter().chain(data).take(32).copied().collect();
+fn check_reply_prefix(
+    prior: Option<&mut Pieces>,
+    length: usize,
+    data: &[u8],
+    next_entry: &mut usize,
+) -> io::Result<()> {
+    let (before, length, next) = match prior {
+        Some(p) => (&p.data[..], p.length, &mut p.next_entry),
+        None => (&[][..], length, next_entry),
+    };
+    let received = before.len() + data.len();
+    let headers = header_at::<32>(before, data, 0);
+    let prefix = &headers[..received.min(headers.len())];
     let remaining = length
         .checked_sub(16)
         .ok_or_else(|| broken("short reply"))?;
     if !RETURNS
         .iter()
-        .any(|kind| agrees(&prefix, 0, &kind.to_le_bytes()))
-        || !possible_arguments(&prefix, remaining)
-        || !agrees(&prefix, 8, &(remaining as u32).to_le_bytes())
+        .any(|kind| agrees(prefix, 0, &kind.to_le_bytes()))
+        || !possible_arguments(prefix, remaining)
+        || !agrees(prefix, 8, &(remaining as u32).to_le_bytes())
     {
         return Err(broken("invalid reply payload"));
     }
-    if let Some(args) = u32_at(&prefix, 4).filter(|&n| n != 0)
-        && !agrees(&prefix, 24, &u64::from(args - 16).to_le_bytes())
-    {
+    let Some(args) = u32_at(prefix, 4).filter(|&n| n != 0) else {
+        return Ok(());
+    };
+    let entries = (args - 16) as usize;
+    if !agrees(prefix, 24, &(entries as u64).to_le_bytes()) {
         return Err(broken("invalid reply argument length"));
+    }
+    // Resume at the next tag, skipping values without copying them. Only
+    // an unfinished entry header needs another look on the next read.
+    while *next < entries && 32 + *next < received {
+        let at = 32 + *next;
+        let header = header_at::<8>(before, data, at);
+        let (_, width, size) =
+            entry_layout(&header).ok_or_else(|| broken("invalid reply argument tag"))?;
+        let left = (entries - *next)
+            .checked_sub(width)
+            .and_then(|n| n.checked_sub(size));
+        let available = received - at;
+        // Before the first size byte, a variable-length value could still
+        // consume a one-to-three byte remainder.
+        if left.is_none() || (matches!(left, Some(1..=3)) && (width == 4 || available > 4)) {
+            return Err(broken("invalid reply argument size"));
+        }
+        if available < width {
+            break;
+        }
+        *next += width + size;
     }
     Ok(())
 }
@@ -143,6 +202,8 @@ fn check_reply_prefix(prior: Option<&Pieces>, length: usize, data: &[u8]) -> io:
 #[derive(Default)]
 pub struct Inbox {
     bytes: Vec<u8>,
+    /// Entry offset for the current unfragmented stop reply.
+    next_entry: usize,
     /// Messages that come in several pieces.
     pieces: HashMap<(u32, u32, u32), Pieces>,
 }
@@ -253,19 +314,26 @@ impl Inbox {
         let end = HEADER + if is_announcement { 0 } else { length };
         if checked && !is_announcement && (piece + 1 < pieces || self.bytes.len() < end) {
             let data = &self.bytes[HEADER..end.min(self.bytes.len())];
-            check_reply_prefix(self.pieces.get(&key), length, data)?;
+            check_reply_prefix(
+                self.pieces.get_mut(&key),
+                length,
+                data,
+                &mut self.next_entry,
+            )?;
         }
         if self.bytes.len() < end {
             return Ok(None);
         }
         let mut data = self.bytes[HEADER..end].to_vec();
         self.bytes.drain(..end);
+        self.next_entry = 0;
         if pieces > 1 {
             let so_far = self.pieces.entry(key).or_insert_with(|| Pieces {
                 data: Vec::new(),
                 count: pieces,
                 next: Some(0),
                 length,
+                next_entry: 0,
             });
             // Once out of order, even a later piece with the right number
             // cannot repair the sequence.
@@ -337,21 +405,8 @@ fn byte_arguments(area: &[u8]) -> Option<Vec<Vec<u8>>> {
     // Its header only repeats the length.
     let mut rest = area.get(16..)?;
     while !rest.is_empty() {
-        let kind = u32_at(rest, 0)?;
-        rest = &rest[4..];
-        let length = match kind {
-            // Takes the place of a key.
-            0x0A => 0,
-            0x01 | 0x02 => {
-                let length = u32_at(rest, 0)? as usize;
-                rest = &rest[4..];
-                length
-            }
-            0x03 => 4,
-            0x06 | 0x09 => 8,
-            _ => return None,
-        };
-        let (value, after) = rest.split_at_checked(length)?;
+        let (kind, width, length) = entry_layout(rest)?;
+        let (value, after) = rest.get(width..)?.split_at_checked(length)?;
         if kind == 0x02 {
             found.push(value.to_vec());
         }

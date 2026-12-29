@@ -1262,7 +1262,7 @@ impl Device for IPhone {
     }
 
     fn is_reading_stuck(&self) -> bool {
-        self.turns.are_stuck()
+        self.accessibility.needs_new_tunnel() || self.turns.are_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {
@@ -1305,7 +1305,7 @@ impl Device for IPhone {
     }
 
     async fn clear(&mut self) {
-        self.accessibility = tree::Service::default();
+        self.accessibility.clear();
         self.end_events().await;
         (self.touches, self.buttons, self.images) = (None, None, None);
         let (stream, listener) = (self.stream.take(), self.listener.take());

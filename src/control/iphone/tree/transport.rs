@@ -7,7 +7,7 @@ use idevice::tcp::{
     packets::{Ipv6Packet, ProtocolNumber, TcpFlags, TcpPacket},
 };
 use plist::Value;
-use tokio::io::{DuplexStream, duplex};
+use tokio::io::{AsyncReadExt, DuplexStream, duplex};
 
 const PORT: u16 = 1234;
 
@@ -61,7 +61,11 @@ impl<'a> Peer<'a> {
         .await;
     }
 
-    async fn send(&mut self, mut flags: TcpFlags, bytes: &[u8]) {
+    async fn send(&mut self, flags: TcpFlags, bytes: &[u8]) {
+        self.try_send(flags, bytes).await.unwrap();
+    }
+
+    async fn try_send(&mut self, mut flags: TcpFlags, bytes: &[u8]) -> io::Result<()> {
         flags.ack = true;
         let segment = TcpPacket::create(
             THERE.into(),
@@ -76,8 +80,9 @@ impl<'a> Peer<'a> {
             bytes,
         );
         let packet = Ipv6Packet::create(THERE, HERE, ProtocolNumber::Tcp, 64, &segment);
-        self.wire.write_all(&packet).await.unwrap();
+        self.wire.write_all(&packet).await?;
         self.seq += bytes.len() as u32 + u32::from(flags.syn);
+        Ok(())
     }
 
     async fn receive(&mut self, ids: &[u32]) -> Received {
@@ -262,23 +267,59 @@ async fn fin_cannot_make_a_damaged_stop_reply_safe() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn fin_cannot_hide_a_bad_argument_entry() {
+    let (host, mut wire) = duplex(1 << 16);
+    let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+    let turns = Turns::default();
+    let service = Service::default();
+    for (cut, tag, size) in [
+        (65, 99, 0),
+        (68, 99, 0),
+        (69, 99, 0),
+        (69, 2, 100),
+        (72, 2, 100),
+        (73, 2, 100),
+    ] {
+        let reading = service.read(&adapter, PORT, &turns, true);
+        let mut peer = Peer::accept(&mut wire).await;
+        let mut bytes = peer.screen("bad entry").await;
+        // A 28-byte argument area with room for four bytes of data.
+        bytes.resize(76, 0);
+        for (at, n) in [
+            (12, 44_u32),
+            (36, 28),
+            (40, 28),
+            (48, 496),
+            (56, 12),
+            (64, tag),
+            (68, size),
+        ] {
+            bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        peer.finish(&bytes[..cut]).await;
+        assert!(!reading.await.unwrap().has_ended, "cut at {cut}, tag {tag}");
+        assert!(!turns.are_stuck() && !service.needs_new_tunnel());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_standby_connection_that_opens_too_late_is_closed_without_a_start() {
-    for cancel in [false, true] {
+    for delay in [0, 5010, 7990] {
         let (host, mut wire) = duplex(1 << 16);
         let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
         let turns = Turns::default();
-        let service = Service::default();
+        let mut service = Service::default();
         let reading = service.read(&adapter, PORT, &turns, true);
         let mut peer = Peer::accept(&mut wire).await;
         let reply = peer.screen("first").await;
         peer.send(TcpFlags::default(), &reply).await;
         assert!(reading.await.unwrap().has_ended);
         let mut late = Peer::incoming(&mut wire).await;
-        if cancel {
-            drop(service);
+        if delay == 0 {
+            service.clear();
             tokio::task::yield_now().await;
         } else {
-            tokio::time::sleep(OPEN + Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(delay)).await;
         }
         late.establish().await;
         timeout(Duration::from_secs(1), async {
@@ -294,7 +335,93 @@ async fn a_standby_connection_that_opens_too_late_is_closed_without_a_start() {
         })
         .await
         .expect("abandoned AX connection stayed open");
+        assert!(!service.needs_new_tunnel());
+        assert!(adapter.bind_udp(0).await.is_ok());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_socket_survives_a_handshake_after_the_adapter_has_timed_out() {
+    for delay in [8010, 9000] {
+        let (host, mut wire) = duplex(1 << 16);
+        let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+        let turns = Turns::default();
+        let mut service = Service::default();
+        let reading = service.read(&adapter, PORT, &turns, true);
+        let mut peer = Peer::accept(&mut wire).await;
+        let reply = peer.screen("first").await;
+        peer.send(TcpFlags::default(), &reply).await;
+        assert!(reading.await.unwrap().has_ended);
+        let mut late = Peer::incoming(&mut wire).await;
+        if delay == 9000 {
+            service.clear();
+        }
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        // The tunnel may already have closed before the late SYN-ACK.
+        let syn = TcpFlags {
+            syn: true,
+            ..Default::default()
+        };
+        if let Err(e) = late.try_send(syn, &[]).await {
+            assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+        }
+        // Only retransmitted SYNs and possibly a final ACK may be queued.
+        let mut rest = Vec::new();
+        timeout(Duration::from_secs(1), late.wire.read_to_end(&mut rest))
+            .await
+            .expect("a late AX socket outlived its adapter")
+            .unwrap();
+        let mut remaining = &rest[..];
+        while !remaining.is_empty() {
+            assert!(packet(&mut remaining).await.payload.is_empty());
+        }
+        service.clear();
+        assert!(service.needs_new_tunnel());
+        assert!(matches!(
+            service.read(&adapter, PORT, &turns, true).await,
+            Err(Unread::Disconnected(_))
+        ));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(
+            late.try_send(TcpFlags::default(), &[0])
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert!(adapter.bind_udp(0).await.is_err());
+
+        // The replacement tunnel shares the reading lock, but is usable.
+        let (host, mut wire) = duplex(1 << 16);
+        let replacement = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+        let fresh = Service::default().read(&replacement, PORT, &turns, true);
+        let mut peer = Peer::accept(&mut wire).await;
+        let reply = peer.screen("fresh").await;
+        peer.send(TcpFlags::default(), &reply).await;
+        assert!(fresh.await.unwrap().has_ended);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_open_does_not_retire_the_tunnel() {
+    let (host, mut wire) = duplex(1 << 16);
+    let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+    let turns = Turns::default();
+    let service = Service::default();
+    let reading = service.read(&adapter, PORT, &turns, true);
+    let mut peer = Peer::incoming(&mut wire).await;
+    peer.send(
+        TcpFlags {
+            rst: true,
+            ..Default::default()
+        },
+        &[],
+    )
+    .await;
+    assert!(matches!(reading.await, Err(Unread::BadData(_))));
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert!(!service.needs_new_tunnel() && !turns.are_stuck());
+    assert!(adapter.bind_udp(0).await.is_ok());
 }
 
 #[tokio::test(start_paused = true)]
