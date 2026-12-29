@@ -1141,10 +1141,12 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
 async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitCode> {
     let dir = saved::folder()?;
     listening::speak_if_wanted(&mut command, &dir);
-    let find = |given: Option<Address>| match given {
+    // Local points and zones belong to the iPhone even when it is unreachable.
+    let configured = |given: Option<Address>| match given {
         Some(address) => Ok(Some(address)),
         None => Address::load(&dir),
     };
+    let find = |given| configured(given)?.map(Address::for_connection).transpose();
     let named = match &command {
         Command::Run { name, once_per, .. } => name.clone().map(|name| (name, *once_per)),
         _ => None,
@@ -1488,8 +1490,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
         Command::Skill { action } => return use_skill(&dir, action).await,
         Command::Note { action } => return use_notes(&dir, action).await,
-        Command::Point { action } => return use_points(&dir, action, || find(given)).await,
-        Command::Zone { action } => return use_zones(&dir, action, || find(given)).await,
+        Command::Point { action } => return use_points(&dir, action, || configured(given)).await,
+        Command::Zone { action } => return use_zones(&dir, action, || configured(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
             name,
@@ -1540,7 +1542,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             out,
             ..
         } => {
-            let address = saved_or(find(given.clone())?)?;
+            let address = saved_or(configured(given.clone())?)?;
             let request = Request::TapBeside {
                 spot: Points::load(&dir)?.get(&address, &place)?,
                 by,
@@ -1567,7 +1569,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                     "a place needs no picture, so leave out --capture".into(),
                 ));
             }
-            let address = saved_or(find(given.clone())?)?;
+            let address = saved_or(configured(given.clone())?)?;
             let request = Request::TapSpot {
                 spot: Points::load(&dir)?.get(&address, &place)?,
                 press: Press::from_options(double, hold),
@@ -1586,7 +1588,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             let answer::Path::Way(way) = swipe_path(&path, None, None)? else {
                 return Err(Error::Invalid("in a zone, swipe up or down".into()));
             };
-            let address = saved_or(find(given.clone())?)?;
+            let address = saved_or(configured(given.clone())?)?;
             let zones = Zones::load(&dir)?.named(&address, &zone)?;
             let request = Request::Swipe {
                 path: answer::Path::In { way, zones },
@@ -1607,14 +1609,14 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                 let (points, address) = match &mut places {
                     Some(known) => known,
                     none => {
-                        let address = saved_or(find(given.clone())?)?;
+                        let address = saved_or(configured(given.clone())?)?;
                         none.insert((Points::load(&dir)?, address))
                     }
                 };
                 points.get(address, name)
             };
             let zone = |name: &str| {
-                let address = saved_or(find(given.clone())?)?;
+                let address = saved_or(configured(given.clone())?)?;
                 Zones::load(&dir)?.bounds(&address, name)
             };
             let (each, mut request, image) = batch(&file, check, look, place, zone)?;
@@ -2044,6 +2046,7 @@ async fn use_points(
                 number: number.map(usize::from),
                 screen: None,
             };
+            let address = address.for_connection()?;
             let answer = ask(dir, &address, &Request::Spot { named }).await?;
             let Some(spot) = answer.spot.clone() else {
                 let out = Out::default();

@@ -428,23 +428,44 @@ pub(crate) async fn dial(host: IpAddr, port: u16, proxy: Option<LocalProxy>) -> 
     }
 }
 
-/// Carriers use the addresses of Tailscale too, so this computer has to have one of
-/// its own on the way there. Asking for the way sends nothing.
+/// Prefer an explicit or saved proxy, then a direct route. Only a VM without
+/// that route needs a proxy from its environment. Never try another way after
+/// sending anything, even if the connection fails.
+pub(crate) fn proxy_for(
+    host: IpAddr,
+    port: u16,
+    configured: Option<LocalProxy>,
+) -> Result<Option<LocalProxy>> {
+    if configured.is_none()
+        && let IpAddr::V4(ip) = host
+        && crate::serve::tailnet::in_range(host)
+        && !has_route(host, port)
+    {
+        return LocalProxy::from_env(ip, port);
+    }
+    Ok(configured)
+}
+
 fn only_tailscale(host: IpAddr, port: u16) -> Result<()> {
-    let is_v4 = |ip: IpAddr| ip.is_ipv4() && crate::serve::tailnet::in_range(ip);
-    if !is_v4(host) {
+    if !host.is_ipv4() || !crate::serve::tailnet::in_range(host) {
         return Err(Error::Invalid(
             "give the iPhone's Tailscale IPv4 address, which starts with 100".into(),
         ));
     }
+    if !has_route(host, port) {
+        return Err(Error::Connect("Tailscale is not running here".into()));
+    }
+    Ok(())
+}
+
+/// Carriers use the addresses of Tailscale too, so this computer has to have one of
+/// its own on the way there. Asking for the way sends nothing.
+fn has_route(host: IpAddr, port: u16) -> bool {
     let ours = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
         socket.connect((host, port))?;
         socket.local_addr()
     });
-    match ours {
-        Ok(ours) if is_v4(ours.ip()) => Ok(()),
-        _ => Err(Error::Connect("Tailscale is not running here".into())),
-    }
+    ours.is_ok_and(|ours| ours.is_ipv4() && crate::serve::tailnet::in_range(ours.ip()))
 }
 
 impl Phone for Native {

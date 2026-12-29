@@ -49,6 +49,9 @@ Only if the display is already at zero with nothing in progress, run `ohand stat
 Type `y` and press Return to agree. Return alone skips the tap. This works only with the saved iPhone.
 It needs no agent, invitation, AI login, microphone or screen sharing.
 
+The address, port, pairing file and any explicitly chosen proxy must match the saved settings.
+Using an [automatic proxy](../guides/proxy.md) does not count as a change.
+
 The check uses the [built-in Calculator keypad](../../src/cli/presets/calc.json) and the
 [display identifier](../cli.md#read-the-screen). It needs the full keypad, All Clear and a single zero display.
 It never presses Clear. It presses 7 at most once and reports success only if the next reading shows 7

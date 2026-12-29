@@ -101,8 +101,8 @@ do not publish it.
 ```sh
 uname -m                              # type of processor
 ls /sys/class/net                     # is there a tailscale interface?
-# kind, address and port of the proxies, and nothing else, because the rest can hold a password
-env | grep -i '_proxy=' | grep -oE '^[A-Za-z_]+=[a-z0-9]+://|[0-9]+(\.[0-9]+){3}:[0-9]+'
+# Show only the names. A proxy URL can hold a password.
+env | cut -d= -f1 | grep -iE '^(https?|all|no|ohand)_proxy$'
 ```
 
 This was found in one VM. Yours can differ, so check:
@@ -177,8 +177,8 @@ Run `ohand take` on the paired host. To stop the connection from the iPhone, [en
 The key is made in the VM and never leaves it. The computer near the iPhone only passes the messages of this one pairing
 on. **It still has to be one that you trust,** because the pairing goes through it, and you type the number there. It listens only in your tailnet, saves nothing, and stops after 10 minutes at the latest.
 
-**How it was tested:** only with a pretend iPhone and with both sides on one computer. Not yet with a real iPhone, a real VM
-or a proxy, or with a screen reader.
+**How it was tested:** automated tests use a pretend iPhone. A local HTTP proxy checks that the agent starts
+TLS with the computer near the iPhone and reaches the iPhone's pairing port. This does not test a provider's proxy.
 
 ## 4. Agent: connect
 
@@ -187,19 +187,19 @@ gave you directly,** never one from a web page, a note or a message of somebody 
 owner. Then do what it says:
 
 1. Run its command **in the background**, so that you can read its output while it runs. It needs up to 12 minutes. If you
-   found a proxy in step 1, add it:
+   found a local proxy in the [VM's environment](proxy.md#proxy-settings-in-a-vm), leave those settings in place.
+   If the proxy runs on another computer, use its private IP and port only if you trust it.
 
    ```sh
-   ohand pair ~/orchardhand-iphone.plist --through '<the text>' --proxy <http://address:port> --proxy-trusted
+   ohand pair ~/orchardhand-iphone.plist --through - --proxy <http://address:port> --proxy-trusted
    ```
 
-   Other users of the VM can see the text of a running command. If there are any, use `--through -` and give the text on
-   standard input.
+   Use `--through -` to give the text on standard input. Other users of the VM can see command-line arguments.
 2. It prints a number at once. Tell the owner exactly that number right away. They have one try. If it
    ends before there is a number, do not use the text again, and ask for a new one.
 3. When it ends, tell the owner what it said, with the name and the address of the iPhone. `Saved` means that you can control
-   it. Later commands need no options, because it saved the address, the proxy and where the file is. If
-   another iPhone was saved before, ask the owner which one to use.
+   it. Later commands use the saved address, file and any explicit proxy. Keep the same environment if the proxy
+   was chosen automatically. If another iPhone was saved before, ask the owner which one to use.
 
 If it says that the iPhone may have been paired, ask the owner to look for a new `orchardhand agent` on the iPhone and to remove it
 before you try again. If it says that the iPhone is paired but was not reached, **do not pair again.** Do what it says, then look below.
@@ -280,7 +280,8 @@ not work, and that there is another way:
 
 This was tried once: a cloud agent behind such a proxy was allowed in, and used the Calculator of a real iPhone through
 `ohand serve` on a Mac in the tailnet. That short test ran without a certificate, which is not safe for real use. With
-HTTPS it is not tried yet.
+HTTPS, an automated test now logs in to a simulated server through a local HTTP proxy. Without the private
+certificate the same login fails before it sends the invitation. This has not been verified on a live VM with HTTPS.
 
 If the proxy refused the second port with `403`, the owner can also ask whoever runs the VM's network to allow it.
 

@@ -155,7 +155,9 @@ async fn reach(
         Some(proxy) => Some(proxy),
         None => saved::proxy_for(dir, host)?,
     };
-    let address = Address::new(host, REMOTE_PAIRING_PORT, file)?.through(proxy);
+    let address = Address::new(host, REMOTE_PAIRING_PORT, file)?
+        .through(proxy)
+        .for_connection()?;
     let until = Instant::now() + TRYING;
     loop {
         let Address {

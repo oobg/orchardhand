@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     identity::Pairing,
-    native::dial,
+    native::{dial, proxy_for},
     phone::{Error, Result},
     proxy::LocalProxy,
     serve::{state::random, tailnet},
@@ -90,6 +90,8 @@ pub async fn through(
     tell: &dyn Fn(Told),
 ) -> Result<Paired> {
     let address = invitation.address;
+    // The iPhone has another address and may have a different NO_PROXY rule.
+    let proxy = proxy_for(address.ip(), address.port(), proxy)?;
     let stream = dial(address.ip(), address.port(), proxy)
         .await
         .map_err(|e| {
