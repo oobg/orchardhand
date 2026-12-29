@@ -263,12 +263,15 @@ impl<C: Connect> Worker<C> {
         listener: Option<(u64, u64)>,
         scan_began: Instant,
     ) -> Option<bool> {
-        // A key normally arrives in 100 to 150 ms. Keep the wait within
-        // one video freshness interval and leave room for a repeat scan
-        // and the final orientation check. A short action skips the request.
+        // A lost request can force a second scan, with a direction check
+        // on each side. The iPhone reads direction alongside AX, so allow
+        // a full scan interval for each check. Keep time through lift too.
         let now = Instant::now();
         let until = now + PICTURE_AFTER;
-        let reserve = now.duration_since(scan_began).max(PICTURE_AFTER) + self.soonest();
+        let scan = now.duration_since(scan_began).max(PICTURE_AFTER);
+        let trip = self.soonest();
+        let direction = scan.max(trip);
+        let reserve = direction + scan + direction + self.limits.tap_hold + trip;
         if self.deadline.saturating_duration_since(until) <= reserve {
             return Some(false);
         }

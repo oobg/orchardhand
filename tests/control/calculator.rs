@@ -180,16 +180,25 @@ async fn a_repeat_never_spends_its_video_coverage_waiting_for_a_key_frame() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_short_action_keeps_time_for_the_final_checks_before_contact() {
+fn unanswered_key_request(p: &mut Phone) {
+    // Motion::asks_for_key breaks coverage immediately, even when the
+    // iPhone never sends the requested key frame.
+    p.video_since = None;
+    p.stream.as_ref().unwrap().send_replace(Scene {
+        changed: Some(Instant::now()),
+        ..Scene::default()
+    });
+}
+
+async fn short_action(limit: u64, direction: u64, hold: u64) {
     let ms = Duration::from_millis;
     let phone = watched();
     {
         let mut p = at(&phone);
         p.read_delay = ms(150);
-        p.orientation_delay = ms(100);
+        p.orientation_delay = ms(direction);
         p.tap_frame = Some(|_| TapFrame::Missing);
-        p.on_frame_request = Some(|_| {});
+        p.on_frame_request = Some(unanswered_key_request);
         p.moves.push((Event::Down, 127, 300));
     }
     telling(&phone);
@@ -198,7 +207,8 @@ async fn a_short_action_keeps_time_for_the_final_checks_before_contact() {
     let control = Control::start(
         Fake(phone.clone()),
         Limits {
-            action: ms(570),
+            action: ms(limit),
+            tap_hold: ms(hold),
             ..Limits::default()
         },
     );
@@ -212,12 +222,36 @@ async fn a_short_action_keeps_time_for_the_final_checks_before_contact() {
     };
     let began = Instant::now();
     let report = control.tap_read(tap, first).await;
-    assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+    assert_eq!(report.outcome, Outcome::Sent, "{limit} ms: {report:?}");
     assert_eq!(report.change, Change::Changed);
     let p = at(&phone);
     assert!(p.on_frame_request.is_some());
-    assert_eq!((p.captures, p.downs.len()), (0, 1));
-    assert!(p.times[0] - began < ms(570));
+    assert_eq!(
+        (p.trees_read, p.orientation_requests, p.captures),
+        (1, 1, 0)
+    );
+    assert_eq!(p.events, [Event::Down, Event::Up]);
+    assert_eq!(p.times[0] - began, ms(150 + direction));
+    assert_eq!(p.times[1] - p.times[0], ms(hold));
+    assert!(p.times[1] - began < ms(limit));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_action_keeps_time_for_the_final_checks_before_contact() {
+    short_action(570, 100, 50).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_request_needs_time_for_direction_checks_on_both_sides_of_a_rescan() {
+    // A lost request would put contact at 150 + 300 + 140 + 150 + 140 ms.
+    short_action(860, 140, 50).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_request_needs_time_to_finish_the_tap_after_contact() {
+    // Contact at 880 ms fits, but the 50 ms hold would cross the deadline.
+    short_action(900, 140, 50).await;
+    short_action(1800, 140, 1000).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -254,15 +288,7 @@ async fn a_clear_waits_for_the_first_video_picture_before_a_127_ms_flash() {
                 });
             }
             p.on_frame_request = Some(match case {
-                "lost" => |p| {
-                    // Motion::asks_for_key breaks coverage immediately, even
-                    // when the iPhone never sends the requested key frame.
-                    p.video_since = None;
-                    p.stream.as_ref().unwrap().send_replace(Scene {
-                        changed: Some(Instant::now()),
-                        ..Scene::default()
-                    });
-                },
+                "lost" => unanswered_key_request,
                 "redraw" | "late" => |p| {
                     request(p);
                     // The real motion detector cannot trust sizes during
