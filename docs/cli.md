@@ -1325,9 +1325,10 @@ This was only tried with a pretend iPhone.
 
 `--json` prints one JSON object. Use `reason.code` in programs, because the text of `reason.message` may change.
 After `ohand take` the code is `taken_over`. It was `paused` before.
-`--timing` shows how long each part took, on standard error. Calls can overlap. For example, `read elements` can
-include time spent getting the keyboard ready. An extra line can say `element identifiers missing`, `no element data`,
-`element stop unconfirmed` or `element read failed`. These lines describe the reading and add no request to the phone.
+`--timing` shows how long each part took, on standard error. Calls can overlap. For example, `read elements` includes
+the wait for the iPhone to stop reading and can include time spent getting the keyboard ready. An extra line can say
+`element identifiers missing`, `no element data`, `element stop unconfirmed` or `element read failed`. These status
+lines usually show 0 ms because they only record the result of the preceding call.
 After `element stop unconfirmed`, the next reading uses a fresh screen service connection. Check the field with
 `ohand screen` before typing again. Keys may already have reached the iPhone.
 With `--image -` the picture is the only thing on standard

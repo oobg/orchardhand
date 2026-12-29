@@ -419,8 +419,12 @@ impl IPhone {
         };
         #[cfg(not(test))]
         let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
+        let pending = self.accessibility.wait_for_open();
         self.listener = Some(Listener::begin(
-            open,
+            async move {
+                pending.await?;
+                open.await
+            },
             Sidelines {
                 questions: self.questions.clone(),
                 adapter: self.adapter.clone(),
@@ -1038,13 +1042,16 @@ async fn orientation(
     mut adapter: AdapterHandle,
     rsd: RsdHandshake,
     ready: oneshot::Receiver<()>,
+    pending: impl Future<Output = std::io::Result<()>>,
 ) -> Option<Orientation> {
     let began = Instant::now();
-    let mut client: SpringBoardServicesClient =
-        timeout(TURNED, media::open_service(&mut adapter, &rsd))
-            .await
-            .ok()?
-            .ok()?;
+    let mut client: SpringBoardServicesClient = timeout(TURNED, async {
+        pending.await?;
+        media::open_service(&mut adapter, &rsd).await
+    })
+    .await
+    .ok()?
+    .ok()?;
     // Only the time spent opening and asking counts against the service timeout.
     let left = TURNED.saturating_sub(began.elapsed());
     ready.await.ok()?;
@@ -1262,7 +1269,7 @@ impl Device for IPhone {
     }
 
     fn is_reading_stuck(&self) -> bool {
-        self.turns.are_stuck()
+        self.accessibility.needs_new_tunnel() || self.turns.are_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {
@@ -1270,7 +1277,12 @@ impl Device for IPhone {
     }
 
     fn ask_orientation(&mut self, ready: oneshot::Receiver<()>) -> Turning {
-        Box::pin(orientation(self.adapter.clone(), self.rsd.clone(), ready))
+        Box::pin(orientation(
+            self.adapter.clone(),
+            self.rsd.clone(),
+            ready,
+            self.accessibility.wait_for_open(),
+        ))
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
@@ -1305,7 +1317,7 @@ impl Device for IPhone {
     }
 
     async fn clear(&mut self) {
-        self.accessibility = tree::Service::default();
+        self.accessibility.clear();
         self.end_events().await;
         (self.touches, self.buttons, self.images) = (None, None, None);
         let (stream, listener) = (self.stream.take(), self.listener.take());
@@ -1803,10 +1815,10 @@ mod tests {
 
     use super::*;
 
-    const HERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
-    const THERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2);
+    pub(super) const HERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+    pub(super) const THERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2);
 
-    async fn packet(tunnel: &mut (impl AsyncRead + Unpin)) -> TcpPacket {
+    pub(super) async fn packet(tunnel: &mut (impl AsyncRead + Unpin)) -> TcpPacket {
         let mut packet = vec![0; 40];
         tunnel.read_exact(&mut packet).await.unwrap();
         let length = u16::from_be_bytes([packet[4], packet[5]]);

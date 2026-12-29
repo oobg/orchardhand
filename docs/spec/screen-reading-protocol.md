@@ -158,7 +158,27 @@ The host returns as soon as the complete stop reply arrives. Silence leaves clea
 
 After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. This optimization has only been tested with a pretend iPhone.
 
-After sending stop, EOF on a live tunnel ends the service session even if only part of the reply arrived. The host checks each complete stop reply header before waiting for the body. A zero fragment count, an invalid sequence, an impossible length or an explicit refusal fails that check even if EOF follows immediately. If the peer closes the write side while the host acknowledges a notification, a complete stop reply may still follow on the read side. The host keeps the original deadline. A partial reply followed by a reset or a failed notification write alone cannot confirm cleanup.
+The host waits up to five seconds for a connection. After that timeout or cancellation, the connection task
+still receives and closes a late socket without sending a start. The next reading waits for the pending
+handshake to finish before opening another AX socket, an app listener or an orientation connection. This wait
+counts against each service's existing deadline. If the adapter itself times out (eight seconds
+with jktcp 0.1.8), it can still accept a late handshake but can no longer give the host a socket to close.
+In that case the host rejects queued opens before closing the affected tunnel, including its other services.
+Otherwise a second unanswered connection could delay the close. The worker can reconnect
+on the next eligible request. A refusal or the five-second timeout alone leaves the tunnel in use.
+
+After sending stop, EOF on a live tunnel ends the service session even if only part of the reply arrived.
+The tunnel adapter reports a TCP FIN as `BrokenPipe` on the read after the last bytes. This counts as EOF only
+with a successful tunnel check. A reset leaves cleanup unconfirmed whenever the bytes so far could belong to
+the stop reply, even before the channel number is complete. The host checks the fragment, payload and argument
+headers as bytes arrive. A zero fragment count, invalid sequence, impossible length or refusal fails the check
+as soon as the available bytes rule out a valid reply. For example, the first byte of type 4 reveals a refusal
+even if a FIN arrives before the other three bytes. The host also checks every received argument tag and
+value length against the remaining argument area, including headers split across fragments. It skips the
+values and stops checking entries at the boundary with the message body.
+
+If the peer closes the write side while the host acknowledges a notification, a complete stop reply may still
+follow on the read side. The host keeps the original deadline. A failed notification write alone cannot confirm cleanup.
 
 Without a complete stop reply the host requests socket shutdown, waits at most 100 ms for that shutdown and drops the socket and inbox before releasing the reading lock. Local shutdown alone cannot confirm the stop. The host checks the tunnel separately. An unconfirmed reading cannot authorize input, trigger a retry or open a standby socket. The next authorized request opens a fresh service socket even on the same tunnel. A failed tunnel check also lets the worker request a new tunnel. A failed warm reading can try once on a fresh connection after a confirmed stop or a service close on a live tunnel. No input is repeated. Cancellation still runs the stop exchange.
 

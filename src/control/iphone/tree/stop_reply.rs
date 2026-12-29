@@ -155,7 +155,24 @@ async fn only_complete_replies_confirm_a_stop() {
     let (one, two) = rest.split_at(40);
     let mut unexpected = vec![];
     for (name, bytes) in [
+        ("wrong magic", vec![0]),
+        ("wrong header size", altered(&whole, 4, 31)[..5].to_vec()),
+        ("empty fragment count", altered(&whole[..12], 8, 0)),
+        ("bad flag", altered(&whole, 28, 2)[..29].to_vec()),
+        (
+            "first byte of refusal",
+            altered(&whole, 32, 4)[..33].to_vec(),
+        ),
+        (
+            "first byte in a fragment",
+            altered(&split, 64, 4)[..65].to_vec(),
+        ),
         ("refusal before EOF", altered(&whole, 32, 4)),
+        ("partial refusal", altered(&whole[..36], 32, 4)),
+        ("partial invocation", altered(&whole[..40], 32, 2)),
+        ("partial argument overflow", altered(&whole[..40], 36, 1)),
+        ("partial payload overflow", altered(&whole[..44], 40, 1)),
+        ("fragmented refusal", altered(&split[..72], 64, 4)),
         ("invocation", altered(&whole, 32, 2)),
         ("unknown kind", altered(&whole, 32, 99)),
         ("last only", two.to_vec()),
@@ -203,6 +220,63 @@ async fn only_complete_replies_confirm_a_stop() {
         }
     }
     assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_prefix_of_a_valid_stop_ack_can_end_in_fin() {
+    let ack = reply().await;
+    for bytes in [ack.clone(), in_pieces(&ack, 2)] {
+        for cut in 0..bytes.len() {
+            assert_eq!(exchange(&bytes[..cut]).await, End::HungUp, "cut at {cut}");
+        }
+        assert_eq!(exchange(&bytes).await, End::Confirmed);
+    }
+    // The first byte of the length is 1, but there is room for 257 bytes.
+    let mut large = altered(&ack, 12, 16 + 257);
+    large = altered(&large, 36, 257);
+    large = altered(&large, 40, 257);
+    large.extend(496_u64.to_le_bytes());
+    large.extend(241_u64.to_le_bytes());
+    large.extend(10_u32.to_le_bytes());
+    large.extend(2_u32.to_le_bytes());
+    large.extend(229_u32.to_le_bytes());
+    large.extend([0; 229]);
+    assert_eq!(exchange(&large[..37]).await, End::HungUp);
+    assert_eq!(exchange(&large).await, End::Confirmed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_argument_header_is_checked_across_reads_and_fragments() {
+    // The first value and the body contain bytes that are not tags. A
+    // second tag begins at 77, after a five-byte value, and its size at 81.
+    let mut bytes = altered(&reply().await, 12, 16 + 40 + 8);
+    bytes = altered(&bytes, 36, 40);
+    bytes = altered(&bytes, 40, 48);
+    bytes.extend(496_u64.to_le_bytes());
+    bytes.extend(24_u64.to_le_bytes());
+    for size in [5_u32, 3] {
+        bytes.extend(2_u32.to_le_bytes());
+        bytes.extend(size.to_le_bytes());
+        bytes.extend(vec![99; size as usize]);
+    }
+    bytes.extend([99; 8]);
+    for cut in 64..bytes.len() {
+        assert_eq!(exchange(&bytes[..cut]).await, End::HungUp, "cut at {cut}");
+    }
+    assert_eq!(exchange(&bytes).await, End::Confirmed);
+    let bad_tag = altered(&bytes, 77, 99);
+    let too_long = altered(&bytes, 81, 100);
+    for (bad, at) in [(&bad_tag, 77), (&too_long, 81)] {
+        for cut in at + 1..bytes.len() {
+            assert_eq!(exchange(&bad[..cut]).await, End::Unknown, "cut at {cut}");
+        }
+        // Four-byte pieces split both the tag and the length. Stop after
+        // the piece containing the first bad byte, before the final piece.
+        let split = in_pieces(bad, 16);
+        let cut = 32 + ((at - 32) / 4 + 1) * (32 + 4);
+        assert_eq!(exchange(&split[..cut]).await, End::Unknown);
+    }
+    assert_eq!(exchange(&in_pieces(&bytes, 16)).await, End::Confirmed);
 }
 
 #[tokio::test(start_paused = true)]
@@ -315,7 +389,7 @@ async fn a_reply_on_another_channel_cannot_confirm_this_call() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_eof_can_end_a_partial_reply_without_an_acknowledgement() {
+async fn both_forms_of_eof_but_not_a_reset_can_end_a_partial_reply() {
     struct Failure(io::ErrorKind);
     impl tokio::io::AsyncRead for Failure {
         fn poll_read(
@@ -331,7 +405,7 @@ async fn only_eof_can_end_a_partial_reply_without_an_acknowledgement() {
     for (kind, on_empty, on_partial) in [
         (io::ErrorKind::UnexpectedEof, End::HungUp, End::HungUp),
         (io::ErrorKind::ConnectionReset, End::HungUp, End::Unknown),
-        (io::ErrorKind::BrokenPipe, End::HungUp, End::Unknown),
+        (io::ErrorKind::BrokenPipe, End::HungUp, End::HungUp),
         (io::ErrorKind::Other, End::Unknown, End::Unknown),
         (io::ErrorKind::TimedOut, End::Unknown, End::Unknown),
     ] {
