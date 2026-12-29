@@ -203,6 +203,7 @@ struct Phone {
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
     tap_frame: Option<fn(&Phone) -> orchardhand::control::TapFrame>,
+    on_frame_request: Option<Then>,
     video_since: Option<Instant>,
     video_until: Option<Instant>,
     change_delay: Option<Duration>,
@@ -1015,6 +1016,13 @@ impl Device for Line {
             })
     }
 
+    fn request_tap_frame(&mut self, _: Instant) {
+        let mut p = at(&self.0);
+        if let Some(request) = p.on_frame_request.take() {
+            request(&mut p);
+        }
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         let p = self.0.lock().unwrap();
         p.stream.as_ref().map(|s| s.subscribe())
@@ -1234,6 +1242,7 @@ fn phone() -> Shared {
         moves: Vec::new(),
         picture_delay: Duration::ZERO,
         tap_frame: None,
+        on_frame_request: None,
         pictured: Vec::new(),
         broken: None,
         deaf: false,
@@ -13023,6 +13032,71 @@ fn cached_change(p: &Phone) {
     );
     tell(heard, p.front.clone());
     heard.log.reconciled();
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_checks_the_picker_departure_723_ms_after_lift() {
+    const PICKER: &str = "com.apple.StickerKit.StickerPickerService";
+    for (text, event) in [
+        ("example.com", PICKER),
+        ("안녕Hello", PICKER),
+        ("example.com", APP),
+        ("안녕Hello", BANK),
+        ("example.com", "com.apple.MobileSMS"),
+        ("example.com", "com.apple.Preferences"),
+        ("example.com", "switch"),
+        ("example.com", "lock"),
+        ("example.com", "touch"),
+        ("example.com", "login_pin"),
+        ("example.com", "secure"),
+        ("example.com", "web"),
+    ] {
+        let (phone, control, mut batch) = slow_address(text);
+        batch
+            .keep_out
+            .extend(["com.apple.MobileSMS".into(), "com.apple.Preferences".into()]);
+        let notify = async {
+            let ms = Duration::from_millis;
+            let start = Instant::now();
+            while !at(&phone).events.contains(&Event::Up) {
+                assert!(start.elapsed() < Duration::from_secs(15), "missing lift");
+                sleep(ms(10)).await;
+            }
+            let lifted = at(&phone).times[1];
+            tokio::time::sleep_until(lifted + ms(723)).await;
+            let mut p = at(&phone);
+            assert_eq!(p.events, [Event::Down, Event::Up]);
+            assert_eq!(p.front, Front::App(SAFARI.into()));
+            let heard = p.heard.as_ref().unwrap();
+            match event {
+                "switch" => tell(heard, Front::App(APP.into())),
+                "lock" => tell(heard, Front::Locked),
+                "touch" => heard.log.changed(true),
+                "login_pin" => p.page.as_mut().unwrap().identifier = Some(event.into()),
+                "secure" => p.page.as_mut().unwrap().is_password = true,
+                "web" => p.page.as_mut().unwrap().is_web = true,
+                PICKER => {}
+                id => heard.log.app_state(Front::App(id.into()), false, false),
+            }
+            let heard = p.heard.as_ref().unwrap();
+            heard.log.app_state(Front::App(PICKER.into()), false, false);
+            publish_front(heard, p.front.clone(), FrontLog::record_cached);
+        };
+        let (report, ()) = tokio::join!(control.batch(batch), notify);
+        assert_eq!(taps(&phone), 1);
+        if event == PICKER {
+            assert_eq!(report.stopped, None, "{text}");
+            assert_eq!(report.done[1].outcome, Outcome::Sent);
+            assert_eq!(written(&phone), text);
+        } else {
+            let why = match event {
+                "login_pin" | "secure" => Reason::SecureField,
+                "web" => Reason::FieldChanged,
+                _ => Reason::Interrupted,
+            };
+            assert_no_key(&phone, &report, 1, &why);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

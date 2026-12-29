@@ -92,10 +92,11 @@ const CONSUMER_PAGE: u64 = 0x0C;
 const CLIPBOARD: &str = "general";
 const HOME_SCREEN: &str = "SpringBoard";
 /// Seen on a phone as in front whatever the owner was looking at.
-const SYSTEM_SCREENS: [&str; 2] = ["AccessibilityUIServer", "InputUI"];
+const SYSTEM_SCREENS: [&str; 3] = ["AccessibilityUIServer", "InputUI", EMOJI_KEYBOARD];
 const WIDGETS: &str = "com.apple.chrono.WidgetRenderer";
 /// Part of the emoji keyboard, seen as in front while that is on screen.
 const EMOJI_KEYBOARD: &str = "StickerPickerService";
+const STICKER_PICKER: &str = "com.apple.StickerKit.StickerPickerService";
 /// iOS needs a moment to notice a keyboard that was just plugged in.
 const KEYBOARD_READY: Duration = Duration::from_millis(300);
 /// Without video for this long, the stream that input depends on may have ended.
@@ -1463,6 +1464,19 @@ impl Device for IPhone {
         sample().unwrap_or(super::TapFrame::Missing)
     }
 
+    fn request_tap_frame(&mut self, until: Instant) {
+        if let Some(stream) = &self.stream
+            && stream.is_live()
+            && !self.film.is_paused()
+            // A running decoder may already be working on the first picture.
+            && stream.frames.borrow().is_none()
+        {
+            self.film.wants_key();
+            self.quiet
+                .send_modify(|quiet| quiet.prepare_reference(until));
+        }
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         self.stream.as_ref().map(|s| s.changes.subscribe())
     }
@@ -1713,7 +1727,7 @@ fn front_among<'a>(
     let (pages, mut apps): (Vec<_>, Vec<_>) = others.into_iter().partition(|p| p.is_page);
     apps.retain(|p| {
         let extra = !SYSTEM_SCREENS.contains(&p.name.as_str()) && system_screens.contains(&p.name);
-        !extra && !p.is_system_ui() && !p.is_emoji_keyboard()
+        !extra && !p.is_system_ui() && !p.is_keyboard_ui() && !p.is_emoji_keyboard()
     });
     // The app under it is in front as well.
     if let Some(asks) = apps.iter().find_map(|p| p.asks()) {
@@ -1748,6 +1762,10 @@ fn shows_web_pages(p: &Dictionary) -> bool {
         && p.get("isApplication").and_then(Value::as_boolean) == Some(false)
 }
 
+pub(super) fn is_keyboard_service(id: &str) -> bool {
+    id.eq_ignore_ascii_case("com.apple.InputUI") || id.eq_ignore_ascii_case(STICKER_PICKER)
+}
+
 impl Shown {
     // A list may omit SpringBoard's ID. A notification may omit its
     // executable name. Never let a namesake override a different bundle.
@@ -1758,9 +1776,9 @@ impl Shown {
         }
     }
 
-    fn is_input_ui(&self) -> bool {
+    fn is_keyboard_ui(&self) -> bool {
         match self.bundle_id.as_deref() {
-            Some(id) => id.eq_ignore_ascii_case("com.apple.InputUI"),
+            Some(id) => is_keyboard_service(id),
             None => self.name == "InputUI",
         }
     }
@@ -1768,14 +1786,12 @@ impl Shown {
     fn is_system_ui(&self) -> bool {
         // Bundle IDs, including the ones in displayID notifications, are
         // case insensitive. A different bundle always wins over the name.
-        self.is_input_ui()
-            || match self.bundle_id.as_deref() {
-                Some(id) => {
-                    id.eq_ignore_ascii_case("com.apple.AccessibilityUIServer")
-                        || draws_widgets(self)
-                }
-                None => self.name == "AccessibilityUIServer",
+        match self.bundle_id.as_deref() {
+            Some(id) => {
+                id.eq_ignore_ascii_case("com.apple.AccessibilityUIServer") || draws_widgets(self)
             }
+            None => self.name == "AccessibilityUIServer",
+        }
     }
 
     /// Only what the name makes certain. The process of a question whether an app may use
@@ -1792,7 +1808,10 @@ impl Shown {
 
     /// An app could have the same name, but it has a bundle ID too.
     fn is_emoji_keyboard(&self) -> bool {
-        self.name == EMOJI_KEYBOARD && self.bundle_id.is_none()
+        match self.bundle_id.as_deref() {
+            Some(id) => id.eq_ignore_ascii_case(STICKER_PICKER),
+            None => self.name == EMOJI_KEYBOARD,
+        }
     }
 }
 
@@ -2059,7 +2078,12 @@ mod tests {
                 front_of(&[home.clone(), app.clone()], Some(false), &[]),
                 Front::App("com.apple.calculator".into())
             );
-            for name in ["SpringBoard", "InputUI", "AccessibilityUIServer"] {
+            for name in [
+                "SpringBoard",
+                "InputUI",
+                "AccessibilityUIServer",
+                EMOJI_KEYBOARD,
+            ] {
                 let other = process(name, "example.bank", Some(true));
                 assert_eq!(
                     front_of(
@@ -2109,6 +2133,7 @@ mod tests {
                 "com.apple.chrono.WidgetRenderer-Default",
             ),
             (EMOJI_KEYBOARD, ""),
+            ("", "com.apple.stickerkit.stickerpickerservice"),
         ] {
             let with_it =
                 |list: Vec<Dictionary>| [list, vec![process(name, id, Some(true))]].concat();

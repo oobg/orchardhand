@@ -325,6 +325,8 @@ pub trait Device: Send + 'static {
     fn tap_frame(&self) -> TapFrame {
         TapFrame::Unsupported
     }
+    /// Ask the open input stream for a reference picture before a named tap.
+    fn request_tap_frame(&mut self, _until: Instant) {}
     /// Start and latest frame of the current uninterrupted video stream.
     /// Only local evidence counts. A retained scene alone cannot establish this.
     fn video_span(&self) -> Option<(Instant, Instant)> {
@@ -654,6 +656,21 @@ impl FrontLog {
         let mut rev = self.0.lock().unwrap();
         rev.note(None);
         rev.invalidate_screen();
+    }
+
+    /// Record an identified process notification, even before the first list.
+    /// iOS can report a keyboard departure without a matching arrival.
+    pub fn app_state(&self, front: Front, in_front: bool, before_list: bool) {
+        if matches!(&front, Front::App(id) if iphone::is_keyboard_service(id)) {
+            self.keyboard_changed();
+        } else if in_front {
+            self.arrived(&front);
+            if before_list {
+                self.observe(&front, Publication::Provisional);
+            }
+        } else {
+            self.background(front, before_list);
+        }
     }
 
     /// An arrival invalidates snapshots even before the full list is available.

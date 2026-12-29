@@ -195,6 +195,9 @@ pub struct Motion {
     asked: Option<Instant>,
     /// The frames are not back to normal after that.
     is_unsure: bool,
+    /// A request interrupted a still scene. Until the key frame actually
+    /// arrives, the first larger non-key frame can still show a new onset.
+    awaiting_spike: bool,
 }
 
 struct Frame {
@@ -238,6 +241,7 @@ impl Motion {
                 if !old.is_key {
                     self.finish(old.bytes, now);
                 } else if self.asked.take().is_some() {
+                    self.awaiting_spike = false;
                     (self.same, self.small_in_a_row) = (0, 0);
                 }
             }
@@ -247,7 +251,11 @@ impl Motion {
         frame.is_key |= matches!(kind, 16..=23 | 32..=34);
         // It counts as soon as enough of it is there.
         let usual = self.small.iter().copied().fold(self.size, usize::max);
-        if self.scene.is_still && !frame.is_key && frame.bytes > usual + usual / 2 + SAME {
+        if (self.scene.is_still || self.awaiting_spike)
+            && !frame.is_key
+            && frame.bytes > usual + usual / 2 + SAME
+        {
+            self.awaiting_spike = false;
             self.scene = Scene {
                 is_still: false,
                 changed: Some(now),
@@ -273,6 +281,7 @@ impl Motion {
         self.break_coverage();
         self.asked = Some(now);
         self.is_unsure = true;
+        self.awaiting_spike = self.scene.is_still;
         if self.scene.is_still {
             self.scene = Scene {
                 is_still: false,
@@ -318,6 +327,7 @@ impl Motion {
         let is_coming = self.asked.is_some_and(|asked| now < asked + KEY_LATEST);
         if !is_coming && (self.same >= STILL_FRAMES || self.small_in_a_row >= enough) {
             if std::mem::take(&mut self.is_unsure) {
+                self.awaiting_spike = false;
                 self.scene.changed = Some(now);
             }
             self.scene.is_still = true;
@@ -550,6 +560,7 @@ mod tests {
             screen.shows(&KEY, &[30_000]);
             screen.shows(&PLAIN, after);
             assert!(!screen.motion.scene.is_still);
+            assert_eq!(screen.motion.scene.changed, Some(asked));
             screen.shows(&PLAIN, &STILL);
             assert!(screen.motion.scene.is_still);
             let settled = screen.motion.scene.changed.unwrap();
@@ -601,9 +612,30 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_key_request_still_reports_a_later_non_key_spike() {
+        let mut screen = Screen::still();
+        let asked = screen.now;
+        screen.motion.asks_for_key(asked);
+        for _ in 0..3 {
+            screen.shows(&PLAIN, &STILL);
+        }
+        assert!(!screen.motion.scene.is_still);
+        assert_eq!(screen.motion.scene.changed, Some(asked));
+        let down = screen.now;
+        screen.shows(&PLAIN, &STILL[..7]);
+        screen.shows(&PLAIN, &TAP);
+        assert!(!screen.motion.scene.is_still);
+        assert!(screen.motion.scene.changed > Some(down));
+        let moved = screen.motion.scene.changed;
+        screen.shows(&PLAIN, &TAP);
+        assert_eq!(screen.motion.scene.changed, moved);
+    }
+
+    #[test]
     fn a_key_frame_that_never_comes_is_not_waited_for_long() {
         let mut screen = Screen::still();
-        screen.motion.asks_for_key(screen.now);
+        let asked = screen.now;
+        screen.motion.asks_for_key(asked);
         for _ in 0..5 {
             screen.shows(&PLAIN, &STILL);
             assert!(!screen.motion.scene.is_still);
@@ -612,6 +644,8 @@ mod tests {
             screen.shows(&PLAIN, &STILL);
         }
         assert!(screen.motion.scene.is_still);
+        assert!(screen.motion.scene.changed >= Some(asked + KEY_LATEST));
+        assert_eq!(screen.motion.scene.changed, screen.motion.scene.settled);
     }
 
     #[test]

@@ -201,6 +201,26 @@ permission, when it dispatches the first touch. It compares brightness and color
 display crop of each plane, allowing for compression noise. The thresholds and results have been tested with a pretend iPhone
 and still need verification on hardware. Neither a frame nor a match permits an input.
 
+On an iPhone 13 Pro Max with iOS 27, a larger non-key frame 127 ms after contact on “모두 지우기”
+passed the 71 ms round-trip threshold. There was no decoded picture before contact to compare with
+the result. After a fresh scan, the worker can request a missing key frame on the open stream.
+Before waiting up to 300 ms, it budgets time for the two remaining scans, all three direction
+checks and the tap through lift. Asking for a frame can require a second scan. If the request
+expires during the second direction check, the worker needs a third scan to verify the target.
+A repeat using a saved button never requests a frame because that would break the video
+coverage needed to reuse the button.
+
+In simulation, the worker skips the request under short deadlines. With a 150 ms scan and a
+140 ms direction check, it taps at 290 ms and lifts at 340 ms under both the 860 ms and 900 ms
+limits. With a 250 ms scan and a 240 ms direction check, it taps at 490 ms and lifts at 540 ms
+under both the 1,601 ms and 1,800 ms limits. When there is time for a comparison, the highlight
+returning to the original pixels gives `no_change`, while a changed digit gives `seen`.
+
+A request makes the motion detector uncertain until the video settles. If the key frame never
+arrives, the first larger non-key frame can still show a change after contact. The request itself
+and the end of the uncertain interval cannot establish `seen`. Without a new change or a reliable
+comparison, the result stays at `sent`.
+
 Seen on one real iPhone (2026-12-24, Calculator): a still screen also sends about 60 frames per second, of 646 to 657 bytes each. After a tap, frames of more than 1000 bytes came.
 
 | Rule | Value |
@@ -414,6 +434,11 @@ In a later run the first focus scan took 4,445 ms and release followed immediate
 The paused-clock test `safari_keeps_the_address_through_keyboard_preparation` uses the measured delays and simulates a temporarily ambiguous cached view during the 1,181 ms keyboard connection. A full process list can reveal another app even when no individual notification arrived. An unclear full list, a possible touch, a lock, an app departure, a different app arrival or a listener gap stops typing even if the next list shows Safari alone.
 
 The scan requested alongside the keyboard can finish before it connects. After a change to the cached foreground or an InputUI transition during that scan, only a full scan requested after the change can confirm the same nonsecure field and identifier. An InputUI notification changes the layout without resetting the app history. This shares the single retry for missing identifiers. The listener must again report the expected app, and the phone must answer directly before the key. A focus or layout notification during the confirming scan or before the first key invalidates it, including a notification during the final permission check.
+
+On an iPhone 13 Pro Max with iOS 27, the keyboard opened and `com.apple.StickerKit.StickerPickerService`
+left the foreground 723 ms after lift. A direct query still showed Safari. The listener treats this
+bundle ID like InputUI, including a departure with no earlier arrival. A simulated replay checks
+English and mixed Korean and English typing, and verifies that a real interruption still stops the first key.
 
 `value=withheld` describes what the caller sees. The worker compares the original value privately, including when typing replaces the selected address. It asks for identifiers and the starting value before typing. If the phone omits that value, an existing prefix could hide lost letters. A single run of keys can still go out with an unconfirmed result. That result cannot authorize a keyboard switch, a deletion or a follow-up key.
 

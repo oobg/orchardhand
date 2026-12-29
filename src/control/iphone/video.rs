@@ -688,6 +688,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_busy_input_stream_can_request_its_first_picture_without_a_viewer() {
+        use crate::control::{Connect, Device, iphone::synthetic};
+
+        let mut peer = synthetic::Phone::new(Some(synthetic::CALC));
+        let mut device = peer.connect(&|_| {}).await.unwrap();
+        device.works(true);
+        device.show().await.unwrap();
+        let (mut phone, _) = Phone::new();
+        phone.reel = Reel::new(device.film.clone(), 77);
+        device.stream.as_mut().unwrap().frames = phone.reel.for_taps();
+        phone.is_busy = !device.quiet.borrow().may_ask(phone.now);
+        assert!(phone.is_busy);
+        phone.plain(1);
+        phone.plain(2);
+        assert_eq!(phone.asked, 0);
+        device.request_tap_frame(phone.now + Duration::from_millis(350));
+        phone.is_busy = !device.quiet.borrow().may_ask(phone.now);
+        phone.plain(3);
+        phone.plain(4);
+        assert_eq!(phone.asked, 1);
+        assert!(!device.film.is_watched());
+        assert_eq!((peer.counts().stream, peer.counts().pictures), (1, 0));
+        device.release().await;
+    }
+
+    #[tokio::test]
     async fn the_input_stream_decodes_without_a_viewer_and_drops_the_picture_on_a_gap() {
         use crate::control::TapFrame;
 
