@@ -1263,11 +1263,9 @@ impl<C: Connect> Worker<C> {
                 let submit = request.submit;
                 let initial = self.text_start();
                 let result = async {
-                    let screen = if run.sent && field == Field::Read {
-                        self.wait_for_keyboard(&expect).await?
-                    } else {
-                        None
-                    };
+                    if run.sent && field == Field::Read {
+                        self.wait_for_keyboard(&expect, request.method).await?;
+                    }
                     let found = match field {
                         Field::Focused => Some(Found {
                             ready: self
@@ -1283,7 +1281,7 @@ impl<C: Connect> Worker<C> {
                         }),
                         _ => None,
                     };
-                    self.type_text(request, run.after(), found, Some(initial), screen)
+                    self.type_text(request, run.after(), found, Some(initial))
                         .await
                 }
                 .await;
@@ -1706,17 +1704,20 @@ impl<C: Connect> Worker<C> {
     }
 
     /// A field that was just tapped needs a moment to get its keyboard.
-    async fn wait_for_keyboard(&mut self, expect: &Expect) -> Result<Option<Screen>, Reason> {
+    async fn wait_for_keyboard(&mut self, expect: &Expect, method: Method) -> Result<(), Reason> {
         self.show_keyboard().await;
         let until = Instant::now() + self.limits.settle;
         loop {
             let screen = self.read_screen().await?;
-            let ready = self.usable(&screen, expect)?
-                && screen.focused().is_some()
-                && screen.keyboard().is_some();
-            // Use this reading immediately. On timeout typing takes one last look.
-            if ready || Instant::now() >= until {
-                return Ok(ready.then_some(screen));
+            if self.usable(&screen, expect)? && screen.focused().is_some() {
+                input_field(&screen, method)?;
+                if screen.keyboard().is_some() {
+                    // Focus can change as the keyboard appears. Typing checks it again.
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= until {
+                return Ok(());
             }
             self.rest(POLL).await?;
         }

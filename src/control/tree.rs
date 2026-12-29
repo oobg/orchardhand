@@ -173,8 +173,9 @@ pub(super) struct FocusedField {
     /// Upper edge.
     top: Option<f64>,
     pub(super) value: String,
-    /// The phone explicitly reported an empty string, before interpreting hints.
-    was_empty: bool,
+    /// Whether the phone gave an empty string, before interpreting hints.
+    /// None when it gave no value at all.
+    was_empty: Option<bool>,
     /// It gives its name as its value, as some empty fields do.
     is_hint: bool,
     is_odd: bool,
@@ -211,7 +212,7 @@ impl Tapped {
             across: element.frame.map(|frame| [frame.x, frame.width]),
             top: element.frame.map(|frame| frame.y),
             value: String::new(),
-            was_empty: false,
+            was_empty: None,
             is_hint: false,
             is_odd: false,
             is_only_one: false,
@@ -283,7 +284,7 @@ impl Tapped {
 impl FocusedField {
     /// Return could submit a real value that happens to match the field's name.
     pub(super) fn require_empty(&self) -> Result<(), Reason> {
-        if self.was_empty {
+        if self.was_empty == Some(true) {
             Ok(())
         } else {
             Err(Reason::Invalid(
@@ -307,9 +308,12 @@ impl FocusedField {
         self.kind == Kind::SearchField && self.is_nameless() && !self.value.is_empty()
     }
 
-    /// What it holds later. `None` when it started with a hint and `text` is the same as
-    /// that, so that nobody can tell whether the text is there.
+    /// Without a starting value, existing letters could hide a partial input.
+    /// A hint identical to the requested text also proves nothing.
     pub(super) fn compared<'a>(&self, value: &'a str, text: &str) -> Option<&'a str> {
+        if self.lacks_value() {
+            return None;
+        }
         let is_name = |text: &str| self.is_hint && self.name.as_deref() == Some(text);
         match is_name(value) {
             true if is_name(text) => None,
@@ -325,7 +329,8 @@ impl FocusedField {
     pub(super) fn same_source(&self, before: &Self) -> bool {
         self.app == before.app
             && self.kind == before.kind
-            && (!before.has_identifier() || self.identifier == before.identifier)
+            && self.identifier.as_deref().unwrap_or_default()
+                == before.identifier.as_deref().unwrap_or_default()
     }
 
     pub(super) fn is_same_field(&self, other: &Self) -> bool {
@@ -372,7 +377,7 @@ impl FocusedField {
 
     /// An omitted value is not evidence that no letters arrived.
     pub(super) fn lacks_value(&self) -> bool {
-        !self.was_empty && self.value.is_empty()
+        self.was_empty.is_none()
     }
 
     /// The same before anything was typed, so it has to hold the same too.
@@ -385,7 +390,7 @@ impl FocusedField {
         } else {
             self.is_same_field(other)
         };
-        same && value(self) == value(other)
+        same && self.lacks_value() == other.lacks_value() && value(self) == value(other)
     }
 
     /// The same, but it may be anywhere on the screen.
@@ -425,10 +430,10 @@ impl FocusedField {
 
 impl FocusedField {
     /// With the identifier of a later reading of the same field.
-    pub(super) fn identified_by(self, later: Self) -> Self {
+    pub(super) fn identified_by(self, later: &Self) -> Self {
         Self {
-            was_empty: self.was_empty && later.was_empty,
-            identifier: later.identifier,
+            was_empty: self.was_empty.zip(later.was_empty).map(|(a, b)| a && b),
+            identifier: later.identifier.clone(),
             ..self
         }
     }
@@ -479,7 +484,7 @@ fn names_suggestions(text: &str) -> bool {
 
 impl FocusedField {
     fn new(field: RawElement, app: u64) -> Self {
-        let was_empty = field.value.as_deref() == Some("");
+        let was_empty = field.value.as_ref().map(String::is_empty);
         let value = field.value.unwrap_or_default();
         Self {
             app,
@@ -878,14 +883,22 @@ impl RawTree {
             traits & FOCUSED != 0 && Kind::of(traits).is_field()
         };
         let mut focused = self.elements.iter().filter(is_focused);
-        let (Some(field), None) = (focused.next(), focused.next()) else {
-            return Focus::Unclear;
-        };
-        let kind = Kind::of(field.traits.unwrap_or_default());
-        if kind == Kind::PasswordField || field.value.as_deref().is_some_and(is_only_dots) {
+        // A full reading may reveal a password identifier even when the quick
+        // one showed an ordinary field. A second cursor cannot hide that veto.
+        if focused.clone().any(|field| {
+            Kind::of(field.traits.unwrap_or_default()) == Kind::PasswordField
+                || field.value.as_deref().is_some_and(is_only_dots)
+                || [&field.name, &field.identifier]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| names_a_secret(text) == Some(true))
+        }) {
             return Focus::Password;
         }
-        Focus::Field(self.describe_field(field))
+        match (focused.next(), focused.next()) {
+            (Some(field), None) => Focus::Field(self.describe_field(field)),
+            _ => Focus::Unclear,
+        }
     }
 
     /// The one empty password field of an app, if a password may go into it and it has the

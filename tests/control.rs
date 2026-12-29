@@ -2726,6 +2726,94 @@ async fn a_hint_in_an_empty_field_is_not_taken_for_text() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_missing_starting_value_cannot_turn_partial_or_lost_letters_into_an_exact_match() {
+    for (before, sent) in [("a", "aabc"), ("abc", "abcabc")] {
+        for (search, omitted) in [(false, false), (true, false), (false, true), (true, true)] {
+            let page = Page {
+                quick_omits_value: true,
+                omits_value: omitted,
+                is_search: search,
+                replaces: Some((sent, "abc")),
+                ..Page::holding(before)
+            };
+            let (phone, control, seen) = on_a_page(page, Layout::English).await;
+            at(&phone).during_second_tree = Some(|p| p.page.as_mut().unwrap().omits_value = false);
+            let report = control
+                .type_text(vouched("abc", Layout::English, seen))
+                .await;
+            assert_eq!(written(&phone), "abc");
+            assert_eq!(report.reason, Some(Reason::NotConfirmed));
+            assert_eq!(report.typed.unwrap().verdict, Verdict::NotCompared);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_starting_value_permits_neither_a_probe_nor_a_deletion() {
+    let page = Page {
+        omits_value: true,
+        ..Page::holding("abc")
+    };
+    let (phone, control, seen) = on_a_page(page, Layout::English).await;
+    let report = control
+        .type_text(vouched("a 가 and more", Layout::English, seen))
+        .await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::NotConfirmed));
+    assert_eq!(written(&phone), "abc");
+
+    let page = Page {
+        omits_value: true,
+        ..address()
+    };
+    let (phone, control, mut batch) = safari_bar(true, page).await;
+    batch.steps.push(Step::Key(Key::Backspace));
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::NotConfirmed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_read_after_a_keyboard_switch_can_reveal_a_secure_field() {
+    for reading in [2, 3] {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::English).await;
+        at(&phone).during_second_tree = Some(|p| {
+            p.page.as_mut().unwrap().quick_omits_value = true;
+        });
+        at(&phone).during_later_tree = Some((reading, |p| {
+            p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+        }));
+        let report = control
+            .type_text(vouched("a 가 and more", Layout::English, seen))
+            .await;
+        assert_eq!(written(&phone), "a 가");
+        assert_eq!(backspaces(&phone), 0);
+        assert_eq!(report.outcome, Outcome::Unknown);
+        assert_eq!(report.reason, Some(Reason::SecureField));
+        assert_eq!(at(&phone).trees_read, reading);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_retry_for_a_missing_value_must_check_the_new_identifier() {
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    for (change, why) in [(secret, Reason::SecureField), (other, Reason::FieldChanged)] {
+        let page = Page {
+            quick_omits_value: true,
+            identifier: None,
+            ..address()
+        };
+        let (phone, control, mut batch) = safari_bar(true, page).await;
+        batch.steps.push(Step::Key(Key::Left));
+        at(&phone).during_later_tree = Some((5, change));
+        let report = control.batch(batch).await;
+        assert_eq!(stop(&report), (1, Outcome::Unknown, why));
+        assert_eq!(presses(&phone, keys::Stroke::LEFT), 0);
+        assert_eq!(at(&phone).trees_read, 5);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_field_that_shows_only_dots_gets_no_key_whatever_its_name() {
     let page = Page {
         name: Some("••••".into()),
@@ -4728,8 +4816,8 @@ async fn a_batch_taps_a_field_and_types_once_its_keyboard_is_up() {
     let batch = steps([on("메모"), enter("가", Field::Read)]);
     let report = control.batch(batch).await;
     assert_eq!(report.stopped, None);
-    // Locate the field, wait for the keyboard, then two reads to see it settle.
-    assert_eq!(at(&phone).reads, 4);
+    // Locate, wait for the keyboard, recheck focus, then two reads to see it settle.
+    assert_eq!(at(&phone).reads, 5);
     let typed = report.done[1].typed.as_ref().unwrap();
     assert_eq!(typed.verdict, Verdict::Exact);
 
@@ -4746,6 +4834,29 @@ async fn a_batch_taps_a_field_and_types_once_its_keyboard_is_up() {
     assert_eq!(stopped.step, 0);
     assert_eq!(stopped.report.typed.unwrap().verdict, Verdict::Different);
     assert_eq!(taps(&phone), sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_checks_for_secure_focus_again_after_the_keyboard_appears() {
+    let secure: Then = |p| {
+        p.during_read = Some(|p| p.during_read = Some(|p| p.elements[0].secure = true));
+    };
+    let pin: Then = |p| {
+        p.during_read =
+            Some(|p| p.during_read = Some(|p| p.elements[0].id = Some("login_pin".into())));
+    };
+    for change in [secure, pin] {
+        let phone = phone();
+        at(&phone).elements = vec![element(Kind::Field, "메모", 0.1)];
+        at(&phone).after_touches = Some((1, |p| p.elements = field()));
+        // Locate the field, then wait for its keyboard. Only the next reading
+        // says that the focus has gone to a secure field.
+        at(&phone).during_read = Some(change);
+        let report = start(&phone)
+            .batch(steps([on("메모"), enter("가", Field::Read)]))
+            .await;
+        assert_no_key(&phone, &report, 1, &Reason::SecureField);
+    }
 }
 
 #[test]
@@ -12319,7 +12430,7 @@ async fn a_batch_can_finish_a_shifted_letter_after_checking_six_keys() {
         at(&phone).read_delay = Duration::ZERO;
         at(&phone).slow_read = Some(SlowRead {
             number: 1,
-            quick: true,
+            quick: false,
             elapsed: Duration::from_millis(read_ms),
             no_data: false,
         });
@@ -12601,8 +12712,9 @@ async fn a_missing_value_is_checked_again_and_never_treated_as_an_empty_field() 
             quick_omits_value: true,
             ..address()
         };
-        let (phone, control, batch) = safari_bar(true, page).await;
+        let (phone, control, mut batch) = safari_bar(true, page).await;
         if missing {
+            batch.steps.push(Step::Key(Key::Left));
             at(&phone).during_later_tree =
                 Some((4, |p| p.page.as_mut().unwrap().omits_value = true));
         }
@@ -12612,6 +12724,7 @@ async fn a_missing_value_is_checked_again_and_never_treated_as_an_empty_field() 
         if missing {
             assert_eq!(stop(&report), (1, Outcome::Sent, Reason::NotConfirmed));
             assert!(!report.stopped.unwrap().report.is_partial());
+            assert_eq!(presses(&phone, keys::Stroke::LEFT), 0);
         } else {
             assert_eq!(report.stopped, None);
             assert_eq!(
@@ -12644,6 +12757,25 @@ async fn a_moving_address_bar_never_vouches_for_another_field_or_app() {
             assert_no_key(&phone, &report, 1, &why);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_protected_root_stops_typing_even_when_its_tree_is_empty() {
+    let (phone, control, mut batch) = safari_bar(true, address()).await;
+    batch.keep_out.push("com.example.private".into());
+    at(&phone).during_later_tree = Some((3, |p| {
+        tree_of(p).app_name = Some("com.example.private".into());
+        p.page = None;
+        p.keyboard = None;
+        p.during_tree = Some(|p| {
+            tree_of(p).app_name = Some("Safari".into());
+            p.page = Some(address());
+            p.keyboard = Some(Layout::Korean);
+        });
+    }));
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::ScreenMoved);
+    assert_eq!(at(&phone).trees_read, 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -13415,6 +13547,37 @@ async fn a_key_in_a_batch_stays_out_of_every_other_field() {
                 );
             }
             assert_eq!(presses(&phone, BACKSPACE), keys, "{reason:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_batch_key_requires_a_readable_field_with_the_same_identifier() {
+    let missing: Then = |p| p.page.as_mut().unwrap().omits_value = true;
+    let no_ids: Then = |p| tree_of(p).has_ids = false;
+    let gaps: Then = |p| tree_of(p).has_gaps = true;
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    for (change, why) in [
+        (missing, Reason::FieldUnclear),
+        (no_ids, Reason::FieldUnclear),
+        (gaps, Reason::FieldUnclear),
+        (other, Reason::FieldUnclear),
+        (secret, Reason::SecureField),
+    ] {
+        for keys in [1, 0] {
+            let (phone, control, _) = form().await;
+            at(&phone).during_later_tree = Some((5 + keys, change));
+            let report = control
+                .batch(steps([
+                    called("제목"),
+                    enter("가나다", Field::Focused),
+                    Step::Key(Key::Backspace),
+                    Step::Key(Key::Backspace),
+                ]))
+                .await;
+            assert_eq!(backspaces(&phone), keys);
+            assert_eq!(stop(&report), (2 + keys, Outcome::NotSent, why.clone()));
         }
     }
 }

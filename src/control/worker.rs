@@ -1470,8 +1470,7 @@ impl<C: Connect> Worker<C> {
             Ask::Type(text, wait, tx) => {
                 let submit = text.submit || text.method == Method::Multiline;
                 self.name(text.seen);
-                let result =
-                    Box::pin(self.type_text(text, after_keys(wait), None, None, None)).await;
+                let result = Box::pin(self.type_text(text, after_keys(wait), None, None)).await;
                 let result = self.explain(result).await;
                 self.after_text(&result, after_keys(wait).is_shown()).await;
                 self.finish(self.submission_result(submit, result), tx)
@@ -4628,7 +4627,6 @@ impl<C: Connect> Worker<C> {
         after: After,
         found: Option<Found>,
         initial: Option<typing::Continuity>,
-        ready_screen: Option<Screen>,
     ) -> Result<Report, Reason> {
         let keeps = request.method == Method::KeepWords;
         if keeps {
@@ -4702,13 +4700,8 @@ impl<C: Connect> Worker<C> {
                 (None, Some(layout))
             }
             Field::Read => {
-                let screen = match ready_screen {
-                    Some(screen) => screen,
-                    None => {
-                        self.show_keyboard().await;
-                        self.read_screen().await?
-                    }
-                };
+                self.show_keyboard().await;
+                let screen = self.read_screen().await?;
                 let field = input_field(&screen, request.method)?;
                 if request.method == Method::Paste {
                     paste_target = Some(field.clone());
@@ -4748,6 +4741,13 @@ impl<C: Connect> Worker<C> {
             (None, _) => (self.arm_keys(&expect).await?, None),
         };
         let mut known = Some(known);
+        // A single run of keys can be reported as unconfirmed. A batch, a clear
+        // or a submission needs a known starting value before it can go ahead.
+        if field.as_ref().is_some_and(|field| field.lacks_value())
+            && (is_in_batch || request.clear || request.submit)
+        {
+            return Err(Reason::NotConfirmed);
+        }
         if request.method.has_keys()
             && layout.is_some()
             && let Some(device) = self.device.as_mut()
@@ -5572,17 +5572,23 @@ pub(super) fn is_bundle_id(app: &str) -> bool {
 }
 
 fn input_field(screen: &Screen, method: Method) -> Result<&Element, Reason> {
-    let field = screen.focused().ok_or(Reason::NoField)?;
-    if field.secure
-        || method == Method::Paste
-            && [&field.name, &field.id, &field.value]
+    let mut focused = screen.elements.iter().filter(|field| field.focused);
+    if focused.clone().any(|field| {
+        field.secure
+            || [&field.name, &field.id]
                 .into_iter()
                 .flatten()
                 .any(|text| tree::names_a_secret(text) == Some(true))
-    {
+            || method == Method::Paste
+                && field.value.as_deref().and_then(tree::names_a_secret) == Some(true)
+    }) {
         return Err(Reason::SecureField);
     }
-    Ok(field)
+    match (focused.next(), focused.next()) {
+        (Some(field), None) => Ok(field),
+        (None, _) => Err(Reason::NoField),
+        _ => Err(Reason::FieldUnclear),
+    }
 }
 
 fn is_same(a: &Element, b: &Element) -> bool {

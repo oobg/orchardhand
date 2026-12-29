@@ -118,13 +118,14 @@ impl<C: Connect> Worker<C> {
     /// Before Return, right after a text: an app may have completed it since. When the field
     /// cannot be read, what the caller saw has to do, as after anything else.
     pub(super) async fn still_holds(&mut self, written: &Written) -> Result<(), Reason> {
-        let reading = self.start_reading(!written.field.has_identifier())?;
+        let reading = self.start_reading(false)?;
         let Some(tree) = self.wait_for_tree(reading).await? else {
             return Ok(());
         };
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
             Focus::Field(now) if !now.same_source(&written.field) => Err(Reason::FieldChanged),
+            Focus::Field(now) if now.lacks_value() => Err(Reason::NotConfirmed),
             Focus::Field(now)
                 if now.is_same_field(&written.field)
                     || now.is_only_one_like(&written.field)
@@ -151,12 +152,16 @@ impl<C: Connect> Worker<C> {
         first: bool,
     ) -> Result<Instant, Reason> {
         let field = &written.field;
-        let (known, tree) = self.arm_and_read(expect, false).await?;
-        let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
-        let identified = tree.as_ref().is_some_and(|t| t.has_ids);
-        let missing = match self.field_of(tree).await? {
-            Some(now) if now.is_for_a_secret() == Some(true) => Reason::SecureField,
-            _ if ambiguous || !identified => Reason::FieldUnclear,
+        let (known, tree) = self.arm_and_read(expect).await?;
+        let identified = tree
+            .as_ref()
+            .is_some_and(|t| t.has_ids && !t.has_gaps && !t.is_ambiguous_after(field));
+        let now = self.field_of(tree).await?;
+        let secure = now.as_ref().and_then(FocusedField::is_for_a_secret);
+        let missing = match now {
+            _ if secure == Some(true) => Reason::SecureField,
+            _ if !identified || secure.is_none() => Reason::FieldUnclear,
+            Some(now) if now.lacks_value() => Reason::FieldUnclear,
             Some(now)
                 if now.is_only_one_like(field)
                     || now.is_same_field(field) && !now.is_nameless()
@@ -247,12 +252,17 @@ impl<C: Connect> Worker<C> {
         let has_ids = tree.has_ids;
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
-            Focus::Field(now) if now.is_still(&field) => match now.is_for_a_secret() {
-                Some(false) if has_ids => Ok(Some((field.identified_by(now), keyboard))),
-                Some(true) => Err(Reason::SecureField),
-                _ => Err(Reason::FieldUnclear),
-            },
-            Focus::Field(_) | Focus::Unclear => Ok(None),
+            Focus::Field(now) => {
+                // Only this initial reading was known not to include identifiers.
+                let field = field.identified_by(&now);
+                match now.is_for_a_secret() {
+                    Some(true) => Err(Reason::SecureField),
+                    _ if !now.is_still(&field) => Ok(None),
+                    Some(false) if has_ids => Ok(Some((field, keyboard))),
+                    _ => Err(Reason::FieldUnclear),
+                }
+            }
+            Focus::Unclear => Ok(None),
         }
     }
 
@@ -285,7 +295,7 @@ impl<C: Connect> Worker<C> {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
         let reading = self.start_reading(false)?;
-        match self.wait_for_filled(reading, false).await? {
+        match self.wait_for_filled(reading).await? {
             Some(tree) if !tree.elements.is_empty() => tree.field_at(point),
             _ => Err(Reason::KeyboardUnknown),
         }
@@ -299,7 +309,7 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
         // A different field can have the same name and value. Check its identifier
         // (including one that only now says it takes a password) as the keyboard connects.
-        let (known, tree) = self.arm_and_read(expect, false).await?;
+        let (known, tree) = self.arm_and_read(expect).await?;
         let missing = match tree
             .ok_or(Reason::NoField)
             .and_then(|t| t.after_arming(wanted))
@@ -334,7 +344,7 @@ impl<C: Connect> Worker<C> {
         wanted: &FocusedField,
         first: &First,
     ) -> Result<Armed, Reason> {
-        let (known, tree) = self.arm_and_read(expect, false).await?;
+        let (known, tree) = self.arm_and_read(expect).await?;
         let rest = tree.as_ref().map(RawTree::whole_rest);
         let is_as_before =
             |rest: &Rest| *rest == first.rest || rest.only_lost_the_keyboard(&first.rest);
@@ -373,7 +383,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
-        let (known, tree) = self.arm_and_read(expect, true).await?;
+        let (known, tree) = self.arm_and_read(expect).await?;
         let field = self.field_of(tree).await?;
         Ok((known, field.map(FocusedField::before_typing)))
     }
@@ -381,13 +391,13 @@ impl<C: Connect> Worker<C> {
     async fn arm_and_read(
         &mut self,
         expect: &Expect,
-        quick: bool,
     ) -> Result<(Instant, Option<RawTree>), Reason> {
         self.still_wanted()?;
         self.may_show()?;
-        let reading = self.start_reading(quick)?;
+        // A quick reading can omit both an existing prefix and a password identifier.
+        let reading = self.start_reading(false)?;
         let known = self.arm_keys(expect).await?;
-        Ok((known, self.wait_for_filled(reading, quick).await?))
+        Ok((known, self.wait_for_filled(reading).await?))
     }
 
     /// The field with the cursor. Lets the keyboard go when it is for a password.
@@ -421,7 +431,7 @@ impl<C: Connect> Worker<C> {
             let line = part.strip_suffix('\n');
             let body = line.unwrap_or(part);
             if !body.is_empty() {
-                let plan = Planned::new(body, layout, Method::Keys)?;
+                let plan = Planned::new(body, layout, Method::Multiline)?;
                 let (seen, end) = self
                     .type_checked(expect, body, plan, &current, known.take(), continuity)
                     .await?;
@@ -478,6 +488,11 @@ impl<C: Connect> Worker<C> {
         mut known: Option<Instant>,
         continuity: &mut Option<typing::Continuity>,
     ) -> Result<(Option<Verdict>, Option<Layout>), Reason> {
+        // A switch probe may require further keys or a deletion. Without
+        // a baseline we cannot tell which letters belong to the probe.
+        if field.lacks_value() && planned.has_switch() {
+            return Err(Reason::NotConfirmed);
+        }
         let text = keys::compose(text);
         let mut rest = planned.strokes.clone();
         let mut end = planned.end;
@@ -493,10 +508,27 @@ impl<C: Connect> Worker<C> {
             let Some(value) = self.wait_for_text(field, &so_far, false).await? else {
                 return Err(Reason::NotConfirmed);
             };
+            if value == so_far
+                && keys::judge(Some(&field.value), Some(&value), &so_far) == Verdict::NotCompared
+            {
+                // What was already there can hide a lost prefix of the probe.
+                return Err(Reason::NotConfirmed);
+            }
             match keys::did_switch(&field.value, &value, begun, first, start) {
                 Some(keys::Switched::Yes) => {
-                    self.caps_switches = Some(true);
                     rest.drain(..until);
+                    // With no identifier, a matching prefix alone cannot vouch for
+                    // the cursor while the new keyboard is still coming up.
+                    if !rest.is_empty() && !field.has_identifier() {
+                        match self.wait_for_text(field, &so_far, false).await? {
+                            None => return Err(Reason::NotConfirmed),
+                            Some(now) if now != value => {
+                                return Ok((Some(Verdict::Different), None));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    self.caps_switches = Some(true);
                     // A short switch probe may have sent and verified the
                     // entire text. Never reuse an intermediate or settling value.
                     if rest.is_empty() && so_far == text && keys::holds(&field.value, &value, &text)
@@ -533,7 +565,11 @@ impl<C: Connect> Worker<C> {
         }
         let seen = match verified {
             Some(value) => Some(value),
-            None => match self.wait_for_text(field, &text, true).await {
+            // A multiline body can still be followed by Return.
+            None => match self
+                .wait_for_text(field, &text, planned.method != Method::Multiline)
+                .await
+            {
                 Err(Reason::NoScreen(_)) => return Ok((None, end)),
                 result => result?,
             },
@@ -542,15 +578,13 @@ impl<C: Connect> Worker<C> {
         let Some(value) = seen.and_then(|value| field.compared(value, &text)) else {
             return Ok((Some(Verdict::NotCompared), end));
         };
-        let mut verdict = keys::judge(Some(&field.value), Some(value), &text);
-        let is_new = value != field.value;
-        if verdict == Verdict::NotCompared && field.may_hold_a_hint() && is_new {
-            verdict = keys::judge(Some(""), Some(value), &text);
-        }
+        // A prefix in an unnamed search field might have been real text.
+        // judge already recognizes unambiguous replacements of selected text.
+        let verdict = keys::judge(Some(&field.value), Some(value), &text);
         let end = end.filter(|_| !verdict.is_other());
         let had_more = !field.value.trim().is_empty() && !is_new_alone(value, &text);
-        self.written = Some(Written {
-            is_added: had_more && matches!(verdict, Verdict::Exact | Verdict::Restyled),
+        self.written = matches!(verdict, Verdict::Exact | Verdict::Restyled).then(|| Written {
+            is_added: had_more,
             field: field.clone(),
             value: value.to_owned(),
         });
@@ -585,7 +619,7 @@ impl<C: Connect> Worker<C> {
         let up = self.keyboard_on_screen().await?;
         let up = up.ok_or(Reason::KeyboardUnknown)?;
         self.arm_keys(expect).await?;
-        match self.wait_until(field, |_| true, |_| false).await? {
+        match self.wait_until(field, false, |_| true, |_| false).await? {
             Some(_) => Ok(up),
             None => Err(Reason::NotConfirmed),
         }
@@ -619,7 +653,7 @@ impl<C: Connect> Worker<C> {
                 .await?;
             // Every time, because somebody may write or go to another field meanwhile.
             let is_done = |value: &str| find(value).is_some_and(|step| step != now);
-            let Some(value) = self.wait_until(field, is_done, |_| false).await? else {
+            let Some(value) = self.wait_until(field, false, is_done, |_| false).await? else {
                 return Err(Reason::NotConfirmed);
             };
             match find(&value) {
@@ -663,7 +697,7 @@ impl<C: Connect> Worker<C> {
             }
             (says_enough || in_place) && (is_done(&now.value) || is_end && is_nearly(&now.value))
         };
-        self.wait_until(field, is_done, is_ours).await
+        self.wait_until(field, is_end, is_done, is_ours).await
     }
 
     /// Read the field until it is as wanted or stays the same. Gives what it holds,
@@ -673,21 +707,25 @@ impl<C: Connect> Worker<C> {
     async fn wait_until(
         &mut self,
         field: &FocusedField,
+        is_end: bool,
         is_done: impl Fn(&str) -> bool,
         is_ours: impl Fn(&FocusedField) -> bool,
     ) -> Result<Option<String>, Reason> {
         let until = Instant::now() + APPEARS;
         let mut same: Option<(String, Instant)> = None;
         let mut is_another = false;
-        let mut quick = !field.has_identifier();
+        // Any check that can authorize more keys, including a deletion, needs identifiers.
+        let mut quick = is_end && !field.has_identifier();
         loop {
             let started = Instant::now();
             let reading = self.start_reading(quick)?;
             let tree = self.wait_for_tree(reading).await?;
             let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
+            let incomplete = tree.as_ref().is_some_and(|t| !t.has_ids || t.has_gaps);
             match tree.map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
                 _ if ambiguous => return Err(Reason::FieldChanged),
+                Some(Focus::Field(_)) if !quick && incomplete => return Err(Reason::FieldUnclear),
                 Some(Focus::Field(now)) => {
                     if !now.may_have_moved_from(field)
                         && !now.is_as_nameless_as(field)
@@ -737,18 +775,14 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Reads again while the phone gives an empty screen.
-    async fn wait_for_filled(
-        &mut self,
-        reading: TreeReading,
-        quick: bool,
-    ) -> Result<Option<RawTree>, Reason> {
+    async fn wait_for_filled(&mut self, reading: TreeReading) -> Result<Option<RawTree>, Reason> {
         let mut tree = self.wait_for_tree(reading).await?;
         for _ in 0..EMPTY {
             if !tree.as_ref().is_some_and(|tree| tree.elements.is_empty()) {
                 break;
             }
             self.hold(NOTICE).await?;
-            let reading = self.start_reading(quick)?;
+            let reading = self.start_reading(false)?;
             tree = self.wait_for_tree(reading).await?;
         }
         Ok(tree)
@@ -777,12 +811,12 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Option<RawTree>, Reason> {
         match result {
             Some(Ok(tree)) if tree.has_ended => {
+                if self.protected_root(&tree) {
+                    self.protected_seen = true;
+                    self.block_screen();
+                    return Err(Reason::ScreenMoved);
+                }
                 if !tree.elements.is_empty() {
-                    if self.protected_root(&tree) {
-                        self.protected_seen = true;
-                        self.block_screen();
-                        return Err(Reason::ScreenMoved);
-                    }
                     let way = self.pin_direction(tree.orientation)?;
                     if let Some(size) = tree.size {
                         way.check_size(size)?;
