@@ -1073,6 +1073,18 @@ pub async fn ask(
     ask_until(&stop, dir, address, request, None, say, began).await
 }
 
+/// Leave standard error to the ready signal. Without a listener for progress, do
+/// not look up the route or claim the session's relay tip.
+pub(super) async fn ask_quietly(
+    dir: &Path,
+    address: &Address,
+    request: &Request,
+    since: Option<u64>,
+) -> Result<Answer> {
+    let stop = CancellationToken::new();
+    pass(&stop, dir, address, request, since, &|_| {}, &|| {}).await
+}
+
 /// The same, until the person stops it with `stop`. Then the answer says that nothing was
 /// sent only if the background process says that the request had not begun. `since`: what
 /// [`Rules::arrive`] said when the command began that this request belongs to.

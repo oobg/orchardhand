@@ -92,11 +92,11 @@ fn nobody(iphones: &[Iphone], name: &str, language: Language) -> String {
     }
     let own: Vec<_> = own.map(|iphone| iphone.name.as_str()).collect();
     let there = match &own[..] {
-        [] => "None of yours is in Tailscale".to_owned(),
-        own => format!("Yours are: {}", own.join(", ")),
+        [] => String::new(),
+        own => format!(" Yours are: {}.", own.join(", ")),
     };
     format!(
-        "no iPhone in Tailscale has the name {name:?}. {there}. Check the name or give the iPhone's Tailscale address"
+        "no iPhone in Tailscale has the name {name:?}.{there} Check the name or give the iPhone's Tailscale address"
     )
 }
 

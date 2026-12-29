@@ -2672,11 +2672,6 @@ async fn wait_for_element(
         request,
         Request::GuideSwitch { .. } | Request::TrackedSwitch { .. }
     );
-    let say = |message: &str| {
-        if prompt.is_none() {
-            eprintln!("{message}");
-        }
-    };
     let until = tokio::time::Instant::now() + at_most;
     let start = rules
         .permit()
@@ -2689,7 +2684,12 @@ async fn wait_for_element(
         }
     };
     let ask = async || {
-        let answer = keeper::ask(dir, address, &request, &say, &|| {}).await;
+        let answer = if prompt.is_some() {
+            keeper::ask_quietly(dir, address, &request, None).await
+        } else {
+            let say = |message: &str| eprintln!("{message}");
+            keeper::ask(dir, address, &request, &say, &|| {}).await
+        };
         answer.map_err(|e| Why::new(Code::Iphone, e.to_string()))
     };
     let empty = || Why::new(Code::BadData, "the answer says nothing");
@@ -2722,17 +2722,9 @@ async fn wait_for_element(
                                 name: name.clone(),
                                 before,
                             };
-                            let sent = keeper::ask_until(
-                                &CancellationToken::new(),
-                                dir,
-                                address,
-                                &focus,
-                                Some(asked),
-                                &say,
-                                &|| {},
-                            )
-                            .await
-                            .map_err(|e| Why::new(Code::Iphone, e.to_string()))?;
+                            let sent = keeper::ask_quietly(dir, address, &focus, Some(asked))
+                                .await
+                                .map_err(|e| Why::new(Code::Iphone, e.to_string()))?;
                             if let Some(why) = sent.reason {
                                 return Err(why);
                             }

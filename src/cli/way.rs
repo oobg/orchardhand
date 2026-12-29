@@ -148,7 +148,7 @@ pub struct Iphone {
     pub name: String,
     pub address: IpAddr,
     pub online: bool,
-    /// Not of someone else in the same tailnet.
+    /// Tailscale identifies the same owner for this computer and the iPhone.
     pub is_own: bool,
 }
 
@@ -195,7 +195,7 @@ fn read_iphones(status: Option<Status>, wanted: Option<&str>) -> Tailnet {
             },
             address,
             online: peer.online != Some(false),
-            is_own: owner.is_none() || peer.owner == owner,
+            is_own: owner.is_some() && peer.owner == owner,
         });
     }
     iphones.sort_by_key(|iphone| iphone.address);

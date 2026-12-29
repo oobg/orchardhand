@@ -109,9 +109,10 @@ slower. It may help to put the iPhone on the same Wi-Fi as the computer, or to l
 [UDP of Tailscale](https://tailscale.com/docs/reference/faq/firewall-ports) through the firewall.
 
 After 10 seconds without a word from the iPhone, a command checks the route in Tailscale on this computer.
-If it goes through a relay, the first such command gives a tip on standard error. With `--json`, standard output
-still holds only the result. Commands sharing the same background connection or `ohand serve` session get the tip
-only once. A new session can give it again. `ohand setup` also gives the tip during a slow connection.
+If it goes through a relay, the first such command gives a tip on standard error, including during `ohand setup`.
+With `--json`, standard output still holds only the result. Commands sharing the same background connection or
+`ohand serve` session get the tip only once. A new session can give it again. `ohand wait --guide --focus`
+keeps standard error free for the ready signal and leaves the tip for the next slow command.
 
 ## Causes
 

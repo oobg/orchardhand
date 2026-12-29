@@ -40,6 +40,7 @@ Give the whole name before the first dot. Uppercase and lowercase letters count 
 is a device name. Only the address is saved, so a later name change does not switch phones.
 
 If no iPhone matches, or several do, `use` leaves the saved iPhone alone. Offline and shared devices count too.
+When no name matches, the error suggests only iPhones that Tailscale confirms belong to you.
 Check the name in Tailscale or give the iPhone's Tailscale IPv4 address directly. That skips the lookup.
 
 ## Look, then act

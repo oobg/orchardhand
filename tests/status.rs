@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod common;
+mod guide_cases;
 
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -88,6 +89,16 @@ fn says(peer: Value) -> String {
 fn iphone(online: bool, direct: &str) -> Value {
     json!({"HostName": "SECRET", "TailscaleIPs": ["100.64.0.0"], "Online": online,
         "Active": true, "CurAddr": direct, "Relay": "SECRET"})
+}
+
+fn through_relay(folder: &Folder) {
+    let mut peer = iphone(true, "");
+    peer["OS"] = "iOS".into();
+    peer["UserID"] = 1.into();
+    reports(
+        folder,
+        json!({"BackendState": "Running", "Self": {"UserID": 1}, "Peer": {"a": peer}}),
+    );
 }
 
 async fn status(folder: &Folder, args: &[&str]) -> std::process::Output {
@@ -346,6 +357,85 @@ async fn a_command_that_waits_says_that_a_relay_is_on_the_way() {
     assert_eq!(times, (1, 0, 0, 0));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_gives_the_relay_tip_only_on_standard_error() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    through_relay(&folder);
+    phone.at().capture_time = Duration::from_secs(14);
+    let out = Command::from(for_tailscale(&folder, &["setup"]))
+        .env("LC_ALL", "en_US.UTF-8")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    let (said, tip) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        out.status.success() && said.contains("Connected to your iPhone."),
+        "{said}{tip}"
+    );
+    assert!(!said.contains("Tailscale relay"), "{said}");
+    assert_eq!(tip.matches("Tailscale relay").count(), 1, "{tip}");
+    assert!(!tip.contains("SECRET") && !tip.contains("100.64."), "{tip}");
+}
+
+/// The ready signal has standard error to itself. The next command can still give the tip.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_focus_leaves_the_relay_tip_for_the_next_command() {
+    use orchardhand::{control::Front, serve::state::SETTINGS};
+
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    through_relay(&folder);
+    folder.guide(SETTINGS);
+    std::fs::write(folder.0.join("labs.json"), r#"["focus"]"#).unwrap();
+    phone.at().front = Front::Home;
+    phone.at().tree = Some(guide_cases::shown(true, true));
+    assert!(
+        common::run(&folder, &["open", SETTINGS])
+            .await
+            .status
+            .success()
+    );
+
+    // Only the first read is slow. The switch is already on, so there is no cue.
+    let before = phone.at().trees;
+    phone.at().tree_time = Duration::from_secs(14);
+    let first_read = async {
+        wait_while!(phone.at().trees == before);
+        phone.at().tree_time = Duration::ZERO;
+    };
+    let args = [
+        "wait",
+        "--guide",
+        "--focus",
+        "--name",
+        "Wi-Fi",
+        "--value",
+        "on",
+        "--timeout",
+        "30",
+        "--json",
+    ];
+    let began = Instant::now();
+    let (out, ()) = tokio::join!(with_tailscale(&folder, &args), first_read);
+    assert_eq!(guide_cases::end(&out), guide_cases::ended("already", "", 5));
+    assert!(began.elapsed() >= Duration::from_secs(10));
+    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+
+    phone.at().list_time = Duration::from_secs(14);
+    let out = with_tailscale(&folder, &["apps", "--json"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(serde_json::from_slice::<Value>(&out.stdout).is_ok());
+    assert_eq!(
+        text(&out.stderr)
+            .matches("through a Tailscale relay")
+            .count(),
+        1
+    );
+    assert_eq!(phone.at().connections, 1);
+}
+
 /// A connection alone is not enough.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -581,6 +671,37 @@ async fn saves_an_iphone_by_its_name_only_when_it_is_the_only_one() {
     let (done, said) = use_it("mine", &options).await;
     assert!(!done && said.contains("clear answer"), "{said}");
     assert_eq!(saved(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_owner_does_not_make_shared_iphones_yours() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    common::pair(&file);
+    reports(
+        &folder,
+        json!({"BackendState": "Running", "Self": {}, "Peer": {
+            "a": {"OS": "iOS", "UserID": 2, "DNSName": "shared-secret.example.ts.net.",
+                  "TailscaleIPs": ["100.64.0.1"]},
+            "b": {"OS": "iOS", "DNSName": "unknown-secret.example.ts.net.",
+                  "TailscaleIPs": ["100.64.0.2"]}
+        }}),
+    );
+    let out = with_tailscale(
+        &folder,
+        &["use", "absent", "--pairing-file", file.to_str().unwrap()],
+    )
+    .await;
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("Check the name"));
+    for message in [&out.stdout, &out.stderr] {
+        let said = text(message);
+        assert!(
+            !said.contains("Yours are") && !said.contains("secret") && !said.contains("100.64."),
+            "{said}"
+        );
+    }
+    assert!(!folder.0.join("iphone.json").exists());
 }
 
 /// Some terminals erase only one byte of a Korean letter. What is left is no text.
