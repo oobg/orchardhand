@@ -12721,6 +12721,141 @@ fn address() -> Page {
     }
 }
 
+const SAFARI: &str = "com.apple.mobilesafari";
+
+// The two native fields Safari reported on an iPhone 13 Pro Max in #215.
+fn tab_bar(app: &str, name: &'static str) -> (Shared, Control, Batch) {
+    let phone = phone();
+    {
+        let mut p = at(&phone);
+        p.front = Front::App(app.into());
+        p.readable = false;
+        let tree = tree_of(&mut p);
+        tree.size = Some((428.0, 926.0));
+        tree.app_name = Some("Safari".into());
+        tree.elements.clear();
+        p.next_page = Some((
+            Page {
+                name: Some(name.into()),
+                identifier: Some("TabBarItemTitle".into()),
+                frame: Some([155.0, 858.0, 119.0, 20.0]),
+                ..address()
+            },
+            |p| {
+                let bar = p.page.as_mut().unwrap();
+                bar.identifier = Some("URL".into());
+                bar.frame = Some([20.0, 550.0, 300.0, 48.0]);
+                p.keyboard = Some(Layout::English);
+            },
+        ));
+        p.after_touches = Some((1, show_page));
+    }
+    let control = start(&phone);
+    let batch = Batch {
+        expect: Some(Expect::App(app.into())),
+        show: false,
+        ..steps([called(name), enter("example.com", Field::Focused)])
+    };
+    (phone, control, batch)
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_opens_the_address_for_editing_after_a_named_tap() {
+    for name in ["주소", "Address"] {
+        let (phone, control, batch) = tab_bar(SAFARI, name);
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(at(&phone).trees_read, 4);
+        assert_eq!(taps(&phone), 1);
+        assert_eq!(written(&phone), "example.com");
+        let sent = &report.done[1];
+        assert_eq!((sent.outcome, &sent.reason), (Outcome::Sent, &None));
+        let typed = sent.typed.as_ref().unwrap();
+        assert_eq!(typed.verdict, Verdict::Exact);
+        assert_eq!((&typed.before, &typed.after), (&None, &None));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_address_activation_cannot_authorize_another_field() {
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    let password: Then = |p| p.page.as_mut().unwrap().is_password = true;
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let renamed: Then = |p| p.page.as_mut().unwrap().name = Some("Search".into());
+    for (change, why) in [
+        (secret, Reason::SecureField),
+        (password, Reason::SecureField),
+        (other, Reason::FieldChanged),
+        (renamed, Reason::FieldChanged),
+    ] {
+        for reading in [2, 3] {
+            let (phone, control, batch) = tab_bar(SAFARI, "주소");
+            at(&phone).during_later_tree = Some((reading, change));
+            let report = control.batch(batch).await;
+            assert_no_key(&phone, &report, 1, &why);
+            assert_eq!(at(&phone).trees_read, reading);
+        }
+    }
+
+    // Even an app calling itself Safari must have the right bundle ID.
+    for (app, name) in [(APP, "주소"), (SAFARI, "Search")] {
+        let (phone, control, batch) = tab_bar(app, name);
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &Reason::FieldChanged);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_needs_one_clear_native_address_field_and_a_new_keyboard() {
+    let already_open: Then = |p| p.keyboard = Some(Layout::English);
+    let no_keys: Then = |p| p.keyboard = None;
+    let gaps: Then = |p| tree_of(p).has_gaps = true;
+    let twin: Then = |p| {
+        let mut field = address().element(None);
+        field.traits = Some(1 << 18);
+        tree_of(p).elements.push(field);
+    };
+    let two_cursors: Then = |p| tree_of(p).elements.push(message("").element(None));
+    let secure_cursor: Then = |p| {
+        let mut field = message("").element(None);
+        field.identifier = Some("login_pin".into());
+        tree_of(p).elements.push(field);
+    };
+    let web: Then = |p| {
+        let mut field = p.page.take().unwrap().element(p.keyboard);
+        *field.traits.as_mut().unwrap() |= 1 << 17;
+        tree_of(p).elements.push(field);
+    };
+    for (reading, change, why) in [
+        (1, already_open, Reason::FieldChanged),
+        (2, no_keys, Reason::FieldChanged),
+        (2, gaps, Reason::FieldChanged),
+        (2, twin, Reason::FieldUnclear),
+        (2, two_cursors, Reason::FieldUnclear),
+        (2, secure_cursor, Reason::SecureField),
+        (2, web, Reason::FieldChanged),
+    ] {
+        let (phone, control, batch) = tab_bar(SAFARI, "주소");
+        at(&phone).during_later_tree = Some((reading, change));
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &why);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_must_keep_the_editor_identifier_through_readback() {
+    for (reading, outcome) in [(3, Outcome::NotSent), (4, Outcome::Unknown)] {
+        let (phone, control, mut batch) = tab_bar(SAFARI, "주소");
+        batch.steps.push(Step::Key(Key::Left));
+        at(&phone).during_later_tree = Some((reading, |p| {
+            p.page.as_mut().unwrap().identifier = Some("TabBarItemTitle".into());
+        }));
+        let report = control.batch(batch).await;
+        assert_eq!(stop(&report), (1, outcome, Reason::FieldChanged));
+        assert_eq!(presses(&phone, keys::Stroke::LEFT), 0);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn safari_replaces_the_withheld_address_after_the_bar_moves_twice() {
     for by_name in [false, true] {

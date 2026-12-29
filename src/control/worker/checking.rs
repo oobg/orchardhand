@@ -216,8 +216,11 @@ impl<C: Connect> Worker<C> {
             });
             let has_ids = tree.has_ids;
             let found = tree.ready_field().and_then(|(field, keyboard)| {
-                if !is_chosen || tapped.is_some_and(|tapped| !tapped.is(&field)) {
+                if !is_chosen {
                     return Err(Reason::FieldUnclear);
+                }
+                if let Some(tapped) = tapped {
+                    tapped.check_focus(&field)?;
                 }
                 Planned::new(text, keyboard, method).map(|_| (field, keyboard))
             });
@@ -228,7 +231,11 @@ impl<C: Connect> Worker<C> {
                     None if Instant::now() >= until => return Err(Reason::FieldUnclear),
                     None => self.hold(NOTICE).await?,
                 },
-                Err(missing) if Instant::now() >= until => {
+                Err(missing)
+                    if Instant::now() >= until
+                        || tapped.is_some()
+                            && matches!(missing, Reason::SecureField | Reason::FieldChanged) =>
+                {
                     // Another app says more than a missing field.
                     self.check_front(expect).await?;
                     return Err(missing);
@@ -274,7 +281,7 @@ impl<C: Connect> Worker<C> {
         let reading = self.start_reading(false)?;
         let tree = self.wait_for_tree(reading).await?;
         if let (Some(tapped), Some(tree)) = (tapped, &tree)
-            && let Err(reason) = tapped.check(tree)
+            && let Err(reason) = tapped.check(tree, expect)
         {
             self.check_front(expect).await?;
             return Err(reason);
@@ -288,7 +295,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         point: Point,
         is_later: bool,
-    ) -> Result<FocusedField, Reason> {
+    ) -> Result<Tapped, Reason> {
         self.may_show()?;
         self.show_keyboard().await;
         if is_later {
@@ -402,7 +409,7 @@ impl<C: Connect> Worker<C> {
 
     /// The field with the cursor. Lets the keyboard go when it is for a password.
     async fn field_of(&mut self, tree: Option<RawTree>) -> Result<Option<FocusedField>, Reason> {
-        match tree.map(RawTree::focus) {
+        match tree.as_ref().map(RawTree::focus) {
             Some(Focus::Field(field)) => Ok(Some(field)),
             Some(Focus::Password) => {
                 self.release().await;
@@ -724,7 +731,7 @@ impl<C: Connect> Worker<C> {
             let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
             let has_ids = tree.as_ref().is_some_and(|t| t.has_ids);
             let has_gaps = tree.as_ref().is_some_and(|t| t.has_gaps);
-            match tree.map(RawTree::focus) {
+            match tree.as_ref().map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
                 _ if ambiguous => return Err(Reason::FieldChanged),
                 Some(Focus::Field(_)) if has_gaps => return Err(Reason::FieldUnclear),

@@ -1290,11 +1290,7 @@ impl<C: Connect> Worker<C> {
                         (_, Some((screen, mark))) => target_point(screen, *mark)?,
                         _ => return Err(Reason::FieldUnclear),
                     };
-                    let field = self.field_to_tap(point, run.sent).await?;
-                    run.tapped = Some(Tapped {
-                        field,
-                        by_name: false,
-                    });
+                    run.tapped = Some(self.field_to_tap(point, run.sent).await?);
                 }
                 let tap = Tap {
                     expect: Some(expect),

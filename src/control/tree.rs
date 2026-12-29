@@ -21,7 +21,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use super::{Front, Layout, Reason};
+use super::{Expect, Front, Layout, Reason};
 use crate::{
     check::{comparable, is_hidden},
     phone::Point,
@@ -189,9 +189,15 @@ pub(super) struct FocusedField {
 
 /// The field that the tap before a text was on.
 pub(super) struct Tapped {
-    pub(super) field: FocusedField,
-    /// It was the only one on the screen with this name.
-    pub(super) by_name: bool,
+    field: FocusedField,
+    by: TappedBy,
+}
+
+enum TappedBy {
+    Point,
+    Name,
+    /// Safari shows the tab title until a tap opens its native address editor.
+    SafariAddress,
 }
 
 impl Tapped {
@@ -224,30 +230,52 @@ impl Tapped {
             None => return Err(Reason::FieldUnclear),
             Some(false) => {}
         }
-        Ok(Self {
-            field,
-            by_name: true,
-        })
+        let by = if tree.app.bundle_id.as_deref() == Some(SAFARI)
+            && element.kind == Kind::TextField
+            && element.identifier.as_deref() == Some("TabBarItemTitle")
+            && matches!(element.name.as_deref(), Some("주소" | "Address"))
+            && !element.is_web()
+            && element.holds.is_some()
+            && !tree.elements.iter().any(|e| {
+                e.kind == Kind::Key
+                    || e.focused == Some(true)
+                    || e.id != element.id && e.kind.is_field() && e.name == element.name
+            }) {
+            TappedBy::SafariAddress
+        } else {
+            TappedBy::Name
+        };
+        Ok(Self { field, by })
     }
 
     /// A field with a unique name can move. Otherwise a point also needs its left edge.
     fn matches(&self, name: Option<&str>, left: Option<f64>) -> bool {
         self.field.name.as_deref() == name
-            && (self.by_name || self.field.is_only_one || self.field.across.map(|[x, _]| x) == left)
+            && (!matches!(self.by, TappedBy::Point)
+                || self.field.is_only_one
+                || self.field.across.map(|[x, _]| x) == left)
     }
 
     /// A reading with gaps cannot confirm that a name is still unique.
-    pub(super) fn is(&self, now: &FocusedField) -> bool {
-        self.field.app == now.app
+    pub(super) fn check_focus(&self, now: &FocusedField) -> Result<(), Reason> {
+        if self.field.has_identifier() && self.field.name != now.name {
+            return Err(Reason::FieldChanged);
+        }
+        if self.field.app == now.app
             && self.field.kind == now.kind
             && self.matches(now.name.as_deref(), now.across.map(|[x, _]| x))
             && (!self.field.is_only_one || now.is_only_one)
+        {
+            Ok(())
+        } else {
+            Err(Reason::FieldUnclear)
+        }
     }
 
     /// Stop at the first ambiguous or protected reading, even before the keyboard appears.
     /// The password trait can change the kind. Count it only for refusal and only when
     /// that field has the cursor. Another field may still have it just after the tap.
-    pub(super) fn check(&self, tree: &RawTree) -> Result<(), Reason> {
+    pub(super) fn check(&self, tree: &RawTree, expect: &Expect) -> Result<(), Reason> {
         if names_an_app(tree.app_name.as_deref()) && self.field.app != tree.app_mark() {
             return Err(Reason::FieldChanged);
         }
@@ -264,20 +292,37 @@ impl Tapped {
             return Err(Reason::FieldUnclear);
         }
         let traits = one.traits.unwrap_or_default();
-        if traits & FOCUSED != 0 {
-            if Kind::of(traits) == Kind::PasswordField
-                || FocusedField::new(one.clone(), tree.app_mark()).is_for_a_secret() == Some(true)
-            {
-                return Err(Reason::SecureField);
-            }
-            if tree.has_ids
-                && self.field.has_identifier()
-                && self.field.identifier != one.identifier
-            {
-                return Err(Reason::FieldChanged);
-            }
+        if traits & FOCUSED == 0 {
+            return Ok(());
         }
-        Ok(())
+        if Kind::of(traits) == Kind::PasswordField
+            || FocusedField::new(one.clone(), tree.app_mark()).is_for_a_secret() == Some(true)
+        {
+            return Err(Reason::SecureField);
+        }
+        if !tree.has_ids || !self.field.has_identifier() || self.field.identifier == one.identifier
+        {
+            return Ok(());
+        }
+
+        // Only the tap may change the identifier. Arming and readback compare
+        // against the editor's own identifier from here on.
+        if matches!(self.by, TappedBy::SafariAddress)
+            && matches!(expect, Expect::App(id) if id == SAFARI)
+            && one.identifier.as_deref() == Some("URL")
+            && traits & WEB == 0
+            && !tree.has_gaps
+            && tree.has_keys()
+        {
+            return match tree.focus() {
+                Focus::Password => Err(Reason::SecureField),
+                Focus::Field(now) if now.is_only_one && now.is_for_a_secret() == Some(false) => {
+                    Ok(())
+                }
+                _ => Err(Reason::FieldUnclear),
+            };
+        }
+        Err(Reason::FieldChanged)
     }
 }
 
@@ -786,7 +831,7 @@ impl RawTree {
 
     /// The one field that is at this point. Not when a text could not tell it from
     /// another one on this screen.
-    pub(super) fn field_at(&self, point: Point) -> Result<FocusedField, Reason> {
+    pub(super) fn field_at(&self, point: Point) -> Result<Tapped, Reason> {
         let (width, height) = self.size.ok_or(Reason::FieldUnclear)?;
         let (px, py) = (point.x() * width, point.y() * height);
         let is_hit = |e: &&RawElement| {
@@ -805,7 +850,10 @@ impl RawTree {
             .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
         let twins = fields.filter(|e| field.is_tapped(&FocusedField::new((*e).clone(), field.app)));
         match twins.count() {
-            1 => Ok(field),
+            1 => Ok(Tapped {
+                field,
+                by: TappedBy::Point,
+            }),
             _ => Err(Reason::SameFields),
         }
     }
@@ -877,7 +925,7 @@ impl RawTree {
         false
     }
 
-    pub(super) fn focus(self) -> Focus {
+    pub(super) fn focus(&self) -> Focus {
         let is_focused = |e: &&RawElement| {
             let traits = e.traits.unwrap_or_default();
             traits & FOCUSED != 0 && Kind::of(traits).is_field()
