@@ -48,6 +48,215 @@ fn id(tree: &Tree, key: char) -> String {
     tree.elements[KEYS.find(key).unwrap()].id.clone()
 }
 
+async fn clear_key() -> (Shared, Control, TapRead) {
+    let (phone, control, how) = keypad().await;
+    tree_of(&mut at(&phone)).elements.push(RawElement {
+        name: Some("모두 지우기".into()),
+        frame: Some([100., 100., 80., 80.]),
+        traits: Some(1 << 5),
+        ..RawElement::default()
+    });
+    let tap = TapRead {
+        expect: Some(expect()),
+        how,
+        wait: Wait::Seen,
+        ..reading()
+    };
+    (phone, control, tap)
+}
+
+fn clear_picker() -> impl FnMut(&Tree) -> Result<String, String> + Send + 'static {
+    let name = Named::only("모두 지우기".into(), Some(elements::Kind::Key));
+    elements::picker(Wanted::Named(name)).0
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_named_clear_uses_one_fresh_scan_only_on_an_unambiguous_pad() {
+    for case in ["ordinary", "missing", "second clear", "question"] {
+        let (phone, control, tap) = clear_key().await;
+        {
+            let mut p = at(&phone);
+            let keys = &mut tree_of(&mut p).elements;
+            match case {
+                "missing" => drop(keys.remove(0)),
+                "second clear" => keys.push(RawElement {
+                    name: Some("C".into()),
+                    frame: Some([200., 100., 80., 80.]),
+                    traits: Some(1),
+                    ..RawElement::default()
+                }),
+                "question" => add(&mut p, "계정을 삭제할까요?", TOP),
+                _ => {}
+            }
+        }
+        for n in 1..=2 {
+            let report = control.tap_read(tap.clone(), clear_picker()).await;
+            assert_eq!(report.outcome, Outcome::Sent, "{case}: {report:?}");
+            let p = at(&phone);
+            let scans = if case == "ordinary" { n } else { 2 * n };
+            assert_eq!(
+                (p.trees_read, p.orientation_requests),
+                (scans, scans),
+                "{case}"
+            );
+            assert_eq!(p.downs.len(), n);
+            assert_eq!(p.captures, 0);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_button_is_not_a_reusable_digit_when_its_name_can_change() {
+    let (phone, control, tap) = clear_key().await;
+    let set = |name: &str| {
+        let mut p = at(&phone);
+        let clear = tree_of(&mut p).elements.last_mut().unwrap();
+        clear.name = Some(name.into());
+        clear.traits = Some(1);
+    };
+    let pick = || elements::picker(Wanted::Named(Named::only("C".into(), None))).0;
+    set("C");
+    assert_eq!(
+        control.tap_read(tap.clone(), pick()).await.outcome,
+        Outcome::Sent
+    );
+    set("AC");
+    assert_eq!(
+        control.tap_read(tap, pick()).await.outcome,
+        Outcome::NotSent
+    );
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_named_clear_still_checks_the_strip_turns_and_interruptions() {
+    for case in ["top", "turn", "touch", "lock", "protected", "other"] {
+        let (phone, control, tap) = clear_key().await;
+        if case == "top" {
+            tree_of(&mut at(&phone)).elements.last_mut().unwrap().frame =
+                Some([100., 10., 80., 80.]);
+        }
+        let other = phone.clone();
+        let guarded = control.asking_first(move || {
+            let p = at(&other);
+            let heard = p.heard.as_ref().unwrap();
+            match case {
+                "touch" => heard.log.changed(true),
+                "lock" => tell(heard, Front::Locked),
+                "protected" => tell(heard, Front::App(BANK.into())),
+                "other" => tell(heard, Front::App(APP.into())),
+                _ => {}
+            }
+            Ok(())
+        });
+        if case == "turn" {
+            at(&phone).orientation_open = Duration::from_millis(300);
+            let turning = phone.clone();
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(200)).await;
+                landscape_keys(&mut at(&turning));
+            });
+        }
+        let report = guarded.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::NotSent, "{case}: {report:?}");
+        assert!(at(&phone).events.is_empty(), "{case}");
+        if case == "top" {
+            assert_eq!(report.reason, Some(Reason::OffLimits));
+        } else if case == "turn" {
+            assert_eq!(report.reason, Some(Reason::Landscape));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_named_clear_compares_highlights_accepted_just_after_lift() {
+    let ms = Duration::from_millis;
+    for delay in [60, 75, 90] {
+        let (phone, control, tap) = clear_key().await;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.image = still_png();
+            // After a 50 ms press this is at least 100 ms from down, but
+            // less than 100 ms from lift. All three settle 300 ms after lift.
+            p.moves.push((Event::Up, delay, 300));
+        }
+        let mut events = control.events();
+        let report = control.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{delay} ms: {report:?}");
+        assert_eq!(report.change, Change::Same, "{delay} ms");
+        assert_eq!(
+            states(&told(&mut events).await, report.input),
+            [State::Queued, State::Sent, State::NoChange],
+            "{delay} ms"
+        );
+        let p = at(&phone);
+        assert_eq!(p.events, [Event::Down, Event::Up]);
+        assert_eq!((p.trees_read, p.orientation_requests), (1, 1));
+        assert_eq!(p.captures, 2);
+        assert!(p.pictured[1] >= p.times[1] + ms(600));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_named_clear_only_compares_still_frames_from_the_same_app_and_stream() {
+    let png = still_png();
+    for case in ["flash", "quiet", "protected", "touch", "slow", "broken"] {
+        let (phone, control, tap) = clear_key().await;
+        let ms = Duration::from_millis;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.read_delay = ms(1730);
+            p.orientation_delay = ms(667);
+            if case != "broken" {
+                p.image = png.clone();
+            }
+            if case != "quiet" {
+                p.moves.push((Event::Up, 150, 300));
+            }
+            match case {
+                "protected" => {
+                    p.after_touches = Some((1, |p| {
+                        p.front = Front::App(BANK.into());
+                        tell(p.heard.as_ref().unwrap(), p.front.clone());
+                    }))
+                }
+                "touch" => p.after_touches = Some((1, interruptions()[0])),
+                "slow" => p.picture_delay = ms(3156),
+                _ => {}
+            }
+        }
+        let mut events = control.events();
+        let start = Instant::now();
+        let report = control.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{case}: {report:?}");
+        assert!(report.capture.is_none());
+        let (change, state) = match case {
+            "flash" | "quiet" => (Change::Same, State::NoChange),
+            _ => (Change::Changed, State::Seen),
+        };
+        assert_eq!(report.change, change, "{case}");
+        assert_eq!(
+            states(&told(&mut events).await, report.input),
+            [State::Queued, State::Sent, state],
+            "{case}"
+        );
+        let p = at(&phone);
+        assert_eq!((p.trees_read, p.orientation_requests), (1, 1));
+        assert_eq!(p.events, [Event::Down, Event::Up]);
+        assert!(p.times[0] - start < ms(3500), "{case}");
+        match case {
+            "flash" => {
+                assert_eq!(p.captures, 2);
+                assert!(p.pictured[1] >= p.times[1] + ms(300));
+            }
+            "slow" => assert_eq!(p.captures, 0),
+            _ => assert_eq!(p.captures, 1, "{case}"),
+        }
+    }
+}
+
 fn row(how: Read) -> TapRow {
     TapRow {
         how,

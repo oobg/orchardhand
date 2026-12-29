@@ -24,7 +24,7 @@ mod summary;
 
 pub use outline::{NoSection, Part, part, part_for_agent, text_for_agent};
 pub use row::{KEYS, Row};
-pub(crate) use row::{calculator_extra, calculator_key};
+pub(crate) use row::{calculator_clear, calculator_extra, calculator_key};
 pub use slider::{Slider, Unfit, slider};
 pub use summary::Language;
 
