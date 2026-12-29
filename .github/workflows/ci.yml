@@ -7,6 +7,7 @@ on:
     paths: &rust
       - .github/workflows/ci.yml
       - .cargo/**
+      - .config/nextest.toml
       - Cargo.toml
       - Cargo.lock
       - build.rs
@@ -39,6 +40,8 @@ concurrency:
 jobs:
   ohand:
     if: github.event_name == 'push' || !github.event.pull_request.draft
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
     strategy:
       fail-fast: false
       matrix:
@@ -60,13 +63,15 @@ jobs:
           shellcheck scripts/install.sh tests/*.sh
           cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      # Goes on after a failure, so that one run shows all of them.
-      - run: cargo test --locked --no-fail-fast
-        env:
-          # Most tests wait, for a time limit or for each other, and the machines have
-          # only 3 or 4 processors. Set here, because it would change the key of the
-          # cache for the whole job.
-          RUST_TEST_THREADS: 8
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: cargo-nextest@0.9.154
+          fallback: none
+      - id: tests
+        run: cargo nextest run --locked --profile ci
+      # Nextest does not run doctests. Keep reporting them even if a test failed.
+      - if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: cargo test --locked --doc
 
   # Build and exercise the release binaries once on main, after merge.
   release:

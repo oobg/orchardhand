@@ -1,0 +1,28 @@
+[profile.ci]
+# Most tests wait for a simulated device or a deadline.
+test-threads = 32
+fail-fast = false
+
+[test-groups]
+guided-waits = { max-threads = 6 }
+timing = { max-threads = 1 }
+
+# These tests change the simulated screen or permissions between timed cues.
+[[profile.ci.overrides]]
+filter = 'binary(/^guide_/)'
+test-group = "guided-waits"
+priority = 50
+
+# These measurements also generate and resize full-size screenshots.
+[[profile.ci.overrides]]
+filter = 'test(/^serve::tests::speed::/)'
+test-group = "timing"
+priority = 50
+
+# Start long waits and repeated CLI calls early, alongside the server tests.
+[[profile.ci.overrides]]
+filter = '''
+  binary(=waiting) | binary(=grid) | (binary(=own) & test(stopped_fitting))
+  | (binary(=cli) & (test(=no_alias_hides_a_command) | test(=no_command_goes_around_tailscale)))
+'''
+priority = 50
