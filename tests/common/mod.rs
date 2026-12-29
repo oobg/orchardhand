@@ -728,6 +728,14 @@ pub fn ohand(folder: &Folder) -> std::process::Command {
         "OHAND_PLAIN",
         "OHAND_PROXY",
         "OHAND_RUNNER",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
     ] {
         command.env_remove(name);
     }

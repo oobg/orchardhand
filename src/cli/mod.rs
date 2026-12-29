@@ -1123,9 +1123,12 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
 async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitCode> {
     let dir = saved::folder()?;
     listening::speak_if_wanted(&mut command, &dir);
-    let find = |given: Option<Address>| match given {
-        Some(address) => Ok(Some(address)),
-        None => Address::load(&dir),
+    let find = |given: Option<Address>| {
+        let address = match given {
+            Some(address) => Some(address),
+            None => Address::load(&dir)?,
+        };
+        address.map(Address::for_connection).transpose()
     };
     let named = match &command {
         Command::Run { name, once_per, .. } => name.clone().map(|name| (name, *once_per)),

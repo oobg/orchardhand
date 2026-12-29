@@ -1836,6 +1836,7 @@ dependencies = [
  "idevice",
  "idevice-srp",
  "if-addrs 0.16.0",
+ "ipnet",
  "libc",
  "mdns-sd",
  "openssl",

@@ -299,8 +299,19 @@ impl Address {
         self
     }
 
+    /// Resolve the route before comparing it with a running connection.
+    /// A proxy from the environment belongs to this command, never to the file.
+    pub fn for_connection(mut self) -> Result<Self> {
+        self.proxy = crate::native::proxy_for(self.host, self.port, self.proxy)?;
+        Ok(self)
+    }
+
     pub fn save(&self, dir: &Path) -> Result<()> {
-        replace(&dir.join(FILE), self)
+        // The background process needs the current route. A later command
+        // must make its own choice, including any change to NO_PROXY.
+        let mut saved = self.clone();
+        saved.proxy = saved.proxy.filter(|proxy| !proxy.is_automatic());
+        replace(&dir.join(FILE), &saved)
     }
 
     /// `None` when no iPhone was saved.
@@ -395,6 +406,9 @@ mod tests {
         let host = "100.64.0.0".parse().unwrap();
         let address = Address::new(host, 1, &pairing).unwrap();
         address.save(&dir).unwrap();
+        assert!(Address::load(&dir).unwrap() == Some(address.clone()));
+        let automatic = serde_json::from_str(r#"{"automatic":"http://127.0.0.1:1055"}"#).unwrap();
+        address.clone().through(Some(automatic)).save(&dir).unwrap();
         assert!(Address::load(&dir).unwrap() == Some(address.clone()));
         let file = dir.join(FILE);
         for form in ["http://127.0.0.1:1055", "127.0.0.1:1055"] {

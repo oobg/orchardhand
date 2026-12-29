@@ -1,4 +1,4 @@
-//! `ohand` with a pretend SOCKS5 proxy, as on a computer where Tailscale runs
+//! `ohand` with pretend SOCKS5 and HTTP proxies, as on a computer where Tailscale runs
 //! without root. CI also runs this where there is no `usbmuxd`.
 
 mod common;
@@ -9,7 +9,10 @@ use std::{
     path::PathBuf,
     process::Command,
     thread,
+    time::Duration,
 };
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct PairingFile(PathBuf);
 
@@ -44,6 +47,9 @@ fn status(host: &str, proxy: &str) -> String {
         .arg("status")
         .env("OHAND_STATE_DIR", &state)
         .env_remove("OHAND_RUNNER")
+        // An explicit route wins over both the default and its exceptions.
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "*")
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(state);
@@ -97,6 +103,110 @@ fn reaches_the_iphone_through_an_http_proxy() {
     let (request, hello) = proxy.join().unwrap();
     assert!(request.starts_with("CONNECT 100.64.0.1:49152 HTTP/1.1\r\n"));
     assert_eq!(&hello, b"RPPairing");
+}
+
+/// Do not contact a real tailnet on a developer's computer.
+fn direct_route(port: u16) -> bool {
+    std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| {
+            socket.connect(("100.64.0.1", port))?;
+            socket.local_addr()
+        })
+        .is_ok_and(|ours| orchardhand::serve::tailnet::in_range(ours.ip()))
+}
+
+#[tokio::test]
+async fn the_environment_reaches_the_relay_and_the_saved_iphone_without_saving_the_proxy() {
+    if direct_route(7718) || direct_route(49152) {
+        return;
+    }
+    let folder = common::Folder::new();
+    let pairing = PairingFile::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let command = |name| {
+        let mut command = common::ohand(&folder);
+        command.env_remove("REQUEST_METHOD").env(name, &proxy);
+        tokio::process::Command::from(command)
+    };
+    let saved = command("HTTPS_PROXY")
+        .args(["use", "100.64.0.1", "--pairing-file"])
+        .arg(&pairing.0)
+        .output()
+        .await
+        .unwrap();
+    assert!(saved.status.success());
+    let address = orchardhand::cli::saved::Address::load(&folder.0)
+        .unwrap()
+        .unwrap();
+    assert!(address.proxy.is_none());
+
+    let tunnel = async |port| {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let request =
+            format!("CONNECT 100.64.0.1:{port} HTTP/1.1\r\nHost: 100.64.0.1:{port}\r\n\r\n");
+        let mut got = vec![0; request.len()];
+        stream.read_exact(&mut got).await.unwrap();
+        // No invitation, key or login goes into the HTTP request.
+        assert!(got == request.as_bytes());
+        stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+        let mut start = [0; 9];
+        stream.read_exact(&mut start).await.unwrap();
+        start
+    };
+    let run = async {
+        let secret = "s".repeat(43);
+        let text = format!("100.64.0.1:7718/{}/{secret}", "A".repeat(43));
+        let mut pair = command("HTTPS_PROXY");
+        pair.arg("pair")
+            .arg(folder.0.join("new.plist"))
+            .args(["--through", &text]);
+        let (start, out) = tokio::join!(tunnel(7718), pair.output());
+        assert_eq!(start[0], 0x16, "TLS handshake");
+        let out = out.unwrap();
+        assert!(!out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(&secret));
+        let mut status = command("http_proxy");
+        status.args(["status", "--json"]);
+        let (start, out) = tokio::join!(tunnel(49152), status.output());
+        assert_eq!(&start, b"RPPairing");
+        let out = out.unwrap();
+        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["way"], "proxy");
+    };
+    tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn no_proxy_never_opens_a_direct_connection_outside_the_tailnet() {
+    if direct_route(7718) {
+        return;
+    }
+    let folder = common::Folder::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let part = "A".repeat(43);
+    for host in ["100.64.0.1", "127.0.0.1", "192.168.0.1"] {
+        let text = format!("{host}:7718/{part}/{part}");
+        let out = common::ohand(&folder)
+            .env_remove("REQUEST_METHOD")
+            .env("HTTPS_PROXY", &proxy)
+            .env("NO_PROXY", "localhost,100.64.0.0/10")
+            .arg("pair")
+            .arg(folder.0.join("new.plist"))
+            .args(["--through", &text])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Tailscale"));
+    }
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]

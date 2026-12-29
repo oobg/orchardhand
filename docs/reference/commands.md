@@ -11,12 +11,14 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `--host <IP>` | `OHAND_HOST` | Reach the iPhone at this address instead of over the cable. Needs `--pairing-file` |
 | `--pairing-file <FILE>` | `OHAND_PAIRING_FILE` | File made by `ohand pair` |
 | `--host-port <PORT>` | | Port on which the iPhone accepts paired computers. Default `49152` |
-| `--proxy <[http://]IP:PORT>` | `OHAND_PROXY` | Reach the iPhone through this [SOCKS5 or HTTP proxy](../guides/proxy.md) on this computer. Needs `--host` or a saved iPhone |
+| `--proxy <[http://]IP:PORT>` | `OHAND_PROXY` | Use this [SOCKS5 or HTTP proxy](../guides/proxy.md) on this computer with `pair --through`, `--host` or a saved iPhone |
 | `--proxy-trusted` | none | Also accept a proxy at a [private address of another computer](../guides/proxy.md#a-proxy-on-another-computer) |
 | `--runner <URL>` | `OHAND_RUNNER` | Use a [runner](../guides/runner.md), like `http://<iPhone>:8100`. Not together with `--host`, `--proxy`, `use` or `shell` |
 | `--plain` | `OHAND_PLAIN=1` | Print [no columns](../cli.md#output-for-screen-readers), for screen readers |
 
-`pair` uses the Wi-Fi, or the cable with `--cable`. `start` always uses the cable.
+Without a direct Tailscale route or a configured proxy, remote commands check
+[`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`](../guides/proxy.md#proxy-settings-in-a-vm).
+Local pairing uses Wi-Fi, or the cable with `--cable`. `start` always uses the cable.
 
 ## Commands
 
@@ -43,7 +45,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `pair --for-agent [--iphone <NAME>]` | For the owner, near the iPhone: helps an agent on another computer [to pair](../guides/cloud-agent.md#3-owner-decide-then-pair-the-iphone-with-the-vm). Keeps nothing, but use a computer that you trust. `--address` and `--port` say where the agent reaches this computer, the default port is `7718` | Pretend iPhone | Not supported |
-| `pair <FILE> --through <TEXT>` | For the agent: pairs through that computer and connects once. The key is made here. `--through -` reads the text from standard input. Takes `--proxy` | Pretend iPhone | Not supported |
+| `pair <FILE> --through <TEXT>` | For the agent: pairs through that computer and connects once. The key is made here. `--through -` reads the text from standard input. Takes `--proxy` or [the VM's proxy settings](../guides/proxy.md#proxy-settings-in-a-vm) | Pretend iPhone | Not supported |
 | `pair --show-developer-mode` | Asks the iPhone on the cable to [show Developer Mode](../start/connect.md#1-turn-on-developer-mode) in Settings. Does not turn it on | Pretend iPhone | Not needed |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. It uses the iPhone from `ohand use`, or the one from `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |

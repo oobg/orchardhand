@@ -21,7 +21,7 @@ To save it for the [commands](../cli.md), add `--proxy` to `ohand use`. `ohand d
 - A proxy that asks for a login is not supported.
 - When the proxy fails, `ohand` stops with an error. It never connects directly.
 - `ohand` cannot tell whether the proxy belongs to Tailscale. Only give it one that you started.
-- Only connections to the iPhone use the proxy. If the iPhone has no developer image, it is still downloaded over the normal internet connection.
+- `--proxy` and `OHAND_PROXY` apply to the iPhone and the computer that helps with `pair --through`. Downloads use the computer's usual HTTP and HTTPS proxy settings.
 
 `ohand serve` does not start in userspace mode, because it only listens on a Tailscale interface.
 
@@ -29,6 +29,34 @@ If it fails, `ohand status --verbose` shows how far it got.
 
 If the proxy closes the second connection, use [a host running `ohand serve`](cloud-agent.md#rules-for-way-1)
 and connect the agent to that host over Tailscale.
+
+## Proxy settings in a VM
+
+If your VM already has a local HTTP proxy into the tailnet, you can use it for pairing and later commands.
+
+```sh
+export HTTPS_PROXY=http://127.0.0.1:1055
+ohand pair ~/orchardhand-iphone.plist --through -
+```
+
+Give the invitation on standard input. The proxy must allow HTTP `CONNECT` to the computer near the iPhone
+(usually port 7718) and both iPhone ports. The computer still has to prove it owns the certificate in the
+invitation. The iPhone has to prove its own key.
+
+1. `--proxy`, `OHAND_PROXY` and a proxy saved for the iPhone take precedence, in that order.
+2. Otherwise, `ohand` uses a direct Tailscale route when there is one. A failed connection never switches routes.
+3. Without a direct route, `ohand` looks for `HTTPS_PROXY`, then `HTTP_PROXY`, then `ALL_PROXY`. Lowercase
+   names work too. The first nonempty setting wins. Use a loopback IP and port with `http://` (the default here)
+   or `socks5://`. A proxy that needs a login or TLS to the proxy itself is unsupported. Do not print proxy
+   settings, which may contain passwords.
+
+`NO_PROXY` or `no_proxy` excludes destinations from step 3. Use `*`, or a comma-separated list of IP addresses,
+addresses with a port, or networks such as `100.64.0.0/10`. The computer and iPhone are checked separately.
+The iPhone chooses its tunnel port after the first connection. If that port is excluded, `ohand` stops
+before asking the proxy to connect to it. Excluding an address still requires a direct Tailscale route to it.
+
+These automatic settings are never saved. Keep them set for later commands. Run `ohand stop` before changing
+the proxy of a running connection. A runner on a private network always connects directly.
 
 ## A proxy on another computer
 
