@@ -40,8 +40,6 @@ concurrency:
 jobs:
   ohand:
     if: github.event_name == 'push' || !github.event.pull_request.draft
-    env:
-      CARGO_PROFILE_DEV_DEBUG: 0
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +52,22 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      # A job-wide override also rebuilds cached dependencies, including OpenSSL.
+      # Every CLI invocation builds the command tree, often dozens of times per test.
+      - name: Set the CI build profile
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          mkdir -p .cargo
+          cat >> .cargo/config.toml <<EOF
+
+          [profile.dev.package.orchardhand]
+          debug = $CARGO_PROFILE_DEV_DEBUG
+
+          [profile.dev.package.clap_builder]
+          opt-level = 1
+          EOF
       - uses: Swatinem/rust-cache@v2
         with:
           # Pull requests only read it. Together they would push the caches of main out.
