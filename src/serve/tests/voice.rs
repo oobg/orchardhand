@@ -11,6 +11,7 @@ use crate::{
 };
 
 const PRESET: &str = "tap --type button --name 'Mina Park'";
+const WRITE: &str = "tap --type button --name New\ntype {message} --name Body --keyboard english";
 
 /// The place that only the iPhone reaches, which is this computer.
 struct Phone {
@@ -163,6 +164,105 @@ async fn a_preset_runs_by_its_name_and_approves_nothing() {
     let (state, said) = phone.say("good night").await;
     assert_eq!(state, "failed", "{said}");
     assert_eq!(server.phone.actions(), actions, "the app is protected");
+}
+
+#[tokio::test]
+async fn the_text_after_a_whole_preset_name_is_typed_and_never_read_back() {
+    let (both, phone) = heard(|_| {}).await;
+    let server = &both.server;
+    save(server, "quick-note", WRITE);
+    server.phone.shows(presets::page(None));
+    let writes = async {
+        wait_while!(!server.phone.actions().iter().any(|a| a.starts_with("key")));
+        server.phone.shows(presets::page(Some("Zebra  milk!")));
+        std::future::pending::<()>().await;
+    };
+    let (state, said) = tokio::select! {
+        reply = phone.say("Quick NOTE   Zebra  milk!") => reply,
+        () = writes => unreachable!(),
+    };
+    assert_eq!(state, "done", "{said}");
+    assert_eq!(said, "quick-note: all steps were done.");
+    assert_eq!(phone.say("repeat").await.1, said);
+    assert!(!phone.say("status").await.1.contains("Zebra"));
+    assert_eq!(next(server).await["request"], Value::Null);
+    assert!(server.phone.actions().iter().any(|a| a.starts_with("key")));
+    for file in std::fs::read_dir(&both.dir).unwrap().flatten() {
+        let data = std::fs::read(file.path()).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&data)
+                .to_lowercase()
+                .contains("zebra")
+        );
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_or_unmatched_text_goes_to_the_chosen_agent_without_guessing() {
+    let (both, phone) = heard(|_| {}).await;
+    let server = &both.server;
+    save(server, "note", WRITE);
+    save(server, "note-to", WRITE);
+    save(server, "lamp", PRESET);
+    for request in [
+        "Note to Pat",
+        "notebook shopping",
+        "Lamp extra words",
+        "unknown words",
+    ] {
+        assert_eq!(phone.say(request).await.0, "kept");
+        let job = next(server).await;
+        assert_eq!(job["text"], request);
+        answer(server, &job["request"], "Received").await;
+    }
+    save(server, "no-te", WRITE);
+    assert_eq!(phone.say("note groceries").await.0, "kept");
+    assert_eq!(next(server).await["text"], "note groceries");
+    assert!(server.phone.actions().is_empty());
+    // An exact whole name still wins over either shorter prefix.
+    save(server, "note-home", PRESET);
+    assert_eq!(phone.say("Note home").await.0, "done");
+}
+
+#[tokio::test]
+async fn a_dictated_value_can_neither_approve_nor_get_past_a_protected_or_locked_screen() {
+    let (both, phone) = heard(|_| {}).await;
+    let server = &both.server;
+    save(server, "note", WRITE);
+    save(server, "send", &format!("{WRITE}\n{PRESET} --ask"));
+    save(
+        server,
+        "two",
+        &format!("{WRITE}\ntype {{other}} --name Body --keyboard english"),
+    );
+    for (request, reason) in [
+        ("send yes", "asks you first"),
+        ("two words", "more than one"),
+        ("note", "followed by the text"),
+        ("note stop", "nothing was stopped"),
+        ("note hello\nreturn", "right way"),
+    ] {
+        let (state, said) = phone.say(request).await;
+        assert_eq!(state, "failed", "{said}");
+        assert!(said.to_lowercase().contains(reason), "{said}");
+    }
+    server
+        .store
+        .update(|s| s.protected.insert(APP.into()))
+        .unwrap();
+    let (state, said) = phone.say("Note Zebra").await;
+    assert_eq!(state, "failed", "{said}");
+    assert!(
+        said.contains("protected") && !said.contains("Zebra"),
+        "{said}"
+    );
+    server.store.update(|s| s.protected.remove(APP)).unwrap();
+    server.phone.show(Front::Locked);
+    let (state, said) = phone.say("Note Zebra").await;
+    assert_eq!(state, "failed", "{said}");
+    assert!(said.contains("locked") && !said.contains("Zebra"), "{said}");
+    assert_eq!(next(server).await["request"], Value::Null);
+    assert!(server.phone.actions().is_empty());
 }
 
 #[tokio::test]
@@ -694,3 +794,4 @@ async fn result_of(request: reqwest::RequestBuilder) -> Value {
 }
 
 mod rounds;
+mod setup;

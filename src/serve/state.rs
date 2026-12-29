@@ -586,6 +586,11 @@ impl State {
         self.iphone.as_deref() == Some(iphone)
     }
 
+    /// Changes when a different iPhone is served or everyone is disconnected.
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Ends the login of one agent, for whichever iPhone.
     pub fn disconnect(&mut self, id: &str) -> bool {
         let mut all = std::iter::once(&mut self.connections).chain(self.elsewhere.values_mut());

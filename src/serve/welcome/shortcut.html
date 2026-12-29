@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{title}</title>
+<style>{style}</style>
+</head>
+<body>
+<main>
+  <h1>{title}</h1>
+  <p id="hint">{hint}</p>
+  <noscript><p>{no_script}</p></noscript>
+  <button id="copy" type="button" aria-label="{copy}" aria-describedby="hint" aria-disabled="true">{copy}</button>
+  <div id="status" role="status" aria-live="polite" aria-atomic="true"
+    data-ready="{ready}" data-working="{working}" data-done="{done}"
+    data-retry="{retry}" data-failed="{failed}"></div>
+</main>
+<script>{script}</script>
+</body>
+</html>

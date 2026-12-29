@@ -32,6 +32,28 @@ impl Phone {
 }
 
 #[tokio::test]
+async fn a_running_preset_belongs_to_the_shortcut_that_supplied_the_text() {
+    let (both, phone) = heard(|voice| voice.times.answer = Duration::ZERO).await;
+    let server = &both.server;
+    save(
+        server,
+        "note",
+        &format!("see --type text --name Nowhere\n{WRITE}"),
+    );
+    let session = phone.start().await;
+    assert_eq!(phone.say("Note my words").await.0, "started");
+    wait_while!(server.phone.actions().is_empty());
+    let reply = phone.ask(&session, 1, "Note my words").await;
+    assert_eq!(reply["state"], "failed");
+    assert!(reply["say"].as_str().unwrap().contains("other shortcut"));
+    assert!(!reply.to_string().contains("my words"));
+    let (_, busy) = phone.say("Note another value").await;
+    assert!(busy.contains("still running"), "{busy}");
+    assert_eq!(server.phone.actions(), [format!("open {APP}")]);
+    voice::turn_off(&server.store).unwrap();
+}
+
+#[tokio::test]
 async fn only_an_explicit_start_accepts_turns_and_each_runs_once() {
     let (both, phone) = heard(|_| {}).await;
     let server = &both.server;

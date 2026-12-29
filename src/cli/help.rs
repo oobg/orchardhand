@@ -1372,7 +1372,7 @@ pub const MORE: &[More] = &[
         command: "ask",
         group: "For the owner: agents that use the MCP server",
         notes: &[
-            "Needs `ohand serve`. A shortcut on the iPhone then sends what you say. The exact name of one of your presets runs it, and other requests go to the agents that you allowed. Nobody has tried it with a real iPhone yet.",
+            "Needs `ohand serve`. Say the exact name of a saved preset, followed by the text if it has one blank. Other requests go to the agents that you allowed. Nobody has tried it with a real iPhone yet.",
             "Only the owner runs this. A request allows nothing: a preset with a step that asks a person is not run, and it only works while the Shortcuts app is protected.",
         ],
         examples: &["ohand ask on --copy", "ohand ask allow 1", "ohand ask off"],
@@ -1380,7 +1380,10 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "ask on",
-        examples: &["ohand ask on --copy"],
+        notes: &[
+            "After `ohand take`, use --iphone to copy in Safari. Without either option, the address and its key appear here once.",
+        ],
+        examples: &["ohand ask on --iphone", "ohand ask on --copy"],
         ..NONE
     },
     More {
