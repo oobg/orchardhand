@@ -538,7 +538,14 @@ impl Session {
                 steps,
                 capture,
                 show,
-            } => self.batch(steps, capture.as_deref(), *show, timer).await,
+                read,
+            } => {
+                let mut answer = self.batch(steps, capture.as_deref(), *show, timer).await?;
+                if *read && answer.outcome == Ending::Sent && answer.reason.is_none() {
+                    tell_after(&mut answer, self.tree(true, false, timer).await);
+                }
+                Ok(answer)
+            }
             Request::Keys { row, show } => self.keys(row, *show, false, timer).await,
             Request::CheckScreen => {
                 let (front, tree) = self.tree(false, true, timer).await?;
@@ -2248,10 +2255,16 @@ impl Session {
         }
         let (mut steps, mut whys) = (Vec::new(), Vec::new());
         for (i, step) in moves.iter().enumerate() {
-            let (step, why) = match problems.of(i, step_of(step))? {
+            let (mut step, why) = match problems.of(i, step_of(step))? {
                 Some(made) => made,
                 None => (stand_in(step), None),
             };
+            if let control::Step::Open(app) = &mut step
+                && matches!(moves.get(i + 1), Some(Move::TapNamed { .. }))
+            {
+                // Open the input channel while confirming the launch.
+                app.ready = true;
+            }
             steps.push(step);
             whys.push(why);
         }
@@ -2294,6 +2307,7 @@ impl Session {
         let by_name = capture.is_none() && is_by_name(&moves);
         let needs = || moves.iter().position(needs_picture).unwrap_or_default();
         let mut seen = match self.last_picture(capture) {
+            _ if opens && capture.is_none() && !moves.iter().any(needs_picture) => None,
             _ if by_name => None,
             Err(_) if opens && capture.is_none() => None,
             seen => problems.of(needs(), seen)?,
@@ -3375,9 +3389,15 @@ fn fingers(
 }
 
 fn tap_of(wanted: Wanted, press: Press) -> Result<(control::Step, Option<WhyNot>), Why> {
-    let (pick, why) = elements::picker_for_batch(wanted);
+    let (pick, why) = elements::picker_for_cli(wanted);
     let press = press_of(press)?;
-    Ok((control::Step::TapRead { pick, press }, Some(why)))
+    Ok((
+        control::Step::TapRead {
+            pick: pick.for_reader(READER),
+            press,
+        },
+        Some(why),
+    ))
 }
 
 /// A place that cannot be there, because the steps before it open another app.

@@ -219,6 +219,23 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Tap buttons by name in order, optionally opening an app first
+    Taps {
+        /// Open this app before the first tap. Counts as one step
+        #[arg(long, value_name = "APP")]
+        open: Option<String>,
+        /// Exact names from the screen, one argument per tap
+        #[arg(required = true, value_name = "NAME")]
+        names: Vec<String>,
+        /// Read the resulting screen, including identifiers such as the Calculator display
+        #[arg(long, conflicts_with = "image")]
+        read: bool,
+        /// Save a picture of the result, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: Option<PathBuf>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// A short numbered list of what can be tapped on the screen
     Choices {
         /// What you want to do. Names with the same words come first
@@ -977,6 +994,7 @@ impl Command {
                     ..
                 }
                 | Self::Tap { name: Some(_), .. }
+                | Self::Taps { .. }
                 | Self::Tap { zone: Some(_), .. }
                 | Self::Swipe {
                     screen: Some(_),
@@ -3000,6 +3018,7 @@ fn batch(
         false => Request::Batch {
             steps,
             capture,
+            read: false,
             show: look.image.is_some(),
         },
     };
@@ -3037,6 +3056,41 @@ fn spoken(language: setup::words::Language) -> elements::Language {
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
+        Command::Taps {
+            open,
+            names,
+            read,
+            image,
+            out,
+        } => {
+            let most = Limits::default().batch_steps;
+            if names.is_empty()
+                || names.len() + usize::from(open.is_some()) > most
+                || names.iter().any(|name| name.trim().is_empty())
+            {
+                return Err(Error::Invalid(format!(
+                    "give at least one button name and at most {most} steps including --open"
+                )));
+            }
+            let first = open
+                .into_iter()
+                .map(|app| answer::Move::Open { app, link: None });
+            let taps = names.into_iter().map(|name| answer::Move::TapNamed {
+                name,
+                kind: None,
+                press: Press::Once,
+            });
+            (
+                Request::Batch {
+                    steps: first.chain(taps).collect(),
+                    capture: None,
+                    show: image.is_some(),
+                    read,
+                },
+                image,
+                out,
+            )
+        }
         Command::Screen {
             image: None,
             ids,

@@ -132,6 +132,8 @@ pub(super) struct Run {
     turns: Option<Turns>,
     /// Set when all steps are taps on points of one reading.
     pub ground: Option<Ground>,
+    /// Never resume a chain of monitored taps after loss of continuity.
+    consecutive: Option<snapshot::View>,
     gate: Option<Arc<dyn Gate>>,
 }
 
@@ -158,6 +160,7 @@ impl Run {
             holds: None,
             turns: None,
             ground: None,
+            consecutive: None,
             gate: batch.gate.clone(),
         }
     }
@@ -175,6 +178,7 @@ impl Run {
             holds: None,
             turns: None,
             ground: Some(ground),
+            consecutive: None,
             gate: None,
         }
     }
@@ -399,6 +403,17 @@ impl<C: Connect> Worker<C> {
             let row_ends = row_ends.into_iter().flatten().filter(|at| *at > i);
             let end = row_ends.min().unwrap_or(count);
             let quick = self.quick_steps(&batch.steps[i..end]);
+            if !matches!(
+                batch.steps[i],
+                Step::TapRead {
+                    press: Press::Once,
+                    ..
+                }
+            ) {
+                run.consecutive = None;
+                self.button = None;
+                self.snapshot = None;
+            }
             if quick > 1 {
                 run.last = i + quick == count && run.turns.is_none();
                 // Boxed, because the futures of all steps together are large.
@@ -1165,6 +1180,12 @@ impl<C: Connect> Worker<C> {
                 // Any app may be in front, but not the lock screen.
                 let fallback = Expect::App(app.app.clone());
                 let report = self.open(app, run.gate.as_deref()).await?;
+                // Only a successful arm and matching launch confirmation
+                // can supply the first named tap's live touch service.
+                run.consecutive = self
+                    .prepared_view
+                    .take()
+                    .filter(|view| Some(&view.front) == report.front.as_ref());
                 run.expect = Some(match &report.front {
                     Some(Front::App(opened)) => Expect::App(opened.clone()),
                     _ => fallback,
@@ -1379,12 +1400,16 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Report, Reason> {
         // The keyboard on the screen moves everything when it comes back.
         self.show_keyboard().await;
-        if run.sent {
+        let quick = !run.before_text;
+        let trust = quick && press == Press::Once && self.reached.is_none();
+        let previous = run.consecutive.take();
+        let monitored = trust && self.monitored().is_some();
+        if run.sent && !monitored {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
         let until = Instant::now() + self.limits.settle;
         // One reading then also says whether the field is for a password.
-        let quick = !run.before_text;
+        let reader = pick.1;
         let mut without_ids = 0;
         loop {
             self.go_on()?;
@@ -1417,6 +1442,7 @@ impl<C: Connect> Worker<C> {
                     // Reading takes over the list.
                     keep_out: self.keep_out.clone(),
                     quick,
+                    reader: reader.into(),
                     ..Read::default()
                 },
                 seen: None,
@@ -1424,9 +1450,34 @@ impl<C: Connect> Worker<C> {
                 press,
                 wait,
             };
+            self.trust_events = trust;
+            if let Some(old) = &previous {
+                let now = self.monitored().ok_or(Reason::Interrupted)?;
+                if old.source != now.source
+                    || old.app_changes != now.app_changes
+                    || old.front != now.front
+                {
+                    return Err(Reason::Interrupted);
+                }
+                // The preceding tap already armed the same live touch service.
+                self.prepared_view = (trust && old == &now).then_some(now);
+            }
             let result = self
                 .tap_read(tap, super::Pick::new(choose), Act::Press)
                 .await;
+            let view = self.prepared_view.take();
+            self.trust_events = false;
+            // Even a transient lock can disappear before the next check.
+            // Retain the generation that authorized this down in either case.
+            if matches!(&result, Ok(r) if r.outcome == Outcome::Sent) {
+                run.consecutive = view;
+            }
+            if matches!(&result, Ok(r) if r.outcome == Outcome::Sent && r.reason.is_none() && r.front_changed == Some(false))
+            {
+                self.follow_keypad();
+            } else {
+                self.button = None;
+            }
             let chosen = {
                 let mut chosen = chosen.lock().unwrap_or_else(PoisonError::into_inner);
                 std::mem::replace(&mut *chosen, Chosen::Nothing)

@@ -171,6 +171,7 @@ fn long_text() -> Request {
 
 fn waits(seconds: f64, count: usize) -> Request {
     Request::Batch {
+        read: false,
         steps: vec![Step::Wait { seconds }; count],
         capture: None,
         show: false,
@@ -179,6 +180,7 @@ fn waits(seconds: f64, count: usize) -> Request {
 
 fn home_and_wait() -> Request {
     Request::Batch {
+        read: false,
         steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 60.0 }],
         capture: None,
         show: false,
@@ -987,6 +989,7 @@ async fn every_way(both: &Both, app: &str, link: &str) -> Vec<(bool, String)> {
         link: Some(link.into()),
     };
     let steps = Request::Batch {
+        read: false,
         steps: vec![step],
         capture: None,
         show: false,
@@ -1233,6 +1236,7 @@ async fn a_link_that_was_taken_back_does_not_go_out_later_in_a_batch() {
                 link: link.map(str::to_owned),
             };
             let steps = Request::Batch {
+                read: false,
                 steps: vec![open(APP, None), open(NOTES, Some(link))],
                 capture: None,
                 show: false,
@@ -1276,6 +1280,7 @@ async fn no_link_goes_out_after_it_was_taken_back() {
                     link: Some(link.into()),
                 };
                 both.ask(Request::Batch {
+                    read: false,
                     steps: vec![step],
                     capture: None,
                     show: false,
@@ -1827,6 +1832,7 @@ async fn steps_that_take_too_long_are_refused_before_the_first() {
         "{why}"
     );
     let typed = Request::Batch {
+        read: false,
         steps: vec![Step::Type {
             into: None,
             text: "가".repeat(4100),
@@ -1848,6 +1854,7 @@ async fn a_command_has_more_time_for_its_steps_than_an_agent() {
     let both = both_limited(folder(), Fake::default(), limits, |_| {}).await;
     let steps = vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 1.5 }];
     let command = Request::Batch {
+        read: false,
         steps,
         capture: None,
         show: false,
@@ -2134,6 +2141,7 @@ async fn turning_the_screen_off_ends_a_batch_between_two_steps() {
         Step::Go { to: Go::Home },
     ];
     let mine = both.ask(Request::Batch {
+        read: false,
         steps,
         capture: None,
         show: true,
@@ -2197,6 +2205,7 @@ async fn turning_the_screen_off_has_a_place_of_its_own_before_the_others() {
     // Nothing of it is left for the next batch.
     both.server.phone.show(app_in_front(APP));
     let next = Request::Batch {
+        read: false,
         steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 0.1 }],
         capture: None,
         show: false,
@@ -2216,6 +2225,7 @@ async fn an_input_that_was_let_go_leaves_no_mark_when_its_end_is_unknown() {
     both.server.phone.trouble(Trouble::Silence);
     let steps = vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 0.1 }];
     let answer = both.ask(Request::Batch {
+        read: false,
         steps,
         capture: None,
         show: false,
@@ -2238,6 +2248,7 @@ async fn presses_of_the_home_button_are_never_close_together() {
     let homes = json!({ "steps": [{ "action": "home" }, { "action": "home" }] });
     assert_eq!(both.server.outcome("iphone_batch", homes).await.0, "sent");
     let homes = Request::Batch {
+        read: false,
         steps: vec![Step::Go { to: Go::Home }; 2],
         capture: None,
         show: false,
@@ -2434,6 +2445,7 @@ async fn a_command_does_not_begin_once_the_owner_took_control() {
     let ask = async |request| asks(&dir, &address, request).await.unwrap();
     let store = Store::open(&dir).unwrap();
     let back = Request::Batch {
+        read: false,
         steps: vec![crate::cli::answer::Move::Go { to: Go::Home }],
         capture: None,
         show: false,
@@ -2528,6 +2540,7 @@ async fn the_owner_stops_everything_while_another_process_keeps_the_lock() {
         let _serving = is_served.then(|| handover::serve(&store).unwrap());
         let held = store.lock(true).unwrap();
         let running = ask(Request::Batch {
+            read: false,
             steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 30.0 }],
             capture: None,
             show: false,

@@ -95,15 +95,36 @@ impl<C: Connect> Worker<C> {
         }
         self.settle_screens();
         let mut expect = row.expect.clone();
+        self.keep_out = row.how.keep_out.clone();
         let mut began = Instant::now();
-        if let Some(expect) = expect.as_ref().filter(|_| self.armed_at.is_none()) {
+        if self.trust_events
+            && let (Some(view), Some(expect)) = (self.monitored(), &expect)
+        {
+            self.may_show()?;
+            self.judge(view.front.clone(), expect)?;
+            self.go_on()?;
+            self.prepare(Input::Touch).await?;
+            self.prepared_view = Some(view);
+            self.check_prepared_view()?;
+            times.push(("get ready", began.elapsed()));
+            began = Instant::now();
+        } else if let Some(expect) = expect.as_ref().filter(|_| self.armed_at.is_none()) {
             // Only then the phone tells whether the screen changes after the reading. If
             // nobody knows, it has to be read twice.
             self.arm_touch(expect).await?;
+            if self.trust_events
+                && let Some(view) = self.monitored()
+            {
+                self.judge(view.front.clone(), expect)?;
+                self.prepared_view = Some(view);
+            }
             times.push(("get ready", began.elapsed()));
             began = Instant::now();
         }
-        let mut shown = self.read_to_tap(&row.how, &mut expect).await?;
+        let mut shown = match self.keypad_reading(&row.how, &mut expect) {
+            Some(shown) => shown,
+            None => self.read_to_tap(&row.how, &mut expect).await?,
+        };
         times.push(("read keys", began.elapsed()));
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
         let says = shown.tree.says();
@@ -113,13 +134,24 @@ impl<C: Connect> Worker<C> {
             let points = keys.iter().map(|key| shown.tree.point_of(key));
             let points = points.collect::<Result<Vec<_>, _>>()?;
             began = Instant::now();
-            let is_ready = match &shown.said.take() {
-                Some(said) => self.arm_after(said, &expect).await?,
-                None => false,
-            };
-            let known = match is_ready {
-                true => shown.began,
-                false => self.arm_touch(&expect).await?,
+            let known = if self.prepared_view.is_some() {
+                if let Some(report) = self
+                    .ready_for_reading(&row.how, &expect, Press::Once, None)
+                    .await?
+                {
+                    return Err(report.reason.unwrap_or(Reason::OrientationUnknown));
+                }
+                self.check_prepared_view()?;
+                Instant::now()
+            } else {
+                let is_ready = match &shown.said.take() {
+                    Some(said) => self.arm_after(said, &expect).await?,
+                    None => false,
+                };
+                match is_ready {
+                    true => shown.began,
+                    false => self.arm_touch(&expect).await?,
+                }
             };
             self.stay_in(&expect);
             self.go_on()?;

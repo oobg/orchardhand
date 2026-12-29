@@ -198,6 +198,9 @@ pub enum Request {
         steps: Vec<Move>,
         capture: Option<String>,
         show: bool,
+        /// A fresh, protected text reading after a successful run.
+        #[serde(default)]
+        read: bool,
     },
     /// What a [`Request::Batch`] with these would say before its first step. Nothing is sent.
     CheckRun {

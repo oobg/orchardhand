@@ -438,6 +438,7 @@ async fn the_app_switcher_needs_time_to_go_away() {
         link: None,
     };
     let steps = |steps, show| Request::Batch {
+        read: false,
         steps,
         capture: None,
         show,
@@ -2792,6 +2793,7 @@ async fn after_an_unknown_tap_by_name_the_screen_has_to_be_read_first() {
 
 fn batch(steps: Vec<Move>) -> Request {
     Request::Batch {
+        read: false,
         steps,
         capture: None,
         show: false,
@@ -4476,4 +4478,34 @@ async fn a_tap_can_return_before_the_new_app_is_known() {
     assert_eq!(answer.outcome, Ending::Sent);
     assert!(answer.reason.is_none());
     assert!(!serde_json::to_string(&answer).unwrap().contains(BANK));
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_open_and_tap_ignores_a_used_picture() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+    let before = phone.at().captures;
+    phone.at().capture_time = Duration::from_millis(3156);
+    let began = tokio::time::Instant::now();
+    let steps = vec![open_step(APP), name_step("Save", None)];
+    let answer = ask(&mut session, batch(steps)).await;
+    let extra = phone.at().captures - before;
+    println!(
+        "open + named tap={:?}, extra captures={extra}",
+        began.elapsed()
+    );
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(extra, 0);
+    phone.at().capture_time = Duration::ZERO;
+    let request = Request::Batch {
+        steps: vec![name_step("Save", None)],
+        capture: None,
+        show: true,
+        read: false,
+    };
+    let answer = ask(&mut session, request).await;
+    assert_eq!(answer.png.as_deref(), Some(PNG));
+    assert_eq!(phone.at().captures, before + 1);
 }

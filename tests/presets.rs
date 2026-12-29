@@ -81,6 +81,91 @@ fn tapped(phone: &Fake) -> Vec<(usize, usize)> {
     downs.collect()
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn taps_opens_once_and_reads_the_result_without_a_picture() {
+    for names in [ENGLISH, KOREAN] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let mut page = keypad(names);
+        page.has_ids = true;
+        page.elements.push(RawElement {
+            // As with the display in common::elements, the identifier
+            // carries the number and the element has no name.
+            identifier: Some("StandardInputView;value:6912".into()),
+            frame: Some([10., 160., 200., 50.]),
+            traits: Some(1 << 33),
+            ..RawElement::default()
+        });
+        phone.at().tree = Some(page);
+        let out = run(
+            &folder,
+            &[
+                "taps",
+                "--open",
+                "Calculator",
+                "1",
+                "2",
+                "3",
+                "4",
+                "+",
+                "5",
+                "6",
+                "7",
+                "8",
+                "=",
+                "--read",
+                "--json",
+            ],
+        )
+        .await;
+        let answer: Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out.stderr)));
+        assert!(out.status.success(), "{answer}");
+        assert_eq!(answer["done"], 11, "{answer}");
+        assert_eq!(answer["outcome"], "sent");
+        assert!(
+            answer["screen"].as_str().unwrap().contains("6912"),
+            "{answer}"
+        );
+        assert_eq!(phone.at().captures, 0);
+        assert_eq!(phone.at().launched, [CALC]);
+        assert_eq!(phone.at().lists, 0);
+        assert_eq!(
+            tapped(&phone),
+            [
+                (3, 0),
+                (3, 1),
+                (3, 2),
+                (2, 0),
+                (3, 3),
+                (2, 1),
+                (2, 2),
+                (1, 0),
+                (1, 1),
+                (4, 3)
+            ]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn taps_validates_the_whole_command_before_opening() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    for tail in [
+        vec![],
+        vec![" "],
+        vec!["7"; 20],
+        vec!["7", "--image", "-", "--read"],
+    ] {
+        let args = [&["taps", "--open", "Calculator"][..], &tail].concat();
+        let out = run(&folder, &args).await;
+        assert!(!out.status.success(), "{args:?}");
+    }
+    assert!(phone.at().launched.is_empty());
+    assert_eq!(phone.taps(), 0);
+}
+
 async fn calc(folder: &Folder, values: &[&str]) -> (serde_json::Value, Option<i32>) {
     let out = run(folder, &[&["do", "calc"], values, &["--json"]].concat()).await;
     let sum = format!("\"{}\"", values.concat());
@@ -736,4 +821,22 @@ async fn status_checks_the_display_after_one_seven_and_never_clears() {
         assert!(phone.at().launched.is_empty());
         session.close().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn timed_open_by_capitalized_name() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().others.push("Calculator".into());
+    phone.at().list_time = Duration::from_secs(2);
+    let out = run(&folder, &["open", "Calculator", "--json"]).await;
+    assert!(out.status.success(), "{}", text(&out.stdout));
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    println!(
+        "open Calculator: lists={}, timing={}",
+        phone.at().lists,
+        answer["timing"]
+    );
+    assert_eq!(phone.at().launched, [CALC]);
+    assert_eq!(phone.at().lists, 0);
 }

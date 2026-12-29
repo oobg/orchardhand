@@ -469,6 +469,14 @@ impl WhyNot {
 /// The same for a step of a batch. Nobody looks at the screen before that, so it
 /// refuses what a person would have to agree to in a preset.
 pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
+    batch_picker(wanted, false)
+}
+
+pub(crate) fn picker_for_cli(wanted: Wanted) -> (Picker, WhyNot) {
+    batch_picker(wanted, true)
+}
+
+fn batch_picker(wanted: Wanted, operators: bool) -> (Picker, WhyNot) {
     let why = WhyNot::default();
     let kept = why.clone();
     let pick = Picker::new(move |tree| {
@@ -479,6 +487,17 @@ pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
                 (name, wanted.find(tree))
             }
             Wanted::Inside(..) => unreachable!("what() goes through these"),
+        };
+        let found = match (&wanted, found) {
+            (Wanted::Named(n), Err(Unclear::NotFound))
+                if operators && n.kind.is_none() && n.number.is_none() && n.screen.is_none() =>
+            {
+                super::row::operator(tree, name)
+                    .and_then(|e| e.name.clone())
+                    .ok_or(Unclear::NotFound)
+                    .and_then(|name| find(tree, &Named::only(name, None)))
+            }
+            (_, found) => found,
         };
         let found = found.and_then(|element| {
             let app = tree.app.bundle_id.as_deref();
@@ -549,7 +568,9 @@ fn shown<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
 fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
     let is_key = |e: &Element| e.kind == tree::Kind::Key;
     let submits = match is_key(element) {
-        true => risk::key_submits(name),
+        // Localized operators such as "Add" are not keyboard submit
+        // keys. All other risk checks, including prompts, still apply.
+        true => risk::key_submits(name) && !super::calculator_key(tree, element),
         false => risk::is_like_submit(name) && tree.elements.iter().any(is_key),
     };
     let texts: Vec<_> = choices::texts(tree).collect();
@@ -562,13 +583,14 @@ fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
 
 /// Whether this has to be read again right before the tap, even when the picture stayed
 /// still. A small change, such as another number, does not always show there.
-pub(crate) fn is_read_twice(tree: &Tree, element: &Element) -> bool {
+pub(crate) fn is_read_twice(tree: &Tree, element: &Element, monitored: bool) -> bool {
     let has_number = |text: &str| text.contains(char::is_numeric);
     let (plain, dangerous) = choices::dangers(tree);
     let around = [&plain[..], &dangerous].concat();
     element.withheld.contains(&"name")
         || element.value_status == ValueStatus::Withheld && !element.kind.is_field()
         || choices::texts_of(element).any(has_number)
+            && !(monitored && super::calculator_key(tree, element))
         || !dangerous.is_empty() && !risk::only_leaves(choices::name_of(element), &around)
         || choices::labels_of(element)
             .any(|label| risk::is_vague(label) || is_risky(tree, element, label))

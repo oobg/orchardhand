@@ -1257,13 +1257,19 @@ impl fmt::Debug for TypeRead {
 
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
 #[derive(Clone)]
-pub struct Picker(Arc<PickFn>);
+pub struct Picker(Arc<PickFn>, &'static str);
 
 type PickFn = dyn Fn(&Tree) -> Result<String, Unpicked> + Send + Sync;
 
 impl Picker {
     pub fn new(pick: impl Fn(&Tree) -> Result<String, Unpicked> + Send + Sync + 'static) -> Self {
-        Self(Arc::new(pick))
+        Self(Arc::new(pick), "")
+    }
+
+    /// Only the reader that received a public screen can use it for a batch.
+    pub(crate) fn for_reader(mut self, reader: &'static str) -> Self {
+        self.1 = reader;
+        self
     }
 }
 

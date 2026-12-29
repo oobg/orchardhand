@@ -146,6 +146,7 @@ struct Phone {
     in_form: Option<usize>,
     /// Where the finger went down.
     finger: Point,
+    downs: Vec<Point>,
     /// What happens whenever the phone gets ready for input, one each time.
     at_arm: VecDeque<Then>,
     during_clipboard: Option<Then>,
@@ -977,7 +978,9 @@ impl Device for Line {
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         if let Touch::Down(at) = touch {
-            self.0.lock().unwrap().finger = at;
+            let mut phone = self.0.lock().unwrap();
+            phone.finger = at;
+            phone.downs.push(at);
         }
         if let Touch::Several(fingers) = touch {
             self.0.lock().unwrap().fingers.push(fingers);
@@ -1122,6 +1125,7 @@ fn phone() -> Shared {
         form_narrows: false,
         in_form: None,
         finger: Point::new(0.0, 0.0).unwrap(),
+        downs: Vec::new(),
         at_arm: VecDeque::new(),
         during_clipboard: None,
         dies: false,
@@ -8032,6 +8036,9 @@ async fn monitored_phone(video: bool) -> (Shared, Control, Read) {
     };
     (phone, control, how)
 }
+
+#[path = "control/calculator.rs"]
+mod calculator;
 
 #[tokio::test(start_paused = true)]
 async fn timed_monitored_screen_and_repeat_tap() {

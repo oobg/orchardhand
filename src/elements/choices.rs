@@ -26,7 +26,7 @@ const SHOWN: usize = 40;
 const QUESTIONS: usize = 3;
 const ASKED: usize = 160;
 pub(super) const SETTINGS: &str = "com.apple.Preferences";
-pub(super) const CALCULATOR: &str = "com.apple.calculator";
+pub(crate) const CALCULATOR: &str = "com.apple.calculator";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct List {

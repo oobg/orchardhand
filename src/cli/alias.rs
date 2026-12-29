@@ -78,7 +78,7 @@ pub(super) fn plain(name: &str) -> String {
         .collect()
 }
 
-/// `Safari` would be another app than `safari`.
+/// Reserve lookalikes too, including full-width letters.
 fn looks_built_in(name: &str) -> Option<&'static (&'static str, &'static str)> {
     built_in(&plain(name))
 }
@@ -200,7 +200,11 @@ impl Aliases {
     pub fn app(&self, name: &str) -> String {
         match self.0.get(name) {
             Some(Alias::App(app)) if looks_built_in(name).is_none() => app.clone(),
-            _ => built_in(name).map_or(name, |(_, app)| app).into(),
+            // A capitalized built-in such as Calculator has the same
+            // reserved name. It needs no installed-app or Home Screen list.
+            _ => built_in(&name.to_ascii_lowercase())
+                .map_or(name, |(_, app)| app)
+                .into(),
         }
     }
 
@@ -241,6 +245,7 @@ mod tests {
     fn the_owners_names_win_and_only_ohand_commands_are_taken() {
         let mut aliases = Aliases::default();
         assert_eq!(aliases.app("계산기"), "com.apple.calculator");
+        assert_eq!(aliases.app("Calculator"), "com.apple.calculator");
         assert_eq!(aliases.app("Notes"), "Notes");
         for (name, app) in [
             ("계산기", "com.example.mine"),
