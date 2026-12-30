@@ -52,10 +52,6 @@ pub(super) struct Epoch {
     live: Option<Fronts>,
 }
 
-fn changed() -> Fault {
-    Fault::Failed("the foreground changed during the question".into())
-}
-
 // Either caller can drive the shared query to completion. Validate every
 // consumer, including the original caller if it resumes last.
 fn receive(query: Shared<Query>) -> Asking {
@@ -85,7 +81,7 @@ impl Epoch {
                 .as_ref()
                 .is_some_and(|rx| rx.has_changed().is_err())
         {
-            return Err(changed());
+            return Err(Fault::ForegroundChanged);
         }
         Ok(())
     }
@@ -184,7 +180,7 @@ impl FrontState {
             if let (Some(log), Some(start)) = (&epoch.log, revision) {
                 let now = log
                     .answer_at(answer.as_ref().ok(), start)
-                    .ok_or_else(changed)?;
+                    .ok_or(Fault::ForegroundChanged)?;
                 epoch.revision = Some(now.epoch());
                 if let Ok(front @ (Front::App(_) | Front::Home)) = &answer
                     && let Some(layout) = now.screen

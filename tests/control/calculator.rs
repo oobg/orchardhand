@@ -1367,6 +1367,126 @@ fn watched_launch() -> Shared {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_warm_calculator_batch_and_home_outlast_a_burst_of_notifications() {
+    use orchardhand::cli::calls::{Calls, Measured};
+
+    let ms = Duration::from_millis;
+    let phone = watched();
+    let calls = Calls::default();
+    let control = Control::start(
+        Measured::new(Fake(phone.clone()), calls.clone()),
+        Limits::default(),
+    );
+    let mut previous = launch(APP);
+    previous.ready = true;
+    assert_eq!(control.open(previous).await.outcome, Outcome::Sent);
+    {
+        let mut p = at(&phone);
+        p.questions = 0;
+        p.front = Front::Home;
+        p.heard = Some(Publisher::default());
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, Front::Home);
+        heard.log.reconciled();
+        p.launch_reply_delay = ms(242);
+        p.front_delay = ms(1030);
+        p.arm_delay = ms(75);
+        p.read_delay = ms(1597);
+        show_keys(&mut p);
+    }
+    sleep(ms(1)).await;
+    calls.clear();
+    let began = Instant::now();
+    let beat = phone.clone();
+    let listener = tokio::spawn(async move {
+        loop {
+            sleep(ms(250)).await;
+            at(&beat).heard.as_ref().unwrap().send_modify(|now| {
+                now.as_mut().unwrap().asked = Instant::now();
+            });
+        }
+    });
+    // Like the AX listener, publish the change immediately but mark it
+    // moving until 1.5 seconds after the last notification.
+    let transition = |front: Front| async {
+        sleep(ms(300)).await;
+        let began = Instant::now();
+        for _ in 0..4 {
+            {
+                let p = at(&phone);
+                assert_eq!(p.front, front);
+                let heard = p.heard.as_ref().unwrap();
+                heard
+                    .log
+                    .app_state(Front::App(CALC.into()), front != Front::Home, false);
+                publish_front(heard, front.clone(), FrontLog::record_cached);
+                heard.send_modify(|now| now.as_mut().unwrap().moving_since = Some(began));
+            }
+            sleep(ms(400)).await;
+        }
+        sleep(ms(1100)).await;
+        let p = at(&phone);
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, front);
+        heard.log.reconciled();
+    };
+    let launch = async {
+        sleep(ms(242)).await;
+        transition(Front::App(CALC.into())).await;
+    };
+    let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), launch);
+    assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
+    assert!(report.done.iter().all(|step| step.outcome == Outcome::Sent));
+    {
+        let mut p = at(&phone);
+        check_sum(&p);
+        assert_eq!(p.questions, 1, "{:?}", calls.since(began));
+        p.ask_lock_delay = ms(391);
+        p.check_release_delay = ms(163);
+        // A live listener can still be settling when the next command starts.
+        let heard = p.heard.as_ref().unwrap();
+        heard.log.app_state(p.front.clone(), true, false);
+        heard.send_modify(|now| now.as_mut().unwrap().moving_since = Some(Instant::now()));
+    }
+    calls.clear();
+    let began = Instant::now();
+    let home = async {
+        sleep(ms(500)).await;
+        {
+            let p = at(&phone);
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, p.front.clone());
+            heard.log.reconciled();
+        }
+        sleep(ms(391 + 200 + 163)).await;
+        transition(Front::Home).await;
+    };
+    let (report, ()) = tokio::join!(control.go(Go::Home, vec![]), home);
+    assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+    assert_eq!(report.front, Some(Front::Home));
+    let calls = calls.since(began);
+    assert!(calls.iter().any(|c| c.call == "ask lock" && c.ms == 391));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.call == "check release" && c.ms == 163)
+    );
+    assert!(!calls.iter().any(|c| c.call == "app in front"), "{calls:?}");
+    let p = at(&phone);
+    assert_eq!(p.questions, 1, "no new list for Home");
+    assert_eq!(p.lock_checks, 1);
+    assert_eq!(p.release_checks.last(), Some(&p.events.len()));
+    assert_eq!(
+        &p.events[20..],
+        &[
+            Event::Button(Button::Home, true),
+            Event::Button(Button::Home, false)
+        ]
+    );
+    listener.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_watched_launch_and_protected_result_need_two_lists() {
     for managed in [false, true] {
         let phone = watched_launch();
@@ -1414,31 +1534,38 @@ async fn a_watched_launch_and_protected_result_need_two_lists() {
 
 #[tokio::test(start_paused = true)]
 async fn interrupted_unmanaged_launch_rechecks_before_the_first_contact() {
-    for at_permit in [false, true] {
-        let phone = watched_launch();
-        let mut control = start(&phone);
-        fn switch(p: &mut Phone) {
-            p.lags = Some((
-                Front::App(BANK.into()),
-                Instant::now() + Duration::from_secs(5),
-            ));
-        }
-        if at_permit {
-            let phone = phone.clone();
-            control = control.asking_first(move || {
-                let mut p = at(&phone);
-                if p.orientation_requests != 0 {
-                    switch(&mut p);
+    fn silent(p: &mut Phone, front: Front) {
+        p.lags = Some((front, Instant::now() + Duration::from_secs(5)));
+    }
+    let switches: [Then; 3] = [
+        |p| silent(p, Front::App(BANK.into())),
+        |p| silent(p, Front::Locked),
+        |p| silent(p, Front::Home),
+    ];
+    for delay in [50, 1030, 1099] {
+        for switch in switches {
+            for at_permit in [false, true] {
+                let phone = watched_launch();
+                at(&phone).front_delay = Duration::from_millis(delay);
+                let mut control = start(&phone);
+                if at_permit {
+                    let phone = phone.clone();
+                    control = control.asking_first(move || {
+                        let mut p = at(&phone);
+                        if p.orientation_requests != 0 {
+                            switch(&mut p);
+                        }
+                        Ok(())
+                    });
+                } else {
+                    at(&phone).during_orientation = Some(switch);
                 }
-                Ok(())
-            });
-        } else {
-            at(&phone).during_orientation = Some(switch);
+                let report = control.tap_sequence(open_sum()).await;
+                let p = at(&phone);
+                assert!(p.downs.is_empty(), "{} taps: {report:?}", p.downs.len());
+                assert!(report.stopped.is_some());
+            }
         }
-        let report = control.tap_sequence(open_sum()).await;
-        let p = at(&phone);
-        assert!(p.downs.is_empty(), "{} taps: {report:?}", p.downs.len());
-        assert!(report.stopped.is_some());
     }
 }
 

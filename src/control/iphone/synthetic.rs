@@ -122,6 +122,9 @@ impl Phone {
     pub fn answer_home(&self) {
         self.0.state.lock().unwrap().app = None;
     }
+    pub fn delay_lists(&self, delay: Duration) {
+        self.0.state.lock().unwrap().list_delay = delay;
+    }
     pub fn answer_calculator(&self) {
         self.0.state.lock().unwrap().app = Some(CALC);
     }
@@ -573,44 +576,42 @@ async fn foreground_callers_share_dispatch_but_not_a_previous_sample() {
 
 #[tokio::test(start_paused = true)]
 async fn interrupted_shared_foreground_discards_both_waiters() {
-    let mut stale = 0;
-    for case in ["protected", "locked", "touch", "unclear"] {
-        let mut phone = Phone::new(Some(CALC));
-        let mut device = phone.connect(&|_| {}).await.unwrap();
-        device.protect_apps(&[SECRET.into()]);
-        device.resume_screen_events();
-        device
-            .fronts()
-            .unwrap()
-            .wait_for(Option::is_some)
-            .await
-            .unwrap();
-        let log = device.front.listener.as_ref().unwrap().log.clone();
-        phone.0.state.lock().unwrap().list_delay = Duration::from_millis(30);
-        let count = phone.counts().lists;
-        let first = device.ask_front();
-        let second = device.ask_front();
-        let interrupt = async {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-            assert_eq!(phone.counts().lists, count + 1);
-            match case {
-                "protected" => log.app_state(Front::App(SECRET.into()), true, false),
-                "locked" => log.record(&Front::Locked),
-                "touch" => log.interrupted(crate::control::Interruption::Touch),
-                _ => log.record(&Front::Unclear("moving".into())),
-            }
-        };
-        let began = Instant::now();
-        let (one, two, ()) = tokio::join!(first, second, interrupt);
-        stale += [one, two]
-            .into_iter()
-            .filter(|f| *f == Ok(Front::App(CALC.into())))
-            .count();
-        assert_eq!(device.recent_front(began), None);
-        assert!(device.front.last_list.lock().unwrap().is_none());
-        device.release().await;
+    for delay in [30, 1030] {
+        for case in ["protected", "locked", "touch", "unclear"] {
+            let mut phone = Phone::new(Some(CALC));
+            let mut device = phone.connect(&|_| {}).await.unwrap();
+            device.protect_apps(&[SECRET.into()]);
+            device.resume_screen_events();
+            device
+                .fronts()
+                .unwrap()
+                .wait_for(Option::is_some)
+                .await
+                .unwrap();
+            let log = device.front.listener.as_ref().unwrap().log.clone();
+            phone.delay_lists(Duration::from_millis(delay));
+            let count = phone.counts().lists;
+            let first = device.ask_front();
+            let second = device.ask_front();
+            let interrupt = async {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                assert_eq!(phone.counts().lists, count + 1);
+                match case {
+                    "protected" => log.app_state(Front::App(SECRET.into()), true, false),
+                    "locked" => log.record(&Front::Locked),
+                    "touch" => log.interrupted(crate::control::Interruption::Touch),
+                    _ => log.record(&Front::Unclear("moving".into())),
+                }
+            };
+            let began = Instant::now();
+            let (one, two, ()) = tokio::join!(first, second, interrupt);
+            assert_eq!(one, Err(Fault::ForegroundChanged), "{case}");
+            assert_eq!(two, one);
+            assert_eq!(device.recent_front(began), None);
+            assert!(device.front.last_list.lock().unwrap().is_none());
+            device.release().await;
+        }
     }
-    assert_eq!(stale, 0, "stale shared answers out of eight");
 }
 
 #[tokio::test(start_paused = true)]
