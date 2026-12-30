@@ -284,6 +284,13 @@ pub enum TapsStop {
     Reconcile,
     Layout,
     Row,
+    RowWatch,
+    RowArm,
+    RowRead,
+    RowCheck,
+    RowSelect,
+    RowDirection,
+    RowCompare,
     Permit,
     Dispatch,
     Deadline,
@@ -2521,7 +2528,7 @@ enum Ask {
     ),
     Capture(Option<Front>, oneshot::Sender<Result<Shot, Reason>>),
     Tree(Read, TreeUse, oneshot::Sender<TreeReply>),
-    Open(Launch, oneshot::Sender<Report>),
+    Open(Launch, Option<Instant>, oneshot::Sender<Report>),
     Tap(
         Tap,
         Option<PictureDecision>,
@@ -3146,7 +3153,11 @@ impl Control {
     }
 
     pub async fn open(&self, app: Launch) -> Report {
-        self.input(|tx| Ask::Open(app, tx)).await
+        self.open_since(app, None).await
+    }
+
+    pub(crate) async fn open_since(&self, app: Launch, image_start: Option<Instant>) -> Report {
+        self.input(|tx| Ask::Open(app, image_start, tx)).await
     }
 
     /// Tells the events of a tap that its interface dropped before it came here,

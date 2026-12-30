@@ -37,8 +37,9 @@ impl<C: Connect> Worker<C> {
         let mut taps = batch_begun(input);
         let mut unsure = None;
         let mut sent = false;
+        let mut stage = TapsStop::Row;
         match self
-            .ready_row(&row, &mut pick, &mut times, Use::Preset)
+            .ready_row(&row, &mut pick, &mut times, Use::Preset, &mut stage)
             .await
         {
             Err(reason) => {
@@ -119,6 +120,17 @@ impl<C: Connect> Worker<C> {
                 // The launch animation can outlast the minimum hold. Let
                 // its layout notifications arrive before pinning AX.
                 self.wait_until_still().await?;
+                // The stream can settle before the first key frame or the
+                // listener's next heartbeat. Wait before both disk lookup
+                // and AX, without granting another launch interval.
+                let until = (replied + self.limits.settle).min(Instant::now() + PICTURE_AFTER);
+                while Instant::now() < until
+                    && self.scene().is_some()
+                    && self.calculator_frame().is_none()
+                {
+                    self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                        .await?;
+                }
             }
             if let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect))
                 .await
@@ -170,10 +182,11 @@ impl<C: Connect> Worker<C> {
         } else {
             Use::Sequence
         };
+        let mut stage = TapsStop::Row;
         let ready = self
-            .ready_row(&row, &mut select, &mut Vec::new(), kind)
+            .ready_row(&row, &mut select, &mut Vec::new(), kind, &mut stage)
             .await
-            .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Row)))?;
+            .inspect_err(|_| self.skip(CalculatorSkip::Taps(stage)))?;
         let points: Vec<_> = ready.keys.into_iter().map(|(_, point)| point).collect();
         if points
             .iter()
@@ -191,6 +204,7 @@ impl<C: Connect> Worker<C> {
         pick: &mut PickRow,
         times: &mut Times,
         kind: Use,
+        stage: &mut TapsStop,
     ) -> Result<Row, Reason> {
         self.is_settled()?;
         let most = self.limits.batch_steps;
@@ -207,6 +221,11 @@ impl<C: Connect> Worker<C> {
             Use::AfterOpen => Some(self.opened.take().ok_or(Reason::Interrupted)?),
             _ => None,
         };
+        let launch = opening
+            .as_ref()
+            .and_then(|events| events.replied)
+            .map(|at| at + self.limits.settle);
+        *stage = TapsStop::RowWatch;
         if let (Some(events), Some(expect)) = (&mut opening, &expect) {
             // A launch may already have armed a monitored view. Keep it
             // live while the listener finishes publishing the transition.
@@ -228,6 +247,7 @@ impl<C: Connect> Worker<C> {
                 }
             }
         }
+        *stage = TapsStop::RowArm;
         if self.prepared_view.is_some() {
             self.check_prepared_view()?;
         } else if self.trust_events
@@ -244,7 +264,7 @@ impl<C: Connect> Worker<C> {
         } else if let Some(expect) = expect.as_ref().filter(|_| self.armed_at.is_none()) {
             // Only then the phone tells whether the screen changes after the reading. If
             // nobody knows, it has to be read twice.
-            self.arm_touch(expect).await?;
+            self.arm_touch_until(expect, launch).await?;
             if self.trust_events
                 && let Some(view) = self.monitored()
             {
@@ -269,6 +289,7 @@ impl<C: Connect> Worker<C> {
             .as_ref()
             .and_then(|button| self.keypad_reading(&button.screen, &row.how, &mut expect));
         if sequence
+            && (opening.is_none() || !self.reader.state.layouts.collecting())
             && cached.is_none()
             && matches!(&expect, Some(Expect::App(id)) if id == crate::elements::CALCULATOR)
         {
@@ -290,6 +311,7 @@ impl<C: Connect> Worker<C> {
         };
 
         let (mut shown, mut layout_changed, keys) = loop {
+            *stage = TapsStop::RowRead;
             let reuse = cached.is_some();
             let shown = if let Some(shown) = cached.take() {
                 shown
@@ -299,6 +321,7 @@ impl<C: Connect> Worker<C> {
                 self.read_for_tap(&row.how, &mut expect, opening.as_mut())
                     .await?
             };
+            *stage = TapsStop::RowCheck;
             // A positive contradiction spends this request. The fresh
             // reading is for observation only, never a retry of the row.
             if opening.is_some() && !self.reader.state.layouts.accepts_reading(&shown.tree) {
@@ -318,6 +341,7 @@ impl<C: Connect> Worker<C> {
                     self.prepared_view = Some(view);
                 }
             }
+            *stage = TapsStop::RowSelect;
             let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
             if reuse && let Some(button) = &mut delivered {
                 // A preset can start with Clear or any other key. Start the
@@ -338,6 +362,7 @@ impl<C: Connect> Worker<C> {
             let points = keys.iter().map(|key| shown.tree.point_of(key));
             let points = points.collect::<Result<Vec<_>, _>>()?;
             began = Instant::now();
+            *stage = TapsStop::RowDirection;
             let known = if layout_changed {
                 // No contact is possible on this reading. Compare the
                 // replacement first, then arm and check its direction once.
@@ -345,7 +370,7 @@ impl<C: Connect> Worker<C> {
                 shown.began
             } else if sequence || self.prepared_view.is_some() {
                 if let Some(reason) = self
-                    .arm_and_turn(&expect, Press::Once, shown.said.as_ref())
+                    .arm_and_turn(&expect, Press::Once, shown.said.as_ref(), launch)
                     .await?
                 {
                     return Err(reason);
@@ -415,6 +440,7 @@ impl<C: Connect> Worker<C> {
                     },
                 });
             }
+            *stage = TapsStop::RowCompare;
             if (sequence && (opening.is_none() || readings >= 2)) || readings == TAP_READINGS {
                 return Err(Reason::Moved);
             }

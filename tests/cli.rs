@@ -476,6 +476,283 @@ async fn vision_allows_only_continuing_background_motion_on_an_empty_canvas() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn vision_late_direction_after_text_timeout_allows_one_dismissal() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    phone.at().tree_time = Duration::from_secs(40);
+    let began = tokio::time::Instant::now();
+    assert_eq!(
+        ask(&mut session, READ).await.reason.unwrap().code,
+        "no_data"
+    );
+    assert!(began.elapsed() <= Duration::from_millis(5100));
+    phone.at().tree_time = Duration::ZERO;
+    let next = phone.at().orientation_requests + 1;
+    phone.at().missing_direction = Some(next);
+    let picture = ask(&mut session, Request::Screen).await;
+    assert!(picture.capture.is_some(), "{picture:?}");
+    assert_eq!(phone.at().captures, 2);
+    assert_eq!(ask(&mut session, dismiss()).await.outcome, Ending::Sent);
+    assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_half_turn_during_capture_retry_discards_both_frames() {
+    interrupt_capture_retry(|phone, _| {
+        phone.at().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_protected_switch_during_capture_retry_discards_both_frames() {
+    interrupt_capture_retry(|phone, log| {
+        phone.at().front = Front::App(BANK.into());
+        log.record(&Front::App(BANK.into()));
+        log.reconciled();
+    })
+    .await;
+}
+
+async fn interrupt_capture_retry(change: impl FnOnce(&Fake, &FrontLog)) {
+    let (phone, folder, log) = on_canvas();
+    folder.protect(false, &[BANK]);
+    let mut session = start(&phone, &folder);
+    // Also prove that a previously usable picture cannot survive the refusal.
+    assert!(ask(&mut session, Request::Screen).await.capture.is_some());
+    let before = {
+        let mut state = phone.at();
+        state.capture_time = Duration::from_millis(200);
+        state.missing_direction = Some(state.orientation_requests + 1);
+        state.captures
+    };
+    let interrupt = async {
+        // Wait for the retry to pass its opening checks and start reading pixels.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while phone.at().captures < before + 2 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        change(&phone, &log);
+    };
+    let (answer, ()) = tokio::join!(ask(&mut session, Request::Screen), interrupt);
+    assert!(answer.calls.iter().any(|c| c.call == "capture retry"));
+    assert!(
+        answer.capture.is_none() && answer.png.is_none(),
+        "{answer:?}"
+    );
+    // Restore the original view so only the absence of a picture can stop the tap.
+    phone.at().tree.as_mut().unwrap().orientation = Some(Orientation::Portrait);
+    phone.at().front = Front::App(APP.into());
+    log.record(&Front::App(APP.into()));
+    log.reconciled();
+    assert_refused(&ask(&mut session, dismiss()).await, "no_capture");
+    assert_eq!(phone.at().captures, before + 2);
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_retries_layout_only_and_vetoes_switches_and_half_turns() {
+    for event in [
+        "layout",
+        "touch",
+        "lock",
+        "app",
+        "protected",
+        "turn",
+        "silent",
+        "gap",
+    ] {
+        let (phone, folder, log) = on_canvas();
+        phone.at().capture_time = Duration::from_millis(200);
+        let mut session = start(&phone, &folder);
+        let change = async {
+            sleep(Duration::from_millis(100)).await;
+            match event {
+                "layout" => log.changed(false),
+                "touch" => log.changed(true),
+                "lock" => log.record(&Front::Locked),
+                "app" => log.record(&Front::App("other.app".into())),
+                "protected" => log.record(&Front::App(BANK.into())),
+                "turn" => {
+                    phone.at().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                }
+                "silent" => {
+                    log.changed(false);
+                    phone.at().front = Front::App(BANK.into());
+                }
+                _ => phone.at().front_log = None,
+            }
+            log.record(&Front::App(APP.into()));
+            log.reconciled();
+        };
+        let (answer, ()) = tokio::join!(ask(&mut session, Request::Screen), change);
+        assert_eq!(
+            answer.capture.is_some(),
+            event == "layout",
+            "{event}: {answer:?}"
+        );
+        assert_eq!(
+            phone.at().captures,
+            if event == "layout" { 2 } else { 1 },
+            "{event}"
+        );
+        assert_eq!(phone.taps(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_revalidates_stale_dimensions_within_one_capture_budget() {
+    let mut wide = Vec::new();
+    let mut encoder = png::Encoder::new(&mut wide, 600, 300);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&vec![24; 600 * 300])
+        .unwrap();
+    for case in ["portrait", "landscape", "native", "mismatch", "budget"] {
+        let (phone, folder, _) = on_canvas();
+        let mut limits = Limits::default();
+        match case {
+            "landscape" | "native" => {
+                phone.at().tree.as_mut().unwrap().orientation = Some(Orientation::LandscapeLeft);
+                if case == "landscape" {
+                    phone.at().picture = wide.clone();
+                }
+            }
+            _ => {
+                phone.at().picture = wide.clone();
+                if case == "portrait" {
+                    phone.at().next_picture = Some(canvas(24, true));
+                }
+                if case == "budget" {
+                    limits.capture = Duration::from_millis(350);
+                    phone.at().capture_time = Duration::from_millis(200);
+                }
+            }
+        }
+        let mut session = Session::start(phone.clone(), limits, Rules::in_folder(folder.0.clone()));
+        let began = tokio::time::Instant::now();
+        let answer = ask(&mut session, Request::Screen).await;
+        assert_eq!(
+            answer.capture.is_some(),
+            !matches!(case, "mismatch" | "budget"),
+            "{case}"
+        );
+        if let Some(png) = answer.png {
+            let dimensions = &png[16..24];
+            let expected = if case == "portrait" {
+                (300u32, 600u32)
+            } else {
+                (600, 300)
+            };
+            assert_eq!(
+                dimensions,
+                [expected.0.to_be_bytes(), expected.1.to_be_bytes()].concat()
+            );
+        }
+        if case == "budget" {
+            assert!(began.elapsed() < Duration::from_millis(400));
+        }
+        if case == "mismatch" {
+            assert_eq!(phone.at().captures, 3);
+            assert!(
+                answer
+                    .calls
+                    .iter()
+                    .any(|c| c.call == "capture dimensions changed")
+            );
+        }
+        assert_eq!(phone.taps(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_launch_keeps_the_first_unambiguous_confirmation() {
+    let (phone, folder, _) = on_canvas();
+    // Two ordinary foreground questions cross the ambiguity deadline.
+    phone.at().front_time = Duration::from_millis(2600);
+    let mut session = start(&phone, &folder);
+    let began = tokio::time::Instant::now();
+    let answer = ask(
+        &mut session,
+        Request::Open {
+            app: APP.into(),
+            show: true,
+        },
+    )
+    .await;
+    assert!(began.elapsed() > Duration::from_secs(5));
+    assert!(answer.capture.is_some(), "{answer:?}");
+    assert_eq!(phone.at().launched.len(), 1);
+    assert_eq!(phone.at().captures, 1);
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_launch_uses_one_deadline_and_never_shows_an_uncertain_app() {
+    for case in ["arrived", "unclear", "protected", "locked"] {
+        let (phone, folder, _) = on_canvas();
+        folder.protect(false, &[BANK]);
+        phone.at().front_time = Duration::from_millis(810);
+        phone
+            .at()
+            .launch_fronts
+            .push_back(Front::Unclear("transition".into()));
+        if case != "unclear" {
+            let next = match case {
+                "protected" => Front::App(BANK.into()),
+                "locked" => Front::Locked,
+                _ => Front::App(APP.into()),
+            };
+            phone
+                .at()
+                .launch_fronts
+                .extend([next, Front::App(APP.into())]);
+        }
+        let mut session = start(&phone, &folder);
+        let began = tokio::time::Instant::now();
+        let answer = ask(
+            &mut session,
+            Request::Open {
+                app: APP.into(),
+                show: true,
+            },
+        )
+        .await;
+        assert_eq!(
+            answer.capture.is_some(),
+            case == "arrived",
+            "{case}: {answer:?}"
+        );
+        assert_eq!(
+            phone.at().captures,
+            usize::from(case == "arrived"),
+            "{case}"
+        );
+        assert_eq!(phone.taps(), 0);
+        if case == "unclear" {
+            assert!(
+                answer
+                    .timing
+                    .iter()
+                    .any(|step| step.step == "foreground unclear")
+            );
+            assert_eq!(answer.reason.unwrap().code, "app_unclear");
+            eprintln!("persistent unclear foreground took {:?}", began.elapsed());
+            assert!(
+                began.elapsed() <= Duration::from_secs(5),
+                "{:?}",
+                began.elapsed()
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn vision_slow_text_suggests_a_picture_without_taking_one() {
     let (phone, folder, _) = on_canvas();
     let mut session = start(&phone, &folder);
@@ -751,7 +1028,9 @@ async fn a_locked_iphone_gets_no_input() {
     ask(&mut session, Request::Screen).await;
     phone.at().front = Front::Locked;
     assert_refused(&ask(&mut session, tap()).await, "locked");
-    ask(&mut session, Request::Screen).await;
+    let captures = phone.at().captures;
+    assert!(ask(&mut session, Request::Screen).await.capture.is_none());
+    assert_eq!(phone.at().captures, captures);
     assert_refused(&ask(&mut session, tap()).await, "locked");
     assert_refused(&ask(&mut session, open(APP)).await, "locked");
     assert_eq!(phone.taps(), 0);

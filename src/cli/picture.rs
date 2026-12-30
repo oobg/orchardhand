@@ -1,8 +1,8 @@
 //! Compares two pictures of the screen.
 
-pub(super) use crate::control::picture::{
-    Picture, animated_background, decode, encode, same_pixels,
-};
+pub(super) use crate::control::picture::{Image, Picture, decode, encode};
+#[cfg(test)]
+use crate::control::picture::{animated_background, same_pixels};
 
 use crate::phone::Point;
 
@@ -124,6 +124,65 @@ pub fn shrink(png: &[u8], longest: usize) -> Option<Vec<u8>> {
     };
     // It is sent far, so size matters more than a few milliseconds.
     encode(&small, png::Compression::Balanced)
+}
+
+#[test]
+#[ignore = "release comparison of the two blocking stages"]
+fn perf_png_reuse() {
+    use crate::control::picture::DECODES;
+    use std::{sync::Arc, time::Instant};
+    let mut picture = Picture {
+        width: 1284,
+        height: 2778,
+        pixel: 4,
+        line: 1284 * 4,
+        data: vec![42; 1284 * 2778 * 4],
+    };
+    for row in picture.data.chunks_exact_mut(picture.line) {
+        row[..642 * 4].fill(210);
+    }
+    let mut frame = |value| {
+        picture.data[0] = value;
+        encode(&picture, png::Compression::Fast).unwrap()
+    };
+    let first: Arc<[u8]> = frame(210).into();
+    let middle = frame(211);
+    let last = frame(212);
+    let point = Point::new(0.5, 0.5).unwrap();
+    let mut samples = [Vec::new(), Vec::new()];
+    for i in 0..43 {
+        for index in [i % 2, 1 - i % 2] {
+            let a = first.clone();
+            let b = middle.clone();
+            DECODES.set(0);
+            let start = Instant::now();
+            if index == 0 {
+                assert!(!same_pixels(&a, &b));
+                assert!(animated_background(&a, &b, &last, point));
+            } else {
+                let pair = (Image::new(a), Image::new(b));
+                assert!(!pair.0.same(&pair.1));
+                assert!(pair.0.animated(&pair.1, &Image::new(&last), point));
+            }
+            let elapsed = start.elapsed().as_micros();
+            assert_eq!(DECODES.get(), [5, 3][index]);
+            if i >= 3 {
+                samples[index].push(elapsed);
+            }
+        }
+    }
+    let [before, after] = samples.map(|mut times| {
+        times.sort_unstable();
+        [times[19], times[37]]
+    });
+    for (i, label) in ["p50", "p95"].iter().enumerate() {
+        eprintln!(
+            "{label} before(5) {} us after(3) {} us {:.2}x",
+            before[i],
+            after[i],
+            before[i] as f64 / after[i] as f64
+        );
+    }
 }
 
 #[test]

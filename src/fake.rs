@@ -159,6 +159,8 @@ struct State {
     #[cfg(test)]
     stationary: bool,
     #[cfg(test)]
+    decoding_until: Option<tokio::time::Instant>,
+    #[cfg(test)]
     reel: Option<Box<crate::control::iphone::Reel>>,
     #[cfg(test)]
     list_faults: std::collections::VecDeque<Fault>,
@@ -259,6 +261,8 @@ impl Default for Fake {
             frozen_frame: None,
             #[cfg(test)]
             stationary: false,
+            #[cfg(test)]
+            decoding_until: None,
             #[cfg(test)]
             reel: None,
             #[cfg(test)]
@@ -1069,6 +1073,12 @@ impl Device for Fake {
     #[cfg(test)]
     fn tap_frame(&self) -> crate::control::TapFrame {
         let state = self.state();
+        if state
+            .decoding_until
+            .is_some_and(|at| tokio::time::Instant::now() < at)
+        {
+            return crate::control::TapFrame::Missing;
+        }
         let Some(pixel) = state.keypad else {
             return crate::control::TapFrame::Unsupported;
         };

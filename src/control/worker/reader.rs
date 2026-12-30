@@ -605,7 +605,7 @@ impl<C: Connect> Worker<C> {
             .ax(self.device.as_mut().ok_or_else(lost)?, quick))
     }
 
-    pub(super) fn picture_watch(&self) -> Option<(u64, u64)> {
+    fn picture_revision(&self) -> Option<crate::control::FrontRevision> {
         let rev = self.device.as_ref()?.front_revision()?;
         rev.screen?;
         if rev.unclear
@@ -614,10 +614,29 @@ impl<C: Connect> Worker<C> {
         {
             return None;
         }
+        Some(rev)
+    }
+
+    pub(super) fn picture_watch(&self) -> Option<(u64, u64)> {
+        let rev = self.picture_revision()?;
         Some((rev.source, rev.changes))
     }
 
+    fn picture_note(&mut self, stage: &'static str) {
+        if let Some(device) = &mut self.device {
+            device.note(stage.into());
+        }
+    }
+
     pub(super) async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
+        Box::pin(self.take_picture(wait, false)).await
+    }
+
+    pub(super) async fn capture_request(&mut self, wait: Duration) -> Result<Shot, Reason> {
+        self.take_picture(wait, self.reader.managed).await
+    }
+
+    async fn take_picture(&mut self, wait: Duration, retry: bool) -> Result<Shot, Reason> {
         self.may_show()?;
         if self.reader.managed
             && let Some(device) = &mut self.device
@@ -629,34 +648,104 @@ impl<C: Connect> Worker<C> {
                 let _ = timeout(PICTURE_AFTER, fronts.wait_for(Option::is_some)).await;
             }
         }
-        let watch = self.reader.managed.then(|| self.picture_watch()).flatten();
-        let asked = Instant::now();
-        let way = self.orientation_now().await;
-        let image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
-        if !is_whole_png(&image) {
-            return Err(Reason::Phone(Fault::Failed(
-                "the iPhone sent a broken image".into(),
-            )));
+        // Retry only a missed direction, stale dimensions or a layout-only
+        // notification. A different app epoch (even a round trip), loss of
+        // the watch or two conflicting directions exhausts this request.
+        let epoch = |worker: &Self| {
+            let rev = worker.picture_revision()?;
+            Some((rev.source, rev.app_changes, rev.last?))
+        };
+        let original = retry.then(|| epoch(self)).flatten();
+        let mut pinned = None;
+        for attempt in 0..PICTURE_TRIES {
+            if attempt > 0 {
+                let Some((_, _, front)) = &original else {
+                    break;
+                };
+                self.hold(NOTICE).await?;
+                if epoch(self) != original {
+                    self.picture_note("capture epoch changed");
+                    break;
+                }
+                self.may_show()?;
+                self.allowed(front)?;
+                self.still_shows(front).await?;
+                if epoch(self) != original {
+                    self.picture_note("capture epoch changed");
+                    break;
+                }
+                self.picture_note("capture retry");
+            }
+            let watch = self.reader.managed.then(|| self.picture_watch()).flatten();
+            let asked = Instant::now();
+            let way = self.orientation_now().await;
+            if attempt > 0 && (way.is_none() || pinned.is_some() && way != pinned) {
+                self.picture_note("capture direction changed");
+                break;
+            }
+            if attempt > 0 && (epoch(self) != original || self.picture_watch() != watch) {
+                self.picture_note("capture watch changed");
+                break;
+            }
+            let image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
+            if !is_whole_png(&image) {
+                return Err(Reason::Phone(Fault::Failed(
+                    "the iPhone sent a broken image".into(),
+                )));
+            }
+            if let Some(film) = &self.film {
+                film.has_size_of(&image);
+            }
+            let mut after = self.orientation_now().await;
+            // A missing reply is not a turn. Ask once more under the same watch,
+            // never after a conflicting direction or an interruption.
+            if after.is_none() && way.is_some() && watch.is_some() && self.picture_watch() == watch
+            {
+                after = self.orientation_now().await;
+            }
+            if way.is_some() && after.is_some() && after != way {
+                self.picture_note("capture direction changed");
+                break;
+            }
+            pinned = way.or(after);
+            if after != way {
+                self.picture_note("capture direction missing");
+                continue;
+            }
+            if watch.is_some() && self.picture_watch() != watch {
+                self.picture_note("capture watch changed");
+                continue;
+            }
+            let image = match Self::display_picture(image, way).await {
+                Err(Reason::ScreenMoved) => {
+                    self.picture_note("capture dimensions changed");
+                    continue;
+                }
+                result => result?,
+            };
+            if attempt > 0 {
+                let Some((_, _, front)) = &original else {
+                    break;
+                };
+                self.still_shows(front).await?;
+                if epoch(self) != original {
+                    self.picture_note("capture epoch changed");
+                    break;
+                }
+            }
+            // Turning a native portrait buffer can take another frame.
+            if watch.is_some() && self.picture_watch() != watch {
+                self.picture_note("capture watch changed");
+                continue;
+            }
+            let aspect = crate::control::picture::size(&image)
+                .filter(|(w, h)| *w > 0 && *h > 0)
+                .map(|(w, h)| f64::from(h) / f64::from(w));
+            self.look_after = None;
+            return Ok(self.reader.publish_image(image, asked, way, aspect, watch));
         }
-        if let Some(film) = &self.film {
-            film.has_size_of(&image);
-        }
-        let mut after = self.orientation_now().await;
-        // A missing reply is not a turn. Ask once more under the same watch,
-        // never after a conflicting direction or an interruption.
-        if after.is_none() && way.is_some() && watch.is_some() && self.picture_watch() == watch {
-            after = self.orientation_now().await;
-        }
-        if after != way || watch.is_some() && self.picture_watch() != watch {
-            self.reader.state.image = None;
-            return Err(Reason::ScreenMoved);
-        }
-        let image = Self::display_picture(image, way).await?;
-        let aspect = crate::control::picture::size(&image)
-            .filter(|(w, h)| *w > 0 && *h > 0)
-            .map(|(w, h)| f64::from(h) / f64::from(w));
-        self.look_after = None;
-        Ok(self.reader.publish_image(image, asked, way, aspect, watch))
+        self.reader.state.image = None;
+        Err(Reason::ScreenMoved)
     }
 
     pub(super) async fn display_picture(

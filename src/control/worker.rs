@@ -1417,7 +1417,7 @@ impl<C: Connect> Worker<C> {
                     let answer = Box::pin(self.foreground(check, until)).await;
                     self.told = answer.as_ref().ok().cloned();
                     let front = answer.map(|(front, _)| front);
-                    self.retain_result(front.as_ref().ok());
+                    Box::pin(self.retain_result(front.as_ref().ok())).await;
                     front
                 };
                 if let Some(scope) = &job.refresh {
@@ -1532,14 +1532,24 @@ impl<C: Connect> Worker<C> {
                 let image = match (self.may_show(), front) {
                     (Err(reason), _) => Err(reason),
                     (Ok(()), Some(front)) => self.picture_of(&front).await,
-                    (Ok(()), None) => self.capture(self.limits.capture).await,
+                    (Ok(()), None) => {
+                        let wait = self.limits.capture;
+                        let unseen = self.look_after;
+                        let result = timeout(wait, Box::pin(self.capture_request(wait)))
+                            .await
+                            .unwrap_or(Err(Reason::Phone(Fault::Slow)));
+                        if result.is_err() {
+                            self.unsee(unseen);
+                        }
+                        result
+                    }
                 };
                 let image = image.map_err(|e| self.why(e));
                 read_screen = image.is_ok();
                 let _ = tx.send(image);
             }
-            Ask::Open(app, tx) => {
-                let result = self.open(app, None).await;
+            Ask::Open(app, image_start, tx) => {
+                let result = Box::pin(self.open(app, None, image_start)).await;
                 self.finish(result, tx).await;
             }
             Ask::Tap(tap, decision, track, tx) => {
@@ -1979,6 +1989,28 @@ impl<C: Connect> Worker<C> {
             }
         }
         self.check_sequence_end(&mut end, false)?;
+        // The lift hold can expire just before the final decode. Pin this
+        // result generation throughout the wait, never across a new layout.
+        if self.reader.managed
+            && end.view.is_some()
+            && matches!(&end.expect, Expect::App(id) if id == crate::elements::CALCULATOR)
+            && self.scene().is_some()
+            && !matches!(
+                self.device.as_ref().map(Device::tap_frame),
+                None | Some(crate::control::TapFrame::Unsupported)
+            )
+        {
+            let until = Instant::now() + PICTURE_AFTER;
+            while Instant::now() < until
+                && (self.result_frame().is_none()
+                    || self.is_flickering() && self.stationary_mark().is_none())
+            {
+                self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                    .await
+                    .map_err(Unread::Refused)?;
+                self.check_sequence_end(&mut end, true)?;
+            }
+        }
         if let Some(display) = std::mem::replace(&mut end.display, Ok(None)).map_err(|e| *e)?
             && let Some(result) = Box::pin(self.read_display(&how, &mut end, *display)).await?
         {
@@ -3306,6 +3338,14 @@ impl<C: Connect> Worker<C> {
     /// Get ready for a touch and make sure that the right app is in front. Gives
     /// the time of the question that said so.
     async fn arm_touch(&mut self, expect: &Expect) -> Result<Instant, Reason> {
+        Box::pin(self.arm_touch_until(expect, None)).await
+    }
+
+    async fn arm_touch_until(
+        &mut self,
+        expect: &Expect,
+        launch: Option<Instant>,
+    ) -> Result<Instant, Reason> {
         // Both at once, because each waits for the phone. This is only for an app
         // that was in front a moment ago, so that a refused input still hardly ever
         // shows on the phone.
@@ -3354,6 +3394,22 @@ impl<C: Connect> Worker<C> {
                         self.still_wanted()?;
                         return Ok(asked);
                     }
+                }
+                Some(Err(Fault::ForegroundChanged)) => {
+                    // Only the question was invalidated. Never replay preparation,
+                    // selection or permission, or accept a replacement listener.
+                    let until = launch.ok_or(Reason::Phone(Fault::ForegroundChanged))?;
+                    if Instant::now() >= until || source != self.front_source() {
+                        return Err(Reason::Interrupted);
+                    }
+                    let asked = Instant::now();
+                    tokio::time::timeout_at(until, Box::pin(self.ask_for_until(expect, until)))
+                        .await
+                        .map_err(|_| Reason::Interrupted)??;
+                    if source != self.front_source() {
+                        return Err(Reason::Interrupted);
+                    }
+                    return Ok(asked);
                 }
                 None | Some(Err(Fault::Slow)) => {}
                 Some(Err(fault)) => return Err(Reason::Phone(fault)),
@@ -4238,7 +4294,7 @@ impl<C: Connect> Worker<C> {
                 verify_canvas = self.check_canvas(&expect, tree.as_ref(), false).is_ok();
             }
         }
-        self.get_ready(&expect, tap.press, None).await?;
+        self.get_ready(&expect, tap.press, None, None).await?;
         if verify_canvas {
             let decision = decision.ok_or(Reason::OrientationUnknown)?;
             let baseline = decision.canvas.unwrap_or(decision.original);
@@ -4352,7 +4408,7 @@ impl<C: Connect> Worker<C> {
                 // that authorizes this repeat, even if it arrives at once.
                 let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
                 if let Some(mut contact) = clear {
-                    self.get_ready(&expect, tap.press, None).await?;
+                    self.get_ready(&expect, tap.press, None, None).await?;
                     let surface = self.device.as_ref().and_then(Device::input_surface);
                     if contact.live && surface.is_none() {
                         return Err(Reason::Interrupted);
@@ -4897,6 +4953,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         press: Press,
         said: Option<&told::Said>,
+        launch: Option<Instant>,
     ) -> Result<Option<Reason>, Reason> {
         let (send, ready) = oneshot::channel();
         let asking = self
@@ -4905,7 +4962,7 @@ impl<C: Connect> Worker<C> {
             .ok_or(Reason::OrientationUnknown)?
             .ask_orientation(ready);
         let prepare = async {
-            self.get_ready(expect, press, said).await?;
+            self.get_ready(expect, press, said, launch).await?;
             let _ = send.send(());
             Ok::<_, Reason>(())
         };
@@ -4926,7 +4983,7 @@ impl<C: Connect> Worker<C> {
         press: Press,
         said: Option<&told::Said>,
     ) -> Result<Option<Report>, Reason> {
-        let Some(reason) = self.arm_and_turn(expect, press, said).await? else {
+        let Some(reason) = self.arm_and_turn(expect, press, said, None).await? else {
             // The direct answer closing a monitored field scan must still
             // be fresh after the direction check.
             if !how.quick
@@ -4975,6 +5032,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         press: Press,
         said: Option<&told::Said>,
+        launch: Option<Instant>,
     ) -> Result<(), Reason> {
         if self.prepared_view.is_some() {
             self.check_prepared_view()?;
@@ -4993,7 +5051,7 @@ impl<C: Connect> Worker<C> {
                 None => false,
             };
             if !is_ready {
-                self.arm_touch(expect).await?;
+                Box::pin(self.arm_touch_until(expect, launch)).await?;
             }
         }
         self.stay_in(expect);
@@ -5296,7 +5354,7 @@ impl<C: Connect> Worker<C> {
             app,
             ..Launch::default()
         };
-        let mut report = self.open(app, None).await?;
+        let mut report = self.open(app, None, None).await?;
         report.front_changed = report.front.as_ref().and_then(|front| match front {
             Front::Hidden | Front::Unclear(_) => None,
             _ => Some(true),
@@ -6188,7 +6246,12 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn open(&mut self, mut app: Launch, gate: Option<&dyn Gate>) -> Result<Report, Reason> {
+    async fn open(
+        &mut self,
+        mut app: Launch,
+        gate: Option<&dyn Gate>,
+        image_start: Option<Instant>,
+    ) -> Result<Report, Reason> {
         // Only bringing an app to the front does no harm when it is done again.
         if app.restarts() || app.link.is_some() {
             self.is_settled()?;
@@ -6326,10 +6389,15 @@ impl<C: Connect> Worker<C> {
             && app.app == crate::elements::CALCULATOR
         {
             self.start_layout_version();
+            // A live decoder can start its key frame while the launch
+            // notification and the first process list are still in flight.
+            self.prime_keypad();
         }
         self.last_app = None;
-        let until = Instant::now() + self.limits.settle;
+        let mut until = replied + self.limits.settle;
         let mut early = app.ready && self.armed_at.is_none();
+        let standalone_arm = early && !self.reader.managed && self.tracks.batch.is_none();
+        let mut last = None;
         // A notification often follows the launch reply by a few ticks.
         // A verified arrival can start AX even during a burst.
         if app.ready && self.tracks.batch.is_some() && launch_events.watched_origin() {
@@ -6358,11 +6426,46 @@ impl<C: Connect> Worker<C> {
                 let front = expected_front(&expect);
                 self.saw(front.clone(), began);
                 front
-            } else if was_early {
-                self.confirm_and_arm().await?
+            } else if standalone_arm && (was_early || Instant::now() >= until) {
+                // A standalone preparation can outlast settling. Its overlapping
+                // question predates arming, so check again after a stale answer.
+                if was_early {
+                    self.confirm_and_arm().await?
+                } else {
+                    self.confirm().await?
+                }
             } else {
-                self.confirm().await?
+                // A confirmation can itself retry a cancelled process list.
+                // All of those attempts share the launch deadline.
+                let confirm = async {
+                    if was_early {
+                        self.confirm_and_arm().await
+                    } else {
+                        self.confirm().await
+                    }
+                };
+                match tokio::time::timeout_at(until, Box::pin(confirm)).await {
+                    Ok(answer) => answer?,
+                    Err(_) => {
+                        if let Some(device) = &mut self.device {
+                            device.note("launch confirmation deadline".into());
+                        }
+                        last.take().ok_or(Reason::TooSlow)?
+                    }
+                }
             };
+            if front == Front::Locked {
+                return Err(Reason::WrongApp {
+                    expected: expect,
+                    actual: front,
+                });
+            }
+            if !is_expected(&front, &expect) {
+                self.allowed(&front)?;
+            }
+            if front.asks().is_some() {
+                return Err(Reason::NotInFront(front));
+            }
             if front == Front::Hidden {
                 // The phone did accept it, and only a capture can show the result.
                 let _ = self.hold(BEFORE_CAPTURE).await;
@@ -6375,10 +6478,21 @@ impl<C: Connect> Worker<C> {
                 report.opened = Some(app.app);
                 return Ok(report);
             }
+            // Only an ambiguous image request spends its retry budget from
+            // command entry. Launch itself and a normal arrival keep their
+            // own deadlines, including Home transitions in a batch.
+            if matches!(front, Front::Unclear(_))
+                && let Some(start) = image_start
+            {
+                until = until.min(start + self.limits.settle.min(Duration::from_secs(5)));
+            }
             let arrived = is_expected(&front, &expect);
             // Getting ready can take longer than the app, and this was asked before.
-            if was_early && !arrived {
-                continue;
+            if !arrived {
+                last = Some(front.clone());
+                if was_early && (standalone_arm || Instant::now() < until) {
+                    continue;
+                }
             }
             if arrived || Instant::now() >= until {
                 let mut report = if arrived {

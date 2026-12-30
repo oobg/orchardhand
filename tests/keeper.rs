@@ -1144,6 +1144,10 @@ async fn a_command_that_takes_no_answer_holds_nobody_up_for_long() {
     let locked = run(&folder, &["lock"]).await;
     assert!(locked.status.success(), "{}", text(&locked.stderr));
     assert!(start.elapsed() < Duration::from_secs(4));
+    // A locked screen cannot supply the next large reply. The owner
+    // unlocks before the second slow reader connects.
+    assert_eq!(phone.at().front, Front::Locked);
+    phone.at().front = Front::Home;
     // Neither does one that waits for its picture when the process is told to end.
     let (_client, _) = wants_a_big_picture(&folder, &phone).await;
     let start = Instant::now();
