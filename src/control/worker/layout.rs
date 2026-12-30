@@ -694,13 +694,12 @@ impl<C: Connect> Worker<C> {
                 }
                 self.hold(NOTICE).await?;
             }
-            if let Some(mut question) = question {
-                let wait = self.limits.fresh.saturating_sub(after.elapsed());
-                let front = self
-                    .answer(&mut question, wait)
-                    .await?
-                    .ok_or(Reason::TooSlow)?
-                    .map_err(Reason::Phone)?;
+            if let Some(question) = question {
+                // Retries share the original permission's freshness deadline.
+                let (front, _) = Box::pin(
+                    self.foreground(ForegroundCheck::Permit(question), after + self.limits.fresh),
+                )
+                .await?;
                 self.judge(front, expect)?;
                 self.saw(expected_front(expect), after);
                 self.check_prepared_view()?;

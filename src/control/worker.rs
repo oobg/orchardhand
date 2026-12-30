@@ -259,6 +259,8 @@ type Question = JoinHandle<Result<Front, Fault>>;
 
 enum ForegroundCheck {
     Direct,
+    /// Already running alongside the post-permission direction check.
+    Permit(Question),
     Observation,
     Confirmation,
 }
@@ -3065,13 +3067,17 @@ impl<C: Connect> Worker<C> {
     // an input, consume a service retry or turn a tunnel loss into a race.
     async fn foreground(
         &mut self,
-        check: ForegroundCheck,
+        mut check: ForegroundCheck,
         until: Instant,
     ) -> Result<(Front, Instant), Reason> {
         loop {
             self.still_wanted()?;
             let asked = Instant::now();
-            let answer = match check {
+            let answer = match &mut check {
+                ForegroundCheck::Permit(question) => self
+                    .answer(question, until.saturating_duration_since(asked))
+                    .await?
+                    .ok_or(Reason::TooSlow)?,
                 ForegroundCheck::Direct => ask!(self, self.limits.call, ask_front()),
                 ForegroundCheck::Observation => self.ask_now(None).await,
                 ForegroundCheck::Confirmation => self.front_now().await.map(|(front, _)| front),
@@ -3088,6 +3094,11 @@ impl<C: Connect> Worker<C> {
                     }
                     if Instant::now() >= until {
                         return Err(Reason::Interrupted);
+                    }
+                    if let ForegroundCheck::Permit(question) = &mut check {
+                        self.check_prepared_view()?;
+                        self.check_layout()?;
+                        *question = self.question()?;
                     }
                 }
                 Err(fault) => return Err(Reason::Phone(fault)),

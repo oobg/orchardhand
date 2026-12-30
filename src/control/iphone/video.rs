@@ -68,6 +68,10 @@ pub struct Reel {
     // Receipt of the first packet in the last marker-terminated frame.
     // The decoder must have published this very picture before reuse.
     marked: Option<Instant>,
+    /// RTCP and audio never renew the media deadline.
+    pub(super) last_rtp: Option<Instant>,
+    /// The sender's cumulative packet and octet counts during RTP silence.
+    reported: Option<[u8; 8]>,
     /// Frames before the next key frame cannot be shown.
     is_broken: bool,
     /// Who sends the video.
@@ -92,6 +96,8 @@ impl Reel {
             order: Order::default(),
             frame: None,
             marked: None,
+            last_rtp: None,
+            reported: None,
             is_broken: true,
             sender: None,
             begun: 0,
@@ -105,11 +111,12 @@ impl Reel {
         self.decoder.get_or_insert_default().subscribe()
     }
 
-    pub(super) fn stationary(&self) -> Option<Instant> {
+    pub(crate) fn stationary(&self) -> Option<Instant> {
         if self.is_broken || self.order.missing.is_some() || self.frame.is_some() {
             return None;
         }
         self.marked
+            .filter(|came| came.elapsed() < super::STREAM_TIMEOUT)
     }
 
     /// Take a packet. Gives what to send back, a request for a key frame, but only when
@@ -118,6 +125,17 @@ impl Reel {
         if is_rtcp(datagram) {
             let report = Report::parse(datagram)?;
             if self.sender == Some(report.sender) {
+                // A changed count without any intervening media means the
+                // sender advanced past our last picture. Do not wait for a
+                // sequence gap in an RTP packet that might never arrive.
+                if self
+                    .reported
+                    .replace(report.sent)
+                    .is_some_and(|old| old != report.sent)
+                {
+                    self.dated = None;
+                    self.starts_anew();
+                }
                 self.clock.compare(report, now);
                 if self.clock.span.is_zero() {
                     self.dated = None;
@@ -129,7 +147,12 @@ impl Reel {
             self.marked = None;
             return None;
         };
-        if self.sender.replace(packet.ssrc) != Some(packet.ssrc) {
+        self.reported = None;
+        let expired = self
+            .last_rtp
+            .replace(now)
+            .is_some_and(|last| now.duration_since(last) >= super::STREAM_TIMEOUT);
+        if self.sender.replace(packet.ssrc) != Some(packet.ssrc) || expired {
             self.clock = Clock::default();
             self.dated = None;
             self.parameters = Parameters::default();
@@ -332,6 +355,8 @@ struct Report {
     time: u64,
     /// The timestamp of the video at that time.
     timestamp: u32,
+    /// Packet and octet counters. Any difference matters, including wrap.
+    sent: [u8; 8],
 }
 
 impl Report {
@@ -342,10 +367,12 @@ impl Report {
         }
         let (sender, rest) = rest.split_first_chunk()?;
         let (time, rest) = rest.split_first_chunk()?;
+        let (timestamp, rest) = rest.split_first_chunk()?;
         Some(Self {
             sender: u32::from_be_bytes(*sender),
             time: u64::from_be_bytes(*time),
-            timestamp: u32::from_be_bytes(*rest.first_chunk()?),
+            timestamp: u32::from_be_bytes(*timestamp),
+            sent: *rest.first_chunk()?,
         })
     }
 }
@@ -678,6 +705,18 @@ mod tests {
             self.now += Duration::from_micros(16_667);
         }
 
+        fn marked_key(&mut self) {
+            let data = include_bytes!("../../serve/view/pretend-light.h265");
+            let mut units = rusty_h265::nal::split_annex_b(data).into_iter().peekable();
+            while let Some(unit) = units.next() {
+                let mut packet = self.packet(unit);
+                if units.peek().is_none() {
+                    packet[1] |= 0x80;
+                }
+                self.arrives(&packet);
+            }
+        }
+
         fn plain(&mut self, mark: u8) {
             self.sends(&[PLAIN << 1, 1, mark]);
             self.next_frame();
@@ -697,6 +736,51 @@ mod tests {
             self.sends(&[PIECE << 1, 1, 0x40 | KEY, mark]);
             self.next_frame();
         }
+    }
+
+    impl Reel {
+        // Feed the same packet parser used for the phone to the keypad tests.
+        pub(crate) fn still_key(came: Instant) -> Self {
+            let (mut phone, film) = Phone::new();
+            let _viewer = film.watch();
+            phone.now = came;
+            phone.plain(0);
+            phone.now = came;
+            phone.marked_key();
+            assert_eq!(phone.reel.stationary(), Some(came));
+            phone.reel
+        }
+
+        pub(crate) fn sender_report(&mut self, second: u32, packets: u32, bytes: u32) {
+            let of = report(second * 1000, 24);
+            let mut packet = vec![0x80, SENDER_REPORT, 0, 6];
+            packet.extend(of.sender.to_be_bytes());
+            packet.extend(of.time.to_be_bytes());
+            packet.extend(of.timestamp.to_be_bytes());
+            packet.extend(packets.to_be_bytes());
+            packet.extend(bytes.to_be_bytes());
+            self.take(&packet, Instant::now(), false);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rtcp_does_not_extend_the_last_picture_or_hide_missing_video() {
+        let began = Instant::now();
+        for (packets, bytes) in [(8, 500), (7, 501)] {
+            let mut reel = Reel::still_key(began);
+            reel.sender_report(0, 7, 500);
+            reel.sender_report(1, packets, bytes);
+            assert!(reel.stationary().is_none());
+        }
+        let mut reel = Reel::still_key(began);
+        for second in 0..10 {
+            reel.sender_report(second, 7, 500);
+            assert_eq!(reel.last_rtp, Some(began));
+            assert_eq!(reel.stationary(), Some(began));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        reel.sender_report(10, 7, 500);
+        assert!(reel.stationary().is_none());
     }
 
     fn frames(viewer: &mut Viewer) -> Vec<(bool, Vec<u8>)> {
@@ -753,15 +837,7 @@ mod tests {
         let (mut phone, _) = Phone::new();
         let current = phone.reel.for_taps();
         assert_eq!(phone.reel.stationary(), None);
-        let data = include_bytes!("../../serve/view/pretend-light.h265");
-        let mut units = rusty_h265::nal::split_annex_b(data).into_iter().peekable();
-        while let Some(unit) = units.next() {
-            let mut packet = phone.packet(unit);
-            if units.peek().is_none() {
-                packet[1] |= 0x80;
-            }
-            phone.arrives(&packet);
-        }
+        phone.marked_key();
         let mut frames = current.borrow().clone().unwrap();
         let next = frames.wait_for(|v| matches!(v, TapFrame::Current { .. }));
         let frame = tokio::time::timeout(Duration::from_secs(5), next)
@@ -965,6 +1041,7 @@ mod tests {
             sender: 5,
             time: (3_900_000_000 << 32) + (u64::from(ms) << 32) / 1000,
             timestamp: ms.wrapping_mul(ticks_per_ms),
+            sent: [0; 8],
         }
     }
 

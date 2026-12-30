@@ -31,7 +31,7 @@ fn stationary_pad(phone: &Fake) {
     let mut s = phone.state();
     s.stationary = true;
     s.dated_video = None;
-    s.invalidate_list = true;
+    s.list_faults.push_back(Fault::ForegroundChanged);
     s.pace.as_mut().unwrap().front = 250 * MS;
     let tree = s.tree.as_mut().unwrap();
     // The quick first AX dump has the handle and trait, no identifiers.
@@ -49,7 +49,7 @@ async fn stationary_ios27_learns_reconnects_and_clears_across_foreground_races()
         let report = control.taps_with_result(open_sum()).await;
         let measured = calls.since(began);
         assert_eq!(report.done.len(), 11, "{report:?} {measured:?}");
-        assert!(!phone.state().invalidate_list);
+        assert!(phone.state().list_faults.is_empty());
         assert!(store.dir().join("fixed-layout.json").is_file());
         let first = measured.iter().find(|c| c.call == "touch").unwrap();
         let scans: Vec<_> = measured
@@ -223,16 +223,7 @@ async fn read_result(phone: &Fake, control: &Control, calls: &Calls, single: boo
     how
 }
 
-#[tokio::test(start_paused = true)]
-async fn stationary_clear_stops_if_the_stream_disappears_after_the_result() {
-    let store = temporary();
-    let (phone, control, calls) = setup(store.dir());
-    stationary_pad(&phone);
-    let report = control.taps_with_result(open_sum()).await;
-    assert_eq!(report.done.len(), 11);
-    let how = read_result(&phone, &control, &calls, true).await;
-    phone.state().without_changes = true;
-    calls.clear();
+async fn clear_once(control: &Control, how: Read) -> crate::control::Report {
     let tap = TapRead {
         how: Read { quick: true, ..how },
         expect: Some(Expect::App(CALCULATOR.into())),
@@ -245,8 +236,150 @@ async fn stationary_clear_stops_if_the_stream_disappears_after_the_result() {
         Some(elements::Kind::Key),
     )))
     .0;
+    control.tap_read(tap, pick).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn rtcp_reports_without_rtp_cannot_clear_a_replaced_key() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    phone.state().no_surface = false;
+    phone.state().list_faults.clear();
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11, "{report:?}");
+    let how = read_result(&phone, &control, &calls, true).await;
+    let crate::control::TapFrame::Current { came, .. } = phone.tap_frame() else {
+        panic!("missing result picture");
+    };
+    let mut reel = crate::control::iphone::Reel::still_key(came);
+    for second in 0..=12 {
+        tokio::time::sleep_until(came + second * 1000 * MS).await;
+        reel.sender_report(second, 10 + second, 500 + 100 * second);
+    }
+    tokio::time::sleep_until(came + 12330 * MS).await;
+    {
+        let mut s = phone.state();
+        s.reel = Some(Box::new(reel));
+        let keys = &mut s.tree.as_mut().unwrap().elements;
+        let clear = keys
+            .iter_mut()
+            .find(|e| e.name.as_deref() == Some(CLEAR))
+            .unwrap();
+        clear.name = Some("Send payment".into());
+        s.actions.clear();
+    }
+    calls.clear();
+    let done = clear_once(&control, how).await;
+    let trace = calls.since(came);
+    assert!(
+        !phone.actions().iter().any(|a| a.starts_with("down")),
+        "{done:?} {trace:?}"
+    );
+    assert_eq!(done.outcome, Outcome::NotSent);
+}
+
+async fn retry_after_permission(ac: bool, lost: bool) {
+    let store = temporary();
+    {
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        run(&control, &calls, true).await;
+    }
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    let how = if ac {
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        Some(read_result(&phone, &control, &calls, true).await)
+    } else {
+        None
+    };
+    phone.state().actions.clear();
+    calls.clear();
+    let device = phone.clone();
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let control = control.asking_first(move || {
+        let mut state = device.state();
+        if state.front == Front::App(CALCULATOR.into())
+            && !once.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            state.list_faults.push_back(Fault::ForegroundChanged);
+            if lost {
+                state.list_faults.push_back(Fault::Lost("tunnel".into()));
+            }
+        }
+        Ok(())
+    });
     let began = Instant::now();
-    let done = control.tap_read(tap, pick).await;
+    let reason = if let Some(how) = how {
+        let done = clear_once(&control, how).await;
+        assert_eq!(done.outcome == Outcome::Sent, !lost, "{done:?}");
+        done.reason
+    } else {
+        let report = control.tap_sequence(open_sum()).await;
+        assert_eq!(report.done.len(), if lost { 1 } else { 11 }, "{report:?}");
+        report.stopped.and_then(|stop| stop.report.reason)
+    };
+    if lost {
+        assert!(
+            matches!(reason, Some(crate::control::Reason::Phone(Fault::Lost(_)))),
+            "{reason:?}"
+        );
+    } else {
+        assert!(reason.is_none(), "{reason:?}");
+    }
+    let trace = calls.since(began);
+    assert!(phone.state().list_faults.is_empty());
+    assert!(
+        !trace.iter().any(|c| c.call == "read elements"),
+        "{trace:?}"
+    );
+    assert_eq!(
+        phone
+            .actions()
+            .iter()
+            .filter(|a| a.starts_with("down"))
+            .count(),
+        if lost {
+            0
+        } else if ac {
+            1
+        } else {
+            10
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_permission_on_reconnect() {
+    retry_after_permission(false, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_permission_on_clear() {
+    retry_after_permission(true, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_permission_preserves_tunnel_loss_and_sends_nothing() {
+    for ac in [false, true] {
+        retry_after_permission(ac, true).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stationary_clear_stops_if_the_stream_disappears_after_the_result() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    let how = read_result(&phone, &control, &calls, true).await;
+    phone.state().without_changes = true;
+    calls.clear();
+    let began = Instant::now();
+    let done = clear_once(&control, how).await;
     assert_eq!(done.outcome, Outcome::NotSent, "{done:?}");
     assert!(!calls.since(began).iter().any(|c| c.call == "touch"));
 }
@@ -264,7 +397,7 @@ async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, s
             .as_ref()
             .unwrap()
             .send_modify(|h| h.as_mut().unwrap().asked -= 2000 * MS);
-        state.invalidate_list = true;
+        state.list_faults.push_back(Fault::ForegroundChanged);
     } else {
         phone.state().frozen_frame.get_or_insert(began);
     }
@@ -272,19 +405,7 @@ async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, s
         control.front().await.unwrap(),
         Front::App(CALCULATOR.into())
     );
-    let tap = TapRead {
-        how: Read { quick: true, ..how },
-        expect: Some(Expect::App(CALCULATOR.into())),
-        press: Press::Once,
-        wait: Wait::Seen,
-        seen: None,
-    };
-    let pick = elements::picker(Wanted::Named(Named::only(
-        CLEAR.into(),
-        Some(elements::Kind::Key),
-    )))
-    .0;
-    let done = control.tap_read(tap, pick).await;
+    let done = clear_once(control, how).await;
     let clear = calls.since(began);
     assert_eq!(done.outcome, Outcome::Sent, "{done:?} {clear:?}");
     assert!(

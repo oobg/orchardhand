@@ -159,7 +159,9 @@ struct State {
     #[cfg(test)]
     stationary: bool,
     #[cfg(test)]
-    invalidate_list: bool,
+    reel: Option<Box<crate::control::iphone::Reel>>,
+    #[cfg(test)]
+    list_faults: std::collections::VecDeque<Fault>,
     #[cfg(test)]
     dated_video: Option<tokio::time::Instant>,
     #[cfg(test)]
@@ -256,7 +258,9 @@ impl Default for Fake {
             #[cfg(test)]
             stationary: false,
             #[cfg(test)]
-            invalidate_list: false,
+            reel: None,
+            #[cfg(test)]
+            list_faults: Default::default(),
             #[cfg(test)]
             dated_video: None,
             #[cfg(test)]
@@ -735,8 +739,10 @@ impl Device for Fake {
             let mut state = self.state();
             state.questions += 1;
             #[cfg(test)]
-            if matches!(state.front, Front::App(_)) && std::mem::take(&mut state.invalidate_list) {
-                return Box::pin(async { Err(Fault::ForegroundChanged) });
+            if matches!(state.front, Front::App(_))
+                && let Some(fault) = state.list_faults.pop_front()
+            {
+                return Box::pin(async { Err(fault) });
             }
             let questions = state.questions;
             let then = state.at_question.take_if(|(at, _)| *at == questions);
@@ -1037,6 +1043,10 @@ impl Device for Fake {
     fn stationary_frame(&self, came: tokio::time::Instant) -> bool {
         let state = self.state();
         state.stationary
+            && state
+                .reel
+                .as_ref()
+                .is_none_or(|reel| reel.stationary() == Some(came))
             && !state.without_changes
             && state.frozen_frame.is_none()
             && state

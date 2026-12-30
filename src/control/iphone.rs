@@ -1494,8 +1494,7 @@ impl Device for IPhone {
             stream.is_live()
                 && !self.film.is_paused()
                 && seen.marked == Some(came)
-                && seen.video_start <= came
-                && seen.video_packet.elapsed() < STREAM_TIMEOUT
+                && came.elapsed() < STREAM_TIMEOUT
         })
     }
 
@@ -1642,9 +1641,7 @@ const STREAM_ENDS: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy)]
 struct Reception {
-    packet: Instant,
-    // Audio alone must not keep a stopped video stream current.
-    video_start: Instant,
+    // Grace from opening the stream, renewed only by actual video RTP.
     video_packet: Instant,
     marked: Option<Instant>,
     video: Option<(Instant, Instant)>,
@@ -1671,8 +1668,6 @@ impl LiveStream {
     ) -> Self {
         let (stop, mut stopped) = oneshot::channel();
         let reception = Arc::new(watch::Sender::new(Reception {
-            packet: Instant::now(),
-            video_start: Instant::now(),
             video_packet: Instant::now(),
             marked: None,
             video: None,
@@ -1697,12 +1692,7 @@ impl LiveStream {
                         let now = Instant::now();
                         let mut reply = None;
                         let mut reception = *seen.borrow();
-                        reception.packet = now;
                         if let media::Packet::Video { data, port } = packet {
-                            if now.duration_since(reception.video_packet) >= STREAM_TIMEOUT {
-                                reception.video_start = now;
-                            }
-                            reception.video_packet = now;
                             let scene = motion.take(&data, now);
                             // Before the scene, which counts for less then.
                             flickers.store(motion.is_flickering(), Ordering::Release);
@@ -1716,6 +1706,9 @@ impl LiveStream {
                                 }
                                 reply = Some((port, request));
                             }
+                        }
+                        if let Some(last) = reel.last_rtp {
+                            reception.video_packet = last;
                         }
                         reception.marked = reel.stationary();
                         reception.video = motion.video_span;
@@ -1740,7 +1733,7 @@ impl LiveStream {
     }
 
     fn is_live(&self) -> bool {
-        !self.task.is_finished() && self.reception.borrow().packet.elapsed() < STREAM_TIMEOUT
+        !self.task.is_finished() && self.reception.borrow().video_packet.elapsed() < STREAM_TIMEOUT
     }
 
     fn video_span(&self) -> Option<(Instant, Instant)> {
