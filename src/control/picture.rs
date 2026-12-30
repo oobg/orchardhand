@@ -100,9 +100,17 @@ impl<T: AsRef<[u8]>> Image<T> {
         latest: &Image<impl AsRef<[u8]>>,
         point: Point,
     ) -> bool {
-        if middle.png.as_ref() == latest.png.as_ref() {
-            return false;
-        }
+        middle.png.as_ref() != latest.png.as_ref()
+            && self.fixed_target(middle, latest, point, false)
+    }
+
+    fn fixed_target(
+        &self,
+        middle: &Image<impl AsRef<[u8]>>,
+        latest: &Image<impl AsRef<[u8]>>,
+        point: Point,
+        allow_still: bool,
+    ) -> bool {
         let (Some(a), Some(b)) = (self.pixels(), middle.pixels()) else {
             return false;
         };
@@ -198,7 +206,7 @@ impl<T: AsRef<[u8]>> Image<T> {
                 }
             }
         }
-        moving > 0
+        allow_still || moving > 0
     }
 }
 
@@ -207,6 +215,11 @@ pub(crate) fn same_pixels(before: &[u8], now: &[u8]) -> bool {
     Image::new(before).same(&Image::new(now))
 }
 
+pub(crate) fn fixed_canvas(before: &[u8], middle: &[u8], latest: &[u8], point: Point) -> bool {
+    Image::new(before).fixed_target(&Image::new(middle), &Image::new(latest), point, true)
+}
+
+#[cfg(test)]
 pub(crate) fn animated_background(
     before: &[u8],
     middle: &[u8],
@@ -426,6 +439,7 @@ mod tests {
             let middle = price(100, 9, opacity);
             let latest = price(210, 9, opacity);
             assert!(animated_background(&unchanged, &middle, &latest, target));
+            assert!(!fixed_canvas(&before, &middle, &latest, target));
             assert!(!animated_background(
                 &price(24, 1, opacity),
                 &middle,

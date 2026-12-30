@@ -791,6 +791,7 @@ impl Session {
     async fn initial_front(&self, sequence: bool) -> Result<Front, Why> {
         let front = self
             .control
+            .keeping_out(self.rules.permit()?.protected())
             .initial_front(sequence)
             .await
             .map_err(|r| Why::from(&r))?;
@@ -953,6 +954,9 @@ impl Session {
 
     fn allowed(&self, front: &Front) -> Result<(), Why> {
         let policy = self.rules.permit()?;
+        if let Some(kind) = front.unclear_kind() {
+            self.calls.skips().unclear_kind = Some(kind);
+        }
         if self.switcher.is_open() && !policy.protected().is_empty() {
             let mut why = Why::from(&Reason::AppSwitcher);
             why.message = SWITCHER.into();

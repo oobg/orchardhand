@@ -14,7 +14,7 @@ use super::times::Observer;
 use crate::control::{
     Asking, Button, CalculatorSkip, Changes, Connect, Device, Fault, Fronts, Input, Launch,
     Listing, Naming, Powering, Reading, Say, SkipReason, TapsStop, Touch, TreeReading, Turning,
-    watching::Film,
+    UnclearKind, VideoSkip, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -37,6 +37,10 @@ struct Done {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skips {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_skip: Option<VideoSkip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclear_kind: Option<UnclearKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_skip: Option<SkipReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,7 +201,10 @@ impl<D: Device> Measured<D> {
                 let mut stats = running.calls.skips();
                 let count = match &front {
                     Ok(crate::control::Front::Home) => Some(&mut stats.front_home),
-                    Ok(crate::control::Front::Unclear(_)) => Some(&mut stats.front_unclear),
+                    Ok(front @ crate::control::Front::Unclear(_)) => {
+                        stats.unclear_kind = front.unclear_kind();
+                        Some(&mut stats.front_unclear)
+                    }
                     Err(Fault::ForegroundChanged) => Some(&mut stats.front_changed),
                     _ => None,
                 };
@@ -350,9 +357,23 @@ impl<D: Device> Device for Measured<D> {
         self.inner.unplug_keys().await
     }
 
+    fn video_skip(&self) -> VideoSkip {
+        self.inner.video_skip()
+    }
+
+    fn unclear(&self, kind: UnclearKind) {
+        self.calls.skips().unclear_kind = Some(kind);
+    }
+
     fn calculator_skip(&self, skip: CalculatorSkip) {
         let mut skips = self.calls.skips();
         match skip {
+            CalculatorSkip::Frame(reason) => {
+                if skips.layout_skip.is_none() {
+                    skips.layout_skip = Some(SkipReason::Frame);
+                    skips.video_skip = Some(reason);
+                }
+            }
             CalculatorSkip::Layout(reason) => {
                 skips.layout_skip.get_or_insert(reason);
             }

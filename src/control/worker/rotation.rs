@@ -28,24 +28,51 @@ impl Touch {
 }
 
 impl<C: Connect> Worker<C> {
-    // A tall raw buffer alone is ambiguous: landscape apps can also send
-    // one. Require the full-screen AX root in interface coordinates, with
-    // no controls, missing elements, overlay or interruption.
+    // Only a completed NoData reply can stand in for a missing AX root.
+    // A cancelled read, lost tunnel or unconfirmed stop never qualifies.
+    pub(super) async fn point_tree(&mut self, canvas: bool) -> Result<Option<RawTree>, Reason> {
+        let reading = self.start_reading(true)?;
+        let tree = if canvas {
+            let result = tokio::select! {
+                biased;
+                () = over(self.turn.clone(), self.closing.clone()) => return Err(self.why(Reason::Interrupted)),
+                reply = timeout(self.limits.read, reading) => reply,
+            };
+            self.last_call = Instant::now();
+            match result {
+                Ok(Err(Unread::NoData(_)))
+                    if self.device.as_ref().is_some_and(|d| !d.is_reading_stuck()) =>
+                {
+                    return Ok(None);
+                }
+                Ok(Err(Unread::Disconnected(why))) => return Err(Reason::Phone(Fault::Lost(why))),
+                Ok(Err(why)) => return Err(unread_to_tap(why)),
+                reply => self.input_tree(reply.ok())?,
+            }
+        } else {
+            self.wait_for_tree(reading).await?
+        };
+        let tree = tree.ok_or_else(|| {
+            Reason::NoScreen(Fault::Failed("could not check what covers the app".into()))
+        })?;
+        self.check_point_root(&tree)?;
+        Ok(Some(tree))
+    }
+
+    // A missing root or size requires a separate three-picture proof. Never
+    // substitute pixels for a conflicting direction, bounds or system root.
     pub(super) fn check_canvas(
         &self,
         expect: &Expect,
         tree: Option<&RawTree>,
         infer: bool,
-    ) -> Result<(), Reason> {
+    ) -> Result<bool, Reason> {
         let refused = if infer {
             Reason::OrientationUnknown
         } else {
             Reason::Moved
         };
-        let Some((tree, picture)) = tree.zip(self.named) else {
-            return Err(refused);
-        };
-        let Some((width, height)) = tree.size else {
+        let Some(picture) = self.named else {
             return Err(refused);
         };
         let watched = self
@@ -60,12 +87,27 @@ impl<C: Connect> Worker<C> {
                     && Some((rev.source, rev.changes)) == picture.watch
             });
         if !watched
-            || !tree.elements.is_empty()
-            || tree.has_gaps
-            || !tree.has_ended
-            || !tree.is_of_an_app()
             || !matches!(expect, Expect::App(_))
-            || width <= 0.
+            || tree.is_some_and(|t| {
+                !t.elements.is_empty() || t.has_gaps || !t.has_ended || !t.is_of_an_app()
+            })
+        {
+            return Err(refused);
+        }
+        let way = picture.way.unwrap_or(Orientation::Portrait);
+        if tree
+            .and_then(|t| t.orientation)
+            .is_some_and(|current| current != way)
+        {
+            return Err(Reason::Landscape);
+        }
+        let Some((width, height)) = tree.and_then(|t| t.size) else {
+            if way != Orientation::Portrait || !picture.aspect.is_some_and(|a| a > 1.) {
+                return Err(refused);
+            }
+            return Ok(true);
+        };
+        if width <= 0.
             || height <= 0.
             || !width.is_finite()
             || !height.is_finite()
@@ -75,11 +117,11 @@ impl<C: Connect> Worker<C> {
         {
             return Err(refused);
         }
-        let way = picture.way.unwrap_or(Orientation::Portrait);
-        if tree.orientation.is_some_and(|current| current != way) || (infer && height <= width) {
+        if infer && height <= width {
             return Err(Reason::Landscape);
         }
-        way.check_size((width, height))
+        way.check_size((width, height))?;
+        Ok(false)
     }
 
     // Private evidence only. Do not publish a new picture or extend the
@@ -104,21 +146,17 @@ impl<C: Connect> Worker<C> {
         point: Point,
         baseline: Arc<[u8]>,
         infer: bool,
+        no_bounds: bool,
     ) -> Result<(), Reason> {
-        let reading = self.start_reading(true)?;
-        let tree = self
-            .wait_for_tree(reading)
-            .await?
-            .ok_or(Reason::OrientationUnknown)?;
-        self.check_point_root(&tree)?;
-        self.check_canvas(expect, Some(&tree), infer)?;
+        let tree = self.point_tree(true).await?;
+        let require_three = self.check_canvas(expect, tree.as_ref(), infer)? || no_bounds;
         // A silent edit or half turn can preserve the bounds. Recheck the
         // last verified picture even when the orientation is known.
         let current = self.canvas_sample(expect).await?;
-        if current != baseline.as_ref() {
+        if require_three || current != baseline.as_ref() {
             let next = self.canvas_sample(expect).await?;
             let stable = tokio::task::spawn_blocking(move || {
-                crate::control::picture::animated_background(&baseline, &current, &next, point)
+                crate::control::picture::fixed_canvas(&baseline, &current, &next, point)
             })
             .await
             .unwrap_or(false);

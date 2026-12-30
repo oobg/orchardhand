@@ -292,7 +292,8 @@ impl<C: Connect> Worker<C> {
                 *before = self.read_screen().await.ok();
                 self.point_direction(before.as_ref()).await?;
                 self.uncovered(before.as_ref())?;
-                self.check_point_cover(&expect, before.as_ref()).await?;
+                self.check_point_cover(&expect, before.as_ref(), false)
+                    .await?;
                 // A screen that can tell is worth reading before every tap.
                 self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());
                 let known = self.arm_touch(&expect).await?;

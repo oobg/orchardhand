@@ -426,7 +426,10 @@ impl<C: Connect> Worker<C> {
             };
             // A stale monitor must never overrule a direct lock or protected
             // app answer, even if the next list would show the previous app.
-            if answer == Front::Locked || self.allowed(&answer).is_err() {
+            if answer == Front::Locked
+                || matches!(answer, Front::Unclear(_)) && !answer.retry_observation()
+                || self.allowed(&answer).is_err()
+            {
                 return Ok(answer);
             }
             // The answer may be behind for a moment after a change, so ask again then.
@@ -441,6 +444,9 @@ impl<C: Connect> Worker<C> {
             }
             if Instant::now() >= until {
                 let why = "the iPhone tells of another app than it lists";
+                if let Some(device) = &self.device {
+                    device.unclear(crate::control::UnclearKind::ListenerConflict);
+                }
                 return Ok(Front::Unclear(why.into()));
             }
             sleep(NOTICE).await;

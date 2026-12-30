@@ -1,7 +1,7 @@
 //! A private consumer of the input stream. No viewer, file, extra stream or
 //! wait on the packet reader. Dropping a reference frame ends the whole chain.
 
-use super::VideoFrame;
+use super::{VideoFrame, VideoSkip};
 use crate::control::TapFrame;
 use rusty_h265::Decoder;
 use std::sync::Arc;
@@ -37,8 +37,14 @@ impl Decode {
         }
     }
 
-    pub(super) fn offer(&mut self, frame: &VideoFrame, began: Instant, marked: bool) -> bool {
-        if self.queue.as_ref().is_some_and(mpsc::Sender::is_closed) {
+    pub(super) fn offer(
+        &mut self,
+        frame: &VideoFrame,
+        began: Instant,
+        marked: bool,
+    ) -> Result<(), VideoSkip> {
+        let failed = self.queue.as_ref().is_some_and(mpsc::Sender::is_closed);
+        if failed {
             self.reset();
         }
         if self.queue.is_none() && frame.is_key {
@@ -62,11 +68,48 @@ impl Decode {
                 })
                 .is_ok()
         {
-            return true;
+            return Ok(());
         }
+        let reason = if failed || self.queue.as_ref().is_some_and(mpsc::Sender::is_closed) {
+            VideoSkip::DecodeError
+        } else if self.queue.is_some() {
+            VideoSkip::QueueReset
+        } else {
+            VideoSkip::NoKeyframe
+        };
         self.reset();
-        false
+        Err(reason)
     }
+}
+
+#[test]
+fn device27_decoder_loss_and_backpressure_have_distinct_reasons() {
+    let now = Instant::now();
+    let frame = VideoFrame {
+        is_key: false,
+        data: Arc::from([0u8]),
+        made: None,
+        came: now,
+    };
+    let (send, receive) = mpsc::channel(1);
+    let mut decoder = Decode::default();
+    assert_eq!(
+        decoder.offer(&frame, now, false),
+        Err(VideoSkip::NoKeyframe)
+    );
+    decoder.queue = Some(send.clone());
+    assert!(decoder.offer(&frame, now, false).is_ok());
+    assert_eq!(
+        decoder.offer(&frame, now, false),
+        Err(VideoSkip::QueueReset)
+    );
+    assert!(decoder.queue.is_none());
+    drop(receive);
+    decoder.queue = Some(send);
+    assert_eq!(
+        decoder.offer(&frame, now, false),
+        Err(VideoSkip::DecodeError)
+    );
 }
 
 // One completed slice per finished picture rules out a picture still in
