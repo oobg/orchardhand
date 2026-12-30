@@ -398,7 +398,7 @@ impl<C: Connect> Worker<C> {
                             && Some(view) == self.prepared_view.as_ref()
                     })
                     .and_then(|view| {
-                        self.display_from_pad(&shown.tree, read, &keys, view, &row.how)
+                        self.display_from_pad(&mut shown.tree, read, &keys, view, &row.how)
                     });
                 if sequence && display.is_none() && self.tracks.read_result {
                     self.skip(CalculatorSkip::Display(SkipReason::Monitor));

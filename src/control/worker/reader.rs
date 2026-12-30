@@ -18,6 +18,20 @@ struct Plan {
     front: Option<Foreground>,
 }
 
+fn may_join(job: &Job, how: &Read) -> bool {
+    let Ask::Tree(request, TreeUse::Screen, _) = &job.ask else {
+        return false;
+    };
+    snapshot::eligible(request)
+        && request.reader == how.reader
+        && request.keep_out == how.keep_out
+        && job.keep_out == how.keep_out
+        && !job.turn.is_over()
+        && job.refresh.as_ref().is_some_and(|scope| {
+            scope.reader == how.reader && (scope.rules)().as_ref() == Some(&how.keep_out)
+        })
+}
+
 enum Alarm {
     Switch(Fronts, Option<Foreground>),
     Deadline(Fronts, Option<Foreground>, Instant),
@@ -85,7 +99,6 @@ pub(super) struct Image {
     pub picture: rotation::Picture,
     // Until the consumer has checked the foreground and its live policy,
     // only the number and timestamp exist here. The PNG belongs to the caller.
-    png: OnceLock<Vec<u8>>,
     accepted: OnceLock<Instant>,
 }
 
@@ -104,7 +117,7 @@ impl Image {
 }
 
 /// A delivery acknowledgement cannot keep an obsolete capture alive or
-/// attach its bytes to a later picture. Only the reader owns the strong link.
+/// accept a later picture. Only the reader owns the strong link.
 #[derive(Clone, Default)]
 pub(in crate::control) struct Images(Arc<std::sync::Mutex<std::sync::Weak<Image>>>);
 
@@ -119,7 +132,7 @@ impl Images {
             .lock()
             .unwrap()
             .upgrade()
-            .is_some_and(|image| image.picture.id == id && image.png.get().is_some())
+            .is_some_and(|image| image.picture.id == id && image.accepted.get().is_some())
     }
 
     pub(in crate::control) fn accept(&self, shot: &Shot) {
@@ -127,7 +140,6 @@ impl Images {
         if let Some(image) = current
             && image.picture.id == shot.id
         {
-            image.png.get_or_init(|| shot.png.clone());
             image.accepted.get_or_init(Instant::now);
         }
     }
@@ -187,7 +199,6 @@ impl Reader {
                 aspect,
                 watch,
             },
-            png: OnceLock::new(),
             accepted: OnceLock::new(),
         });
         *self.images.0.lock().unwrap() = Arc::downgrade(&image);
@@ -205,7 +216,7 @@ impl Reader {
                 .state
                 .image
                 .as_ref()
-                .is_some_and(|image| image.png.get().is_none())
+                .is_some_and(|image| image.accepted.get().is_none())
     }
 
     pub(super) fn stop(&mut self) {
@@ -474,6 +485,11 @@ impl<C: Connect> Worker<C> {
             None => None,
         };
         let baseline = self.trusted_root(&view);
+        // Only a matching public read may wait for the speculative scan.
+        // Keep the original queue order and let any second job preempt it.
+        let mut joined = None;
+        let mut interrupted = None;
+        let turned = Arc::new(OnceLock::new());
         let result = tokio::select! {
             biased;
             () = closed(closing) => None,
@@ -484,16 +500,24 @@ impl<C: Connect> Worker<C> {
                 None
             }
             () = switched(fronts, before) => None,
-            job = jobs.recv() => {
-                // Drop the speculative request immediately. The device serializes
-                // STOP cleanup with the next START, even on cancellation.
-                if let Some(job) = job {
-                    admit(&mut self.waiting, self.limits.queue_length, job);
+            job = async {
+                let job = jobs.recv().await?;
+                if began.elapsed() < STILL_GOOD && may_join(&job, &how) {
+                    joined = Some((job, Instant::now()));
+                    tokio::select! {
+                        more = jobs.recv() => more,
+                        () = sleep_until(began + STILL_GOOD) => None,
+                    }
+                } else {
+                    Some(job)
                 }
-                return;
+            } => {
+                interrupted = Some(job);
+                None
             }
             answer = async {
-                let reading = self.start_reading(true).ok()?;
+                self.reader.state.checked_at = Some(began);
+                let reading = self.device.as_mut()?.refresh_tree(turned.clone());
                 let raw = timeout(self.limits.read, reading).await.ok()?.ok()?;
                 // Once a replacement has arrived the old map cannot authorize
                 // input, even if a caller preempts the closing app check.
@@ -526,6 +550,17 @@ impl<C: Connect> Worker<C> {
                 Some((raw, previous))
             } => answer,
         };
+        let arrival = joined.map(|(job, at)| {
+            let turn = Arc::downgrade(&job.turn);
+            admit(&mut self.waiting, self.limits.queue_length, job);
+            (turn, at)
+        });
+        if let Some(job) = interrupted {
+            if let Some(job) = job {
+                admit(&mut self.waiting, self.limits.queue_length, job);
+            }
+            return;
+        }
         // Deliberately do not update the foreground answers, input deadline,
         // known screen IDs or last caller's acknowledgement on this path.
         let Some((raw, previous)) = result else {
@@ -540,16 +575,23 @@ impl<C: Connect> Worker<C> {
             return;
         }
         let label = (view.source, view.app_changes, raw.app_mark());
-        let tree = Tree::new(raw, true, Some(&view.front));
+        let mut tree = Tree::new(raw, true, Some(&view.front));
         // A silent change found by the correction also vetoes the old
         // button. An unattended read can never select a replacement.
         self.button = previous.filter(|button| button.screen.agrees(&tree));
         if !tree.is_app_list()
-            && let Some(mut snapshot) = self.remember_view(&how, &tree, Some(view), began)
+            && let Some(mut snapshot) = self.remember_view(&how, &mut tree, Some(view), began)
         {
             self.app_label = Some(label);
             self.reader.verify_front = false;
             snapshot.refreshed = true;
+            if let Some((turn, arrival)) = arrival
+                && turned.get().is_some_and(|at| *at >= arrival)
+                && tree.screen.orientation.is_some()
+                && began.elapsed() <= STILL_GOOD
+            {
+                snapshot.joined = Some(turn);
+            }
             self.reader.state.ax = Some(snapshot);
         }
     }
@@ -720,25 +762,251 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn only_an_accepted_current_picture_can_retain_bytes() {
+    async fn only_the_current_picture_records_its_first_acceptance() {
         let mut reader = Reader::default();
         let images = reader.images.clone();
         let rejected = reader.publish_image(vec![1, 2, 3], Instant::now(), None, None, None);
-        let pending = || reader.state.image.as_ref().unwrap().png.get().is_none();
+        let pending = || {
+            reader
+                .state
+                .image
+                .as_ref()
+                .unwrap()
+                .accepted
+                .get()
+                .is_none()
+        };
         assert!(pending());
         sleep(Duration::from_secs(245)).await;
         assert!(pending());
 
         let accepted = reader.publish_image(vec![4, 5], Instant::now(), None, None, None);
         images.accept(&rejected);
-        assert!(reader.state.image.as_ref().unwrap().png.get().is_none());
+        assert!(
+            reader
+                .state
+                .image
+                .as_ref()
+                .unwrap()
+                .accepted
+                .get()
+                .is_none()
+        );
+        let first = Instant::now();
         images.accept(&accepted);
+        sleep(Duration::from_millis(42)).await;
+        images.accept(&accepted);
+        assert!(images.holds(accepted.id));
+        assert!(!images.holds(rejected.id));
         assert_eq!(
-            reader.state.image.as_ref().unwrap().png.get(),
-            Some(&accepted.png)
+            reader.state.image.as_ref().unwrap().accepted.get(),
+            Some(&first)
         );
         reader.state.image = None;
         images.accept(&accepted);
         assert!(images.0.lock().unwrap().upgrade().is_none());
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_t3_suite_reader_accept_no_png_copy() {
+        let mut reader = Reader::default();
+        crate::control::perf_t3("accept 4MiB", || {
+            let shot = reader.publish_image(vec![42; 4 << 20], Instant::now(), None, None, None);
+            let at = std::time::Instant::now();
+            reader.images.accept(std::hint::black_box(&shot));
+            let elapsed = at.elapsed();
+            assert!(reader.images.holds(shot.id));
+            elapsed
+        });
+    }
+
+    #[test]
+    fn only_a_live_complete_read_in_the_same_scope_can_join() {
+        let how = Read {
+            quick: true,
+            reader: "reader".into(),
+            ..Default::default()
+        };
+        let make = |request: Read| Job {
+            ask: Ask::Tree(request, TreeUse::Screen, oneshot::channel().0),
+            refresh: Some(Arc::new(Refresh {
+                reader: how.reader.clone(),
+                rules: Box::new(|| Some(vec![])),
+            })),
+            learning: None,
+            layouts: None,
+            connection: 0,
+            permit: None,
+            keep_out: vec![],
+            turn: Arc::new(Turn::new(Arc::default())),
+        };
+        let mut job = make(how.clone());
+        assert!(may_join(&job, &how));
+        job.turn.change(Turn::LEFT);
+        assert!(!may_join(&job, &how));
+        job = make(how.clone());
+        job.refresh = None;
+        assert!(!may_join(&job, &how));
+        for other in [
+            Read {
+                quick: false,
+                ..how.clone()
+            },
+            Read {
+                reader: "other".into(),
+                ..how.clone()
+            },
+            Read {
+                keep_out: vec!["private".into()],
+                ..how.clone()
+            },
+            Read {
+                is_part: true,
+                ..how.clone()
+            },
+            Read {
+                is_result: true,
+                ..how.clone()
+            },
+            Read {
+                gone: vec!["old".into()],
+                ..how.clone()
+            },
+        ] {
+            assert!(!may_join(&make(other), &how));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[ignore]
+    async fn perf_t3_suite_synthetic_rtt_rpc_savings() {
+        use crate::control::iphone::{
+            Bench,
+            synthetic::{CALC, Phone},
+        };
+        for ms in [0, 20, 100, 300] {
+            let delay = Duration::from_millis(ms);
+            let mut phone = Phone::new(Some(CALC));
+            let mut device = phone.connect(&|_| {}).await.unwrap();
+            device.resume_screen_events();
+            device
+                .fronts()
+                .unwrap()
+                .wait_for(Option::is_some)
+                .await
+                .unwrap();
+            sleep(Duration::from_millis(500)).await;
+            let (_close, closing) = watch::channel(false);
+            let mut w = Worker::new(
+                phone.clone(),
+                Limits::default(),
+                watch::Sender::new(Link::Connecting),
+                closing,
+                Arc::new(Mutex::new(true)),
+                Arc::new(Hub::new()),
+            );
+            w.device = Some(device);
+            w.shows = true;
+            let _view = w.film.as_ref().unwrap().watch();
+            let scope = Arc::new(Refresh {
+                reader: "42".into(),
+                rules: Box::new(|| Some(vec![])),
+            });
+            let (tx, mut jobs) = mpsc::channel(1);
+            let (_rests, mut rests) = mpsc::unbounded_channel();
+            let mut quick = Vec::new();
+            let mut idle = Vec::new();
+            let mut counts = None;
+            for _ in 0..110 {
+                tokio::task::yield_now().await;
+                w.reader.state.ax = None;
+                w.reader.managed = true;
+                w.trust_events = true;
+                w.deadline = Instant::now() + Duration::from_secs(10);
+                w.device.as_mut().unwrap().bench = Some(Box::new(Bench {
+                    delay,
+                    ..Default::default()
+                }));
+                w.follow_screen(Some(scope.clone()), false);
+                let how = Read {
+                    quick: true,
+                    reader: scope.reader.clone(),
+                    ..Default::default()
+                };
+                let (answer, _rx) = oneshot::channel();
+                let job = Job {
+                    ask: Ask::Tree(how.clone(), TreeUse::Screen, answer),
+                    refresh: Some(scope.clone()),
+                    learning: None,
+                    layouts: None,
+                    connection: 0,
+                    permit: None,
+                    keep_out: vec![],
+                    turn: Arc::new(Turn::new(Arc::default())),
+                };
+                let start = Instant::now();
+                {
+                    let mut refresh = Box::pin(w.refresh_screen(&mut jobs, &mut rests));
+                    assert!(futures_util::poll!(&mut refresh).is_pending());
+                    if ms > 0 {
+                        tokio::time::advance(delay / 2).await;
+                    }
+                    tx.send(job).await.unwrap();
+                    refresh.await;
+                }
+                let job = w.waiting.pop_front().unwrap();
+                w.turn = Some(job.turn);
+                let (tree, _) = w.read_view(std::hint::black_box(how), false).await.unwrap();
+                quick.push(start.elapsed());
+                assert_eq!(tree.elements[0].name.as_deref(), Some("42"));
+                assert!(!tree.told.is_set());
+                tree.told.set();
+                let b = w.device.as_mut().unwrap().bench.as_mut().unwrap();
+                let reads = (b.ax, b.turns);
+                let scene = watch::Sender::new(Scene {
+                    is_still: true,
+                    changed: Some(Instant::now()),
+                    settled: Some(Instant::now()),
+                });
+                b.scene = Some(scene.clone());
+                let start = Instant::now();
+                let last = {
+                    let mut observe = Box::pin(w.observe_turn(None));
+                    assert!(futures_util::poll!(&mut observe).is_pending());
+                    tokio::time::advance((delay / 2).max(Duration::from_millis(1))).await;
+                    scene.send_modify(|s| s.settled = Some(Instant::now()));
+                    observe.await
+                };
+                let first = start.elapsed();
+                sleep_until(last + Duration::from_secs(1)).await;
+                let start = Instant::now();
+                let mut second = Box::pin(w.observe_turn(Some(last)));
+                let _ = timeout(Duration::from_secs(2), &mut second).await;
+                drop(second);
+                let b = w.device.as_ref().unwrap().bench.as_ref().unwrap();
+                idle.push(
+                    first
+                        + if b.confirms > 2 {
+                            start.elapsed()
+                        } else {
+                            Duration::ZERO
+                        },
+                );
+                let current = (reads, b.confirms, b.turns - reads.1);
+                assert_eq!(current, ((1, 1), 2, 1));
+                if let Some(old) = counts {
+                    assert_eq!(old, current);
+                }
+                counts = Some(current);
+                assert_eq!(phone.counts().input, 0);
+            }
+            eprintln!("RTT {ms} (AX, turns), confirms, idle turns {counts:?}");
+            for (label, v) in [("quick", quick), ("idle", idle)] {
+                let mut times = v.into_iter();
+                crate::control::perf_t3(label, || times.next().unwrap());
+            }
+            w.device.as_mut().unwrap().release().await;
+        }
     }
 }

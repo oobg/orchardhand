@@ -172,7 +172,7 @@ impl<C: Connect> Worker<C> {
             self.block_screen();
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
-        let pad = Tree::new(raw, true, Some(&reading.view.front));
+        let mut pad = Tree::new(raw, true, Some(&reading.view.front));
         if !self.reader.state.layouts.matches_pad(&pad) {
             self.skip(CalculatorSkip::Display(SkipReason::Keypad));
             self.reader.state.layouts.invalidate();
@@ -187,7 +187,7 @@ impl<C: Connect> Worker<C> {
             .cloned()
             .collect();
         let display = self.display_from_pad(
-            &pad,
+            &mut pad,
             reading.began,
             &keys,
             reading.view.clone(),
@@ -199,7 +199,7 @@ impl<C: Connect> Worker<C> {
 
     pub(super) fn display_from_pad(
         &mut self,
-        tree: &Tree,
+        tree: &mut Tree,
         began: Instant,
         keys: &[tree::Element],
         view: snapshot::View,

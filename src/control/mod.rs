@@ -339,6 +339,12 @@ pub trait Device: Send + 'static {
     /// clean up by itself.
     fn read_tree(&mut self, quick: bool) -> TreeReading;
 
+    /// Only a device that can date its actual orientation reply can
+    /// satisfy a concurrent caller without a separate direction check.
+    fn refresh_tree(&mut self, _turned: Arc<OnceLock<Instant>>) -> TreeReading {
+        self.read_tree(true)
+    }
+
     /// Ask the current AX listener for one element's identifier. No
     /// connection may be opened or replaced to satisfy this request.
     fn element_identifier(
@@ -3563,4 +3569,17 @@ fn failed(begun: bool, reason: Reason) -> Report {
         Outcome::NotSent
     };
     Report::new(outcome, Some(reason))
+}
+
+#[cfg(test)]
+fn perf_t3(name: &str, mut run: impl FnMut() -> std::time::Duration) {
+    let mut samples = Vec::with_capacity(100);
+    for i in 0..110 {
+        let elapsed = std::hint::black_box(run());
+        if i >= 10 {
+            samples.push(elapsed.as_secs_f64() * 1e6);
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    eprintln!("{name} p50={:.3} p95={:.3} us", samples[49], samples[94]);
 }

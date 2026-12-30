@@ -1986,7 +1986,7 @@ impl<C: Connect> Worker<C> {
         }
         let began = Instant::now();
         let frame = self.result_frame().or_else(|| self.calculator_frame());
-        let read = self.read_watched(&how, end.view.as_ref()).await?;
+        let mut read = self.read_watched(&how, end.view.as_ref()).await?;
         if !read.tree.has_ended() {
             return Err(Unread::CleanupUnconfirmed);
         }
@@ -2004,7 +2004,7 @@ impl<C: Connect> Worker<C> {
         if !read.is_sure {
             return Err(Unread::Refused(Reason::KeptChanging));
         }
-        self.remember_result(&how, &read, began, frame);
+        self.remember_result(&how, &mut read, began, frame);
         Ok((read.tree, read.front))
     }
 
@@ -2029,9 +2029,9 @@ impl<C: Connect> Worker<C> {
                 self.trust_events = true;
                 let began = Instant::now();
                 let frame = self.calculator_frame();
-                let first = self.read_watched(&how, None).await?;
+                let mut first = self.read_watched(&how, None).await?;
                 if first.is_sure {
-                    self.remember_result(&how, &first, began, frame);
+                    self.remember_result(&how, &mut first, began, frame);
                     return Ok((first.tree, first.front));
                 }
                 return self.read_shown(how, Some(first), None).await;
@@ -2053,7 +2053,7 @@ impl<C: Connect> Worker<C> {
                         && old.at.elapsed() <= READ_BEFORE
                         && first.tree.public_sample(&how) == Some(old.visible)
                 });
-                let (tree, front) = if same && self.unwatched() {
+                let (mut tree, front) = if same && self.unwatched() {
                     (first.tree, first.front)
                 } else {
                     self.read_shown(how.clone(), Some(first), None).await?
@@ -2069,7 +2069,7 @@ impl<C: Connect> Worker<C> {
                 } else {
                     // The first AX request can have started the listener.
                     let view = self.reading_view.take();
-                    self.reader.state.ax = self.remember_view(&how, &tree, view, began);
+                    self.reader.state.ax = self.remember_view(&how, &mut tree, view, began);
                 }
                 return Ok((tree, front));
             }
@@ -2182,11 +2182,18 @@ impl<C: Connect> Worker<C> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
         let (raw, observation) = self.read_raw(how.clone(), None, None).await?;
-        let quick = (!how.quick && !how.is_part && how.gone.is_empty()
-            && observation.unchanged && raw.has_ids && raw.has_ended
-            && matches!(&observation.front, Some(Front::App(app)) if app == crate::elements::CALCULATOR))
-            .then(|| Box::new(Tree::new(raw.without_identifiers(), true, observation.front.as_ref())));
-        let tree = Tree::new(raw, how.quick, observation.front.as_ref());
+        let project = !how.quick
+            && !how.is_part
+            && how.gone.is_empty()
+            && observation.unchanged
+            && raw.has_ids
+            && raw.has_ended
+            && matches!(&observation.front, Some(Front::App(app)) if app == crate::elements::CALCULATOR);
+        let (tree, quick) = if project {
+            calculator_trees(raw, observation.front.as_ref())
+        } else {
+            (Tree::new(raw, how.quick, observation.front.as_ref()), None)
+        };
         self.refuse_app_list(&tree)?;
         let ended = observation.ended;
         // A single sequence result has no second scan to reconcile a
@@ -4576,7 +4583,7 @@ impl<C: Connect> Worker<C> {
                 let candidate = if let Some(view) = view
                     && snapshot::reusable(&shown.tree, &picked)
                     && let Some(screen) =
-                        self.remember_view(&how, &shown.tree, Some(view), shown.began)
+                        self.remember_view(&how, &mut shown.tree, Some(view), shown.began)
                 {
                     Some(snapshot::Button {
                         clear_only: false,
@@ -6740,4 +6747,85 @@ fn field_value(report: &Report) -> Option<String> {
 /// Starts and ends like a PNG file, so it was not cut off.
 fn is_whole_png(data: &[u8]) -> bool {
     data.starts_with(b"\x89PNG\r\n\x1a\n") && data.ends_with(b"IEND\xAE\x42\x60\x82")
+}
+
+// A value anywhere (including past the public element limit) can require
+// a different secret scan without identifiers. Never project those trees.
+fn calculator_trees(raw: RawTree, front: Option<&Front>) -> (Tree, Option<Box<Tree>>) {
+    if raw.elements.iter().any(|e| e.value.is_some()) {
+        let quick = Tree::new(raw.without_identifiers(), true, front);
+        return (Tree::new(raw, false, front), Some(Box::new(quick)));
+    }
+    let mut full = Tree::new(raw, false, front);
+    if !full.is_known_screen() || full.elements.iter().any(|e| e.kind.is_field()) {
+        return (full, None);
+    }
+    let mut quick = snapshot::copy_without_handles(&mut full, true);
+    quick.not_requested.push("identifier");
+    (full, Some(Box::new(quick)))
+}
+
+#[test]
+#[ignore]
+fn perf_t3_suite_calculator() {
+    let front = Front::App(crate::elements::CALCULATOR.into());
+    let raw = RawTree {
+        app_name: Some("Calculator".into()),
+        has_ids: true,
+        has_ended: true,
+        elements: (0..32)
+            .map(|i| tree::RawElement {
+                name: Some(((42 + i) % 10).to_string()),
+                identifier: Some(format!("button{i}")),
+                traits: Some(1),
+                handle: Some(vec![42; 256]),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    crate::control::perf_t3("calculator 32", || {
+        let raw = std::hint::black_box(raw.clone());
+        let at = std::time::Instant::now();
+        let (full, quick) = calculator_trees(raw, Some(&front));
+        let quick = quick.unwrap();
+        let elapsed = at.elapsed();
+        assert_eq!(full.elements.len(), quick.elements.len());
+        assert!(quick.elements.iter().all(|e| e.identifier.is_none()));
+        std::hint::black_box((full, quick));
+        elapsed
+    });
+}
+
+#[test]
+fn calculator_projection_matches_a_separately_sanitized_quick_read() {
+    let front = Front::App(crate::elements::CALCULATOR.into());
+    for field in [false, true] {
+        let raw = RawTree {
+            app_name: Some("Calculator".into()),
+            has_ids: true,
+            has_ended: true,
+            elements: vec![tree::RawElement {
+                name: Some("Entry".into()),
+                identifier: Some("password".into()),
+                value: field.then(|| "814209".into()),
+                traits: Some(if field { (1 << 17) | (1 << 18) } else { 1 }),
+                handle: Some(vec![42; 512]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let expected = Tree::new(raw.without_identifiers(), true, Some(&front));
+        let (full, quick) = calculator_trees(raw, Some(&front));
+        let quick = quick.unwrap();
+        assert_eq!(
+            serde_json::to_value(&quick.elements).unwrap(),
+            serde_json::to_value(&expected.elements).unwrap()
+        );
+        assert_eq!(quick.not_requested, expected.not_requested);
+        assert_eq!(quick.repeats_withheld, expected.repeats_withheld);
+        assert_ne!(quick.screen_id, full.screen_id);
+        assert!(full.elements[0].handle.is_some());
+        assert!(quick.elements[0].value.is_none());
+    }
 }

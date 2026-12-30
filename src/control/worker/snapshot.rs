@@ -42,6 +42,9 @@ pub(super) struct Snapshot {
     /// A scheduled refresh has no caller or screen ID to acknowledge. It
     /// must be delivered and acknowledged before it can authorize a tap.
     pub refreshed: bool,
+    // A direction received during this very request. Never transferable
+    // to a subsequent read, an input or another reader.
+    pub(super) joined: Option<std::sync::Weak<Turn>>,
     result_bounds: Option<ResultBounds>,
     view: View,
     reader: String,
@@ -58,7 +61,7 @@ pub(super) fn eligible(how: &Read) -> bool {
 
 /// Tree::new has already removed private text. Only retain its markers
 /// when the corresponding text is indeed absent.
-fn public_copy(tree: &Tree) -> Option<Tree> {
+fn public(tree: &Tree) -> Option<()> {
     if tree.repeats_withheld {
         return None;
     }
@@ -77,13 +80,40 @@ fn public_copy(tree: &Tree) -> Option<Tree> {
             return None;
         }
     }
-    let mut copy = tree.clone();
-    for e in &mut copy.elements {
-        e.handle = None;
-        // A slider can carry a number parsed from its withheld value.
-        e.percent = None;
-    }
-    Some(copy)
+    Some(())
+}
+
+fn public_copy(tree: &mut Tree) -> Option<Tree> {
+    public(tree)?;
+    Some(copy_without_handles(tree, false))
+}
+
+// Only the caller owns the handles. Clone the metadata separately so no
+// handle buffer or (for a quick projection) identifier is copied and freed.
+pub(super) fn copy_without_handles(tree: &mut Tree, quick: bool) -> Tree {
+    let elements = std::mem::take(&mut tree.elements);
+    let mut copy = if quick {
+        tree.redeliver()
+    } else {
+        tree.clone()
+    };
+    tree.elements = elements;
+    copy.elements = tree
+        .elements
+        .iter_mut()
+        .map(|e| {
+            let handle = e.handle.take();
+            let identifier = if quick { e.identifier.take() } else { None };
+            let mut clean = e.clone();
+            e.handle = handle;
+            if quick {
+                e.identifier = identifier;
+            }
+            clean.percent = None;
+            clean
+        })
+        .collect();
+    copy
 }
 
 impl Button {
@@ -145,16 +175,17 @@ pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
 // Project the new reading exactly as we did for an isolated result.
 // This keeps the comparison of the app, bounds and every keypad key
 // without retaining display text or a device handle.
-fn clear_pad(tree: &Tree) -> Option<(Tree, f64)> {
+fn clear_pad(tree: &mut Tree) -> Option<(Tree, f64)> {
     let key = tree
         .elements
         .iter()
         .find(|e| crate::elements::all_clear(tree, e))?;
     tree.point_of(key).ok()?;
     let top = key.frame?.y / tree.screen.height?;
+    let key_id = key.id.clone();
     let mut pad = public_copy(tree)?;
     pad.elements
-        .retain(|e| crate::elements::calculator_key(tree, e) || key.id == e.id);
+        .retain(|e| crate::elements::calculator_key(tree, e) || key_id == e.id);
     for element in &mut pad.elements {
         element.identifier = None;
     }
@@ -181,7 +212,7 @@ impl<C: Connect> Worker<C> {
         self.reader.state.ax = self.reader.state.ax.take().filter(valid);
     }
 
-    pub(super) fn clear_evidence(&mut self, tree: &Tree) -> Option<Clear> {
+    pub(super) fn clear_evidence(&mut self, tree: &mut Tree) -> Option<Clear> {
         if !self.reader.managed || tree.screen.direction() != Ok(Orientation::Portrait) {
             return None;
         }
@@ -204,7 +235,7 @@ impl<C: Connect> Worker<C> {
 
     pub(super) fn offer_clear(
         &mut self,
-        clear: Clear,
+        mut clear: Clear,
         result: &Tree,
         how: &Read,
         view: View,
@@ -223,7 +254,8 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Ac(SkipReason::Pixels));
             return;
         }
-        let Some(mut screen) = self.remember_map(&key, &clear.pad, Some(view), began, Some(frame))
+        let Some(mut screen) =
+            self.remember_map(&key, &mut clear.pad, Some(view), began, Some(frame))
         else {
             self.skip(CalculatorSkip::Ac(SkipReason::Monitor));
             return;
@@ -251,13 +283,13 @@ impl<C: Connect> Worker<C> {
     pub(super) fn remember_result(
         &mut self,
         how: &Read,
-        read: &Glance,
+        read: &mut Glance,
         began: Instant,
         frame: Option<seen::FrameMark>,
     ) {
-        let Some(quick) = &read.quick else { return };
+        let Some(quick) = &mut read.quick else { return };
         if !read.tree.is_known_screen()
-            || public_copy(&read.tree).is_none()
+            || public(&read.tree).is_none()
             || read.tree.app != quick.app
             || read.tree.elements.len() != quick.elements.len()
             || read
@@ -386,7 +418,7 @@ impl<C: Connect> Worker<C> {
     pub(super) fn remember_view(
         &mut self,
         how: &Read,
-        tree: &Tree,
+        tree: &mut Tree,
         view: Option<View>,
         began: Instant,
     ) -> Option<Snapshot> {
@@ -396,7 +428,7 @@ impl<C: Connect> Worker<C> {
     fn remember_map(
         &mut self,
         how: &Read,
-        tree: &Tree,
+        tree: &mut Tree,
         view: Option<View>,
         began: Instant,
         frame: Option<seen::FrameMark>,
@@ -427,6 +459,7 @@ impl<C: Connect> Worker<C> {
         };
         Some(Snapshot {
             refreshed: false,
+            joined: None,
             result_bounds: None,
             view,
             reader: how.reader.clone(),
@@ -593,7 +626,7 @@ impl<C: Connect> Worker<C> {
         self.ask_for(&Expect::App(crate::elements::CALCULATOR.into()))
             .await?;
         self.check_prepared_view()?;
-        let shown = match self.read_to_tap(how, expect).await {
+        let mut shown = match self.read_to_tap(how, expect).await {
             Err(
                 Reason::Moved | Reason::ScreenMoved | Reason::Incomplete | Reason::CoveredBySystem,
             ) => {
@@ -603,9 +636,9 @@ impl<C: Connect> Worker<C> {
         };
         self.check_prepared_view()?;
         let comparison = if button.clear_only {
-            clear_pad(&shown.tree).map(|(pad, _)| pad)
+            clear_pad(&mut shown.tree).map(|(pad, _)| pad)
         } else {
-            public_copy(&shown.tree)
+            public_copy(&mut shown.tree)
         };
         if !comparison.is_some_and(|tree| button.screen.agrees(&tree)) {
             return Err(Reason::Interrupted);
@@ -715,8 +748,19 @@ impl<C: Connect> Worker<C> {
             {
                 let _ = timeout(PICTURE_AFTER, fronts.wait_for(Option::is_some)).await;
             }
+            let concurrent = cached.refreshed
+                && cached.began.elapsed() <= STILL_GOOD
+                && cached
+                    .joined
+                    .take()
+                    .and_then(|turn| turn.upgrade())
+                    .is_some_and(|turn| {
+                        self.turn.as_ref().is_some_and(|current| {
+                            Arc::ptr_eq(current, &turn) && !current.is_over()
+                        })
+                    });
             if self.view_is_current(&cached)
-                && self.orientation_now().await == cached.tree.screen.orientation
+                && (concurrent || self.orientation_now().await == cached.tree.screen.orientation)
                 && self.view_is_current(&cached)
             {
                 let tree = cached.tree.redeliver();
@@ -730,9 +774,9 @@ impl<C: Connect> Worker<C> {
         let began = Instant::now();
         let view = self.monitored_screen();
         let frame = self.calculator_frame();
-        let (tree, front) = self.read_shown(fresh, None, None).await?;
+        let (mut tree, front) = self.read_shown(fresh, None, None).await?;
         let view = view.or_else(|| self.reading_view.take());
-        self.reader.state.ax = self.remember_map(&key, &tree, view, began, frame);
+        self.reader.state.ax = self.remember_map(&key, &mut tree, view, began, frame);
         Ok((tree, front))
     }
 }
@@ -758,9 +802,9 @@ fn a_withheld_pin_cannot_be_cached_under_another_label() {
             ..Default::default()
         };
         let app = Front::App("org.example.app".into());
-        let clean = Tree::new(raw.clone(), true, Some(&app));
+        let mut clean = Tree::new(raw.clone(), true, Some(&app));
         assert_eq!(clean.elements[0].value_status, tree::ValueStatus::Withheld);
-        assert!(public_copy(&clean).is_some());
+        assert!(public_copy(&mut clean).is_some());
         for field in ["app", "bundle", "name", "identifier", "value"] {
             let mut raw = raw.clone();
             let mut front = app.clone();
@@ -771,8 +815,8 @@ fn a_withheld_pin_cannot_be_cached_under_another_label() {
                 "identifier" => raw.elements[1].identifier = Some("label-4702".into()),
                 _ => raw.elements[1].value = Some("Result 4702".into()),
             }
-            let tree = Tree::new(raw, true, Some(&front));
-            if let Some(copy) = public_copy(&tree) {
+            let mut tree = Tree::new(raw, true, Some(&front));
+            if let Some(copy) = public_copy(&mut tree) {
                 let json = serde_json::to_string(&(&copy.app, &copy.elements)).unwrap();
                 assert!(
                     !json.contains("4702") && !json.contains("4-7-0-2"),
@@ -803,10 +847,11 @@ fn a_marker_cannot_hide_private_text_or_a_device_handle_in_the_cache() {
         ],
         ..Default::default()
     };
-    let tree = Tree::new(raw, true, Some(&Front::Home));
+    let mut tree = Tree::new(raw, true, Some(&Front::Home));
     assert_eq!(tree.elements[0].withheld, ["name", "identifier"]);
     assert_eq!(tree.elements[1].percent, Some(34.0));
-    let copy = public_copy(&tree).unwrap();
+    let copy = public_copy(&mut tree).unwrap();
+    assert_eq!(tree.elements[0].handle.as_deref(), Some(&[1, 2, 3][..]));
     assert!(
         copy.elements
             .iter()
@@ -821,7 +866,7 @@ fn a_marker_cannot_hide_private_text_or_a_device_handle_in_the_cache() {
             _ => &mut e.value,
         };
         *text = Some("unexpected".into());
-        assert!(public_copy(&unsafe_tree).is_none(), "{field}");
+        assert!(public_copy(&mut unsafe_tree).is_none(), "{field}");
     }
 }
 
@@ -868,12 +913,12 @@ async fn the_first_home_read_can_outpace_the_monitors_initial_list() {
         }],
         ..Default::default()
     };
-    let tree = Tree::new(raw, true, Some(&Front::Home));
+    let mut tree = Tree::new(raw, true, Some(&Front::Home));
     tree.told.set();
     worker.earliest_dump = Some(on - Duration::from_millis(1));
-    assert!(worker.remember_view(&how, &tree, None, began).is_none());
+    assert!(worker.remember_view(&how, &mut tree, None, began).is_none());
     worker.earliest_dump = Some(ended);
-    let candidate = worker.remember_view(&how, &tree, None, began).unwrap();
+    let candidate = worker.remember_view(&how, &mut tree, None, began).unwrap();
     assert!(!worker.view_is_current(&candidate));
     worker.reader.state.ax = Some(candidate);
     // The closing list becomes the baseline on the next beat.

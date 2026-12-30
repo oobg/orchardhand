@@ -6,6 +6,7 @@
 
 use std::{collections::HashMap, io};
 
+use hyper::body::Bytes;
 use idevice::dvt::message::{Aux, AuxValue, Message, MessageHeader, PayloadHeader};
 use plist::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -61,9 +62,9 @@ pub struct Received {
     /// Exact framing and no auxiliary data, including non-byte arguments.
     plain: bool,
     /// The arguments that are bytes. Those are the only ones used here.
-    pub arguments: Vec<Vec<u8>>,
+    pub arguments: Vec<Bytes>,
     /// The method name, still archived.
-    pub body: Vec<u8>,
+    pub body: Bytes,
 }
 
 impl Received {
@@ -209,6 +210,7 @@ fn check_reply_prefix(
 #[derive(Default)]
 pub struct Inbox {
     bytes: Vec<u8>,
+    start: usize,
     /// Entry offset for the current unfragmented stop reply.
     next_entry: usize,
     /// Messages that come in several pieces.
@@ -240,6 +242,12 @@ impl Inbox {
             }
             // Preserve EOF even in the middle of a reply. Only the service
             // that sent the request knows whether a peer close is expected.
+            // Only an incomplete tail can move, once per refill.
+            if self.start != 0 {
+                self.bytes.copy_within(self.start.., 0);
+                self.bytes.truncate(self.bytes.len() - self.start);
+                self.start = 0;
+            }
             if stream.read_buf(&mut self.bytes).await? == 0 {
                 return Ok(None);
             }
@@ -249,35 +257,37 @@ impl Inbox {
     /// Until the channel is complete a reset can still have cut off this
     /// reply. Exclude only frames whose available bytes rule it out.
     pub(super) fn pending_reply(&self, id: u32) -> bool {
+        let bytes = &self.bytes[self.start..];
         self.pieces
             .keys()
             .any(|&(number, turn, channel)| number == id && turn > 0 && channel == 0)
-            || (!self.bytes.is_empty()
-                && agrees(&self.bytes, 16, &id.to_le_bytes())
-                && u32_at(&self.bytes, 20) != Some(0)
-                && agrees(&self.bytes, 24, &0_u32.to_le_bytes()))
+            || (!bytes.is_empty()
+                && agrees(bytes, 16, &id.to_le_bytes())
+                && u32_at(bytes, 20) != Some(0)
+                && agrees(bytes, 24, &0_u32.to_le_bytes()))
     }
 
     /// Take one piece out of the buffer. The outer `None` means that more bytes
     /// have to come, and the inner one that the piece did not complete a message.
     fn take(&mut self, reply: Option<u32>) -> io::Result<Option<Option<Received>>> {
-        if reply.is_none() && self.bytes.len() < HEADER {
+        let bytes = &self.bytes[self.start..];
+        if reply.is_none() && bytes.len() < HEADER {
             return Ok(None);
         }
-        if !agrees(&self.bytes, 0, &START.to_le_bytes())
-            || !agrees(&self.bytes, 4, &(HEADER as u32).to_le_bytes())
+        if !agrees(bytes, 0, &START.to_le_bytes())
+            || !agrees(bytes, 4, &(HEADER as u32).to_le_bytes())
         {
             return Err(broken("not the start of a message"));
         }
-        let word = |at| u32_at(&self.bytes, at).unwrap_or_default();
-        if self.bytes.len() < 12 {
+        let word = |at| u32_at(bytes, at).unwrap_or_default();
+        if bytes.len() < 12 {
             return Ok(None);
         }
         let (piece, pieces) = (word(8) & 0xFFFF, word(8) >> 16);
         if reply.is_some() && piece >= pieces {
             return Err(broken("invalid reply fragment"));
         }
-        let Some(length) = u32_at(&self.bytes, 12).map(|n| n as usize) else {
+        let Some(length) = u32_at(bytes, 12).map(|n| n as usize) else {
             return Ok(None);
         };
         if length > LARGEST {
@@ -286,7 +296,7 @@ impl Inbox {
         if reply.is_some() && piece == 0 && length < 16 {
             return Err(broken("short reply"));
         }
-        if self.bytes.len() < 28 {
+        if bytes.len() < 28 {
             return Ok(None);
         }
         let (id, turn, channel) = (word(16), word(20), word(24));
@@ -307,12 +317,12 @@ impl Inbox {
             }
             if ![0_u32, 1]
                 .iter()
-                .any(|n| agrees(&self.bytes, 28, &n.to_le_bytes()))
+                .any(|n| agrees(bytes, 28, &n.to_le_bytes()))
             {
                 return Err(broken("invalid reply flag"));
             }
         }
-        if self.bytes.len() < HEADER {
+        if bytes.len() < HEADER {
             return Ok(None);
         }
         let wants_reply = word(28) == 1;
@@ -320,8 +330,8 @@ impl Inbox {
         // The first of several pieces is only a header, for the length of all.
         let is_announcement = pieces > 1 && piece == 0;
         let end = HEADER + if is_announcement { 0 } else { length };
-        if checked && !is_announcement && (piece + 1 < pieces || self.bytes.len() < end) {
-            let data = &self.bytes[HEADER..end.min(self.bytes.len())];
+        if checked && !is_announcement && (piece + 1 < pieces || bytes.len() < end) {
+            let data = &bytes[HEADER..end.min(bytes.len())];
             check_reply_prefix(
                 self.pieces.get_mut(&key),
                 length,
@@ -329,13 +339,14 @@ impl Inbox {
                 &mut self.next_entry,
             )?;
         }
-        if self.bytes.len() < end {
+        if bytes.len() < end {
             return Ok(None);
         }
-        let mut data = self.bytes[HEADER..end].to_vec();
-        self.bytes.drain(..end);
+        let fragment = &bytes[HEADER..end];
+        self.start += end;
+
         self.next_entry = 0;
-        if pieces > 1 {
+        let joined = if pieces > 1 {
             let so_far = self.pieces.entry(key).or_insert_with(|| Pieces {
                 data: Vec::new(),
                 count: pieces,
@@ -349,7 +360,7 @@ impl Inbox {
             so_far.next =
                 (so_far.next == Some(piece) && pieces == so_far.count).then_some(piece + 1);
             so_far.plain &= plain;
-            so_far.data.append(&mut data);
+            so_far.data.extend_from_slice(fragment);
             let all: usize = self.pieces.values().map(|part| part.data.len()).sum();
             if all > LARGEST || self.pieces.len() > MOST_IN_PIECES {
                 return Err(broken("too large"));
@@ -362,15 +373,18 @@ impl Inbox {
                 .remove(&key)
                 .ok_or_else(|| broken("missing pieces"))?;
             plain = whole.plain && whole.next == Some(pieces) && whole.length == whole.data.len();
-            data = whole.data;
-        }
+            Some(Bytes::from(whole.data))
+        } else {
+            None
+        };
+        let data = joined.as_deref().unwrap_or(fragment);
         // The next message starts in the right place even if this one is odd.
         // A late screen can be large. During cleanup do not parse and copy
         // its arguments again while the stop reply is waiting behind it.
         let parsed = if reply.is_some() && !checked {
             None
         } else {
-            parts(&data, checked)
+            parts(data, checked, joined.as_ref())
         };
         if checked && parsed.is_none() {
             return Err(broken("invalid reply payload"));
@@ -382,16 +396,22 @@ impl Inbox {
             channel,
             wants_reply,
             kind,
-            plain: plain && u32_at(&data, 4) == Some(0) && data.len() == 16 + body.len(),
+            plain: plain && u32_at(data, 4) == Some(0) && data.len() == 16 + body.len(),
             arguments,
             body,
         })))
     }
 }
 
-type Parts = (u32, Vec<Vec<u8>>, Vec<u8>);
+type Parts = (u32, Vec<Bytes>, Bytes);
 
-fn parts(data: &[u8], checked: bool) -> Option<Parts> {
+fn parts(data: &[u8], checked: bool, joined: Option<&Bytes>) -> Option<Parts> {
+    // The inbox reuses its buffer. A completed fragment assembly already
+    // owns exactly one message and can share it with all returned slices.
+    let own = |slice: &[u8]| match joined {
+        Some(bytes) => bytes.slice_ref(slice),
+        None => Bytes::copy_from_slice(slice),
+    };
     let kind = u32_at(data, 0)?;
     let arguments = u32_at(data, 4)? as usize;
     let total = u32_at(data, 8)? as usize;
@@ -405,14 +425,14 @@ fn parts(data: &[u8], checked: bool) -> Option<Parts> {
         if length != (arguments.len() - 16) as u64 {
             return None;
         }
-        byte_arguments(arguments)?
+        byte_arguments(arguments, own)?
     } else {
-        byte_arguments(arguments).unwrap_or_default()
+        byte_arguments(arguments, own).unwrap_or_default()
     };
-    Some((kind, values, body.to_vec()))
+    Some((kind, values, own(body)))
 }
 
-fn byte_arguments(area: &[u8]) -> Option<Vec<Vec<u8>>> {
+fn byte_arguments(area: &[u8], own: impl Fn(&[u8]) -> Bytes) -> Option<Vec<Bytes>> {
     let mut found = Vec::new();
     // Its header only repeats the length.
     let mut rest = area.get(16..)?;
@@ -420,7 +440,7 @@ fn byte_arguments(area: &[u8]) -> Option<Vec<Vec<u8>>> {
         let (kind, width, length) = entry_layout(rest)?;
         let (value, after) = rest.get(width..)?.split_at_checked(length)?;
         if kind == 0x02 {
-            found.push(value.to_vec());
+            found.push(own(value));
         }
         rest = after;
     }
@@ -562,5 +582,37 @@ pub mod tests {
             odd[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
             assert_eq!(all(&odd).await.unwrap()[0].arguments.len(), 0, "{at}");
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_t3_suite_dtx_framing_and_fragments() {
+        let frame = call(42, "test:", "x".repeat(2048), true);
+        let mut bytes = frame.repeat(64);
+        bytes.extend(in_pieces(&frame, 8));
+        let mut probe = Inbox {
+            bytes: frame,
+            ..Default::default()
+        };
+        let expected = probe.take(None).unwrap().unwrap().unwrap();
+        bytes.extend(expected.acknowledgement());
+        crate::control::perf_t3("dtx 65 + stop", || {
+            let mut inbox = Inbox {
+                bytes: bytes.clone(),
+                ..Default::default()
+            };
+            let at = std::time::Instant::now();
+            for _ in 0..65 {
+                let msg = loop {
+                    if let Some(msg) = inbox.take(None).unwrap().unwrap() {
+                        break msg;
+                    }
+                };
+                assert_eq!(msg, expected);
+                std::hint::black_box(msg.acknowledgement());
+            }
+            assert!(inbox.take(Some(42)).unwrap().unwrap().unwrap().is_return());
+            at.elapsed()
+        });
     }
 }

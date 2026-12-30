@@ -242,7 +242,19 @@ fn route_to(host: IpAddr, port: u16) -> Option<IpAddr> {
     Some(socket.local_addr().ok()?.ip())
 }
 
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Bench {
+    pub delay: Duration,
+    pub ax: usize,
+    pub turns: usize,
+    pub confirms: usize,
+    pub scene: Option<watch::Sender<Scene>>,
+}
+
 pub struct IPhone {
+    #[cfg(test)]
+    pub(super) bench: Option<Box<Bench>>,
     adapter: AdapterHandle,
     rsd: RsdHandshake,
     system_screens: Vec<String>,
@@ -312,6 +324,73 @@ pub struct ProcessReport {
 }
 
 impl IPhone {
+    fn read_ax(
+        &mut self,
+        quick: bool,
+        stamp: Option<Arc<std::sync::OnceLock<Instant>>>,
+    ) -> TreeReading {
+        // Text-only commands need app and layout invalidations too. Never
+        // open video for them or compete with a pending passive app wait.
+        self.listen_for_screen();
+        #[cfg(test)]
+        if let Some(b) = &mut self.bench {
+            b.ax += 1;
+            let (send, ready) = oneshot::channel();
+            let turn = self.ask_orientation(ready);
+            return Box::pin(async move {
+                let _ = send.send(());
+                let orientation = turn.await;
+                if let Some(stamp) = stamp {
+                    let _ = stamp.set(Instant::now());
+                }
+                Ok(RawTree {
+                    orientation,
+                    app_name: Some("Calculator".into()),
+                    has_ended: true,
+                    size: Some((420., 912.)),
+                    elements: vec![super::tree::RawElement {
+                        name: Some("42".into()),
+                        traits: Some(1),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            });
+        }
+        match self.rsd.services.get(tree::SERVICE) {
+            Some(service) => {
+                let reading =
+                    self.accessibility
+                        .read(&self.adapter, service.port, &self.turns, quick);
+                // AX starts immediately, but the caller can be getting the
+                // keyboard ready before polling the returned future. Open the
+                // orientation service during that wait. The question itself
+                // still has to follow preparation.
+                let (ready, prepared) = oneshot::channel();
+                let mut turning = tokio::task::JoinSet::new();
+                let turn = self.ask_orientation(prepared);
+                turning.spawn(async move {
+                    let answer = turn.await;
+                    if let Some(stamp) = stamp {
+                        let _ = stamp.set(Instant::now());
+                    }
+                    answer
+                });
+                Box::pin(async move {
+                    let _ = ready.send(());
+                    let (tree, turned) = tokio::join!(reading, turning.join_next());
+                    let orientation = turned.and_then(Result::ok).flatten();
+                    tree.map(|tree| RawTree {
+                        orientation,
+                        ..tree
+                    })
+                })
+            }
+            // Seen with Developer Mode off.
+            None => Box::pin(async { Err(Unread::ServiceMissing) }),
+        }
+    }
+
     fn new(
         adapter: AdapterHandle,
         rsd: RsdHandshake,
@@ -329,6 +408,8 @@ impl IPhone {
             last_list: Arc::default(),
         };
         let mut phone = Self {
+            #[cfg(test)]
+            bench: None,
             film,
             quiet: watch::Sender::new(Quiet::new(Instant::now())),
             emoji: questions.emoji.clone(),
@@ -1254,6 +1335,19 @@ impl Device for IPhone {
     }
 
     fn confirm_front(&mut self) -> Asking {
+        #[cfg(test)]
+        if let Some(b) = &mut self.bench {
+            b.confirms += 1;
+            let delay = b.delay;
+            return Box::pin(async move {
+                if delay.is_zero() {
+                    tokio::task::yield_now().await;
+                } else {
+                    sleep(delay).await;
+                }
+                Ok(Front::App(synthetic::CALC.into()))
+            });
+        }
         self.front.confirm()
     }
 
@@ -1305,6 +1399,20 @@ impl Device for IPhone {
     }
 
     fn ask_orientation(&mut self, ready: oneshot::Receiver<()>) -> Turning {
+        #[cfg(test)]
+        if let Some(b) = &mut self.bench {
+            b.turns += 1;
+            let delay = b.delay;
+            return Box::pin(async move {
+                let _ = ready.await;
+                if delay.is_zero() {
+                    tokio::task::yield_now().await;
+                } else {
+                    sleep(delay).await;
+                }
+                Some(super::tree::Orientation::Portrait)
+            });
+        }
         Box::pin(orientation(
             self.adapter.clone(),
             self.rsd.clone(),
@@ -1319,34 +1427,11 @@ impl Device for IPhone {
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
-        // Text-only commands need app and layout invalidations too. Never
-        // open video for them or compete with a pending passive app wait.
-        self.listen_for_screen();
-        match self.rsd.services.get(tree::SERVICE) {
-            Some(service) => {
-                let reading =
-                    self.accessibility
-                        .read(&self.adapter, service.port, &self.turns, quick);
-                // AX starts immediately, but the caller can be getting the
-                // keyboard ready before polling the returned future. Open the
-                // orientation service during that wait. The question itself
-                // still has to follow preparation.
-                let (ready, prepared) = oneshot::channel();
-                let mut turning = tokio::task::JoinSet::new();
-                turning.spawn(self.ask_orientation(prepared));
-                Box::pin(async move {
-                    let _ = ready.send(());
-                    let (tree, turned) = tokio::join!(reading, turning.join_next());
-                    let orientation = turned.and_then(Result::ok).flatten();
-                    tree.map(|tree| RawTree {
-                        orientation,
-                        ..tree
-                    })
-                })
-            }
-            // Seen with Developer Mode off.
-            None => Box::pin(async { Err(Unread::ServiceMissing) }),
-        }
+        self.read_ax(quick, None)
+    }
+
+    fn refresh_tree(&mut self, turned: Arc<std::sync::OnceLock<Instant>>) -> TreeReading {
+        self.read_ax(true, Some(turned))
     }
 
     async fn clear(&mut self) {
@@ -1548,6 +1633,10 @@ impl Device for IPhone {
     }
 
     fn changes(&mut self) -> Option<Changes> {
+        #[cfg(test)]
+        if let Some(b) = &self.bench {
+            return b.scene.as_ref().map(watch::Sender::subscribe);
+        }
         self.stream.as_ref().map(|s| s.changes.subscribe())
     }
 

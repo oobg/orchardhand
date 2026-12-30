@@ -172,11 +172,28 @@ impl<C: Connect> Worker<C> {
         if changes.wait_for(settled).await.is_err() {
             return std::future::pending().await;
         }
-        let began = Instant::now();
+        let mut began = Instant::now();
+        let scene = *changes.borrow_and_update();
         let device = self.device.as_mut().unwrap();
         let limit = self.limits.call;
         if matches!(timeout(limit, device.confirm_front()).await, Ok(Ok(_))) {
-            if let Some(way) = self.orientation_now().await
+            // A later still report for this same movement, already
+            // present before asking direction, needs no second idle scan.
+            // Any new movement or update during the question stays due.
+            let latest = *changes.borrow();
+            let asked = Instant::now();
+            let direction = self.orientation_now().await;
+            if direction.is_some()
+                && scene.is_still
+                && latest.is_still
+                && scene.changed == latest.changed
+                && changes.has_changed().is_ok()
+                && latest.settled > scene.settled
+                && latest.settled <= Some(asked)
+            {
+                began = began.max(latest.settled.unwrap());
+            }
+            if let Some(way) = direction
                 && self
                     .reader
                     .state

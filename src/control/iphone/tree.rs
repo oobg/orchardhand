@@ -177,9 +177,12 @@ async fn screen<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(Unread::Disconnected(why.into()));
         };
         acknowledge(stream, &message).await.map_err(failed)?;
+        if message.turn > 0 {
+            continue;
+        }
         let method = Archive::open(&message.body);
         let method = method.as_ref().and_then(Archive::root).and_then(Item::text);
-        if message.turn > 0 || method != Some(SCREEN) {
+        if method != Some(SCREEN) {
             continue;
         }
         // Others only say that the screen is changing.
@@ -295,19 +298,26 @@ fn tree_from(bytes: &[u8]) -> Result<Option<RawTree>, String> {
     let Some(root) = archive.root() else {
         return Ok(None);
     };
-    let entries = root.field("resultData").and_then(Item::entries);
-    let list = entries.and_then(|all| {
-        all.into_iter()
-            .find(|(key, _)| key.text() == Some("treeDump"))
-    });
-    let Some((_, Some(list))) = list else {
+    let Some(list) = root
+        .field("resultData")
+        .and_then(|data| data.entry("treeDump"))
+    else {
         return Ok(None);
     };
     let mut app = None;
     let mut elements = Vec::new();
     let mut has_gaps = false;
     let mut has_ids = false;
-    for item in list.members().ok_or_else(|| list.shape())? {
+    let members = list.members().ok_or_else(|| list.shape())?;
+    elements.reserve(
+        members
+            .size_hint()
+            .1
+            .unwrap_or_default()
+            .saturating_sub(1)
+            .min(3000),
+    );
+    for item in members {
         // The list has other things too, but an element is a list of numbers.
         let Some(element) = item.field("resultData").and_then(Found::from) else {
             continue;
@@ -347,35 +357,67 @@ fn tree_from(bytes: &[u8]) -> Result<Option<RawTree>, String> {
 }
 
 /// One element, by number.
-struct Found<'a>(Vec<(i64, Item<'a>)>);
+struct Found<'a> {
+    slots: [Option<Item<'a>>; 12],
+    flags: bool,
+    odd: bool,
+}
+
+// Dense slots only for the fields consumed below. Unknown fields still
+// participate in flag detection and all keys must be valid numbers.
+fn slot(key: i64) -> Option<usize> {
+    Some(match key {
+        3 => 0,
+        33 => 1,
+        53 => 2,
+        64 => 3,
+        21 => 4,
+        43 => 5,
+        48 => 6,
+        1 => 7,
+        112 => 8,
+        25 => 9,
+        77 => 10,
+        60 => 11,
+        _ => return None,
+    })
+}
 
 impl<'a> Found<'a> {
-    /// `None` when this is something else than an element.
     fn from(data: Item<'a>) -> Option<Self> {
-        let entries = data.entries()?;
-        let mut values = Vec::with_capacity(entries.len());
-        for (key, value) in entries {
+        let mut found = Self {
+            slots: [None; 12],
+            flags: true,
+            odd: false,
+        };
+        let mut any = false;
+        data.visit(|key, value| {
             let number = key.number()?;
             if let Some(value) = value {
-                values.push((number, value));
+                any = true;
+                found.flags &= value.is_flag();
+                if let Some(index) = slot(number) {
+                    found.slots[index].get_or_insert(value);
+                    if NAME.contains(&number) || ID.contains(&number) {
+                        found.odd |= value.text().is_none();
+                    }
+                }
             }
-        }
-        (!values.is_empty()).then_some(Self(values))
+            Some(())
+        })?;
+        any.then_some(found)
     }
 
     fn is_only_flags(&self) -> bool {
-        self.0.iter().all(|(_, value)| value.is_flag())
+        self.flags
     }
 
     fn find<T>(&self, keys: &[i64], read: impl Fn(Item<'a>) -> Option<T>) -> Option<T> {
-        keys.iter().find_map(|key| {
-            let (_, item) = self.0.iter().find(|(k, _)| k == key)?;
-            read(*item)
-        })
+        keys.iter().find_map(|&key| read(self.slots[slot(key)?]?))
     }
 
     fn has(&self, keys: &[i64]) -> bool {
-        self.0.iter().any(|(key, _)| keys.contains(key))
+        self.find(keys, |_| Some(())).is_some()
     }
 
     fn text(&self, keys: &[i64]) -> Option<String> {
@@ -410,23 +452,22 @@ impl<'a> Found<'a> {
             handle: self.find(&HANDLE, |item| {
                 Some(item.entry("ElementData")?.bytes()?.to_vec())
             }),
-            is_odd: self.0.iter().any(|(key, item)| {
-                (NAME.contains(key) || ID.contains(key)) && item.text().is_none()
-            }),
+            is_odd: self.odd,
         }
     }
 }
 
 /// From text like `{{0, 0}, {420, 912}}` or `{210, 456}`.
 fn numbers<const N: usize>(text: &str) -> Option<[f64; N]> {
-    let numbers: Option<Vec<f64>> = text
-        .split(',')
-        .map(|n| {
-            let n = n.trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace());
-            n.parse().ok().filter(|n: &f64| n.is_finite())
-        })
-        .collect();
-    numbers?.try_into().ok()
+    let mut fields = text.split(',');
+    let mut numbers = [0.; N];
+    for value in &mut numbers {
+        let n = fields
+            .next()?
+            .trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace());
+        *value = n.parse().ok().filter(|n: &f64| n.is_finite())?;
+    }
+    fields.next().is_none().then_some(numbers)
 }
 
 #[cfg(test)]
@@ -490,6 +531,38 @@ mod tests {
             let mut bytes = Vec::new();
             plist::to_writer_binary(&mut bytes, &archive).unwrap();
             bytes
+        }
+    }
+
+    #[test]
+    fn fields_keep_priority_and_check_even_shadowed_keys() {
+        let mut m = Maker(vec!["$null".into()]);
+        let app = m.element("app", "{{0,0},{400,900}}", vec![]);
+        let item = m.element(
+            "first",
+            "{{1,2},{3,4}}",
+            vec![
+                (33, "lower".into()),
+                (3, true.into()),
+                (53, 42.into()),
+                (64, "text".into()),
+            ],
+        );
+        let table = m.table(vec![
+            (3.into(), "ignored".into()),
+            ("bad".into(), true.into()),
+        ]);
+        let invalid = m.object(vec![("resultData", table)]);
+        let tree = tree_from(&m.dump(vec![app, item, invalid]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(tree.elements.len(), 1);
+        let e = &tree.elements[0];
+        assert_eq!(e.name.as_deref(), Some("first"));
+        assert_eq!(e.value.as_deref(), Some("text"));
+        assert!(e.is_odd);
+        for text in ["1", "1,2,3", "1,NaN", "inf,2"] {
+            assert!(numbers::<2>(text).is_none());
         }
     }
 
@@ -755,10 +828,59 @@ mod tests {
         assert_eq!(tree.elements[0].frame, None);
         assert!(tree_from(b"nothing").is_err());
     }
+    #[test]
+    #[ignore]
+    fn perf_t3_suite_archive_and_tree_decode() {
+        for n in [500, 2000] {
+            let mut m = Maker(vec!["$null".into()]);
+            let mut nodes = vec![m.element("Calculator", "{{0,0},{420,912}}", vec![])];
+            for i in 0..n {
+                let value = m.add((i + 42).to_string());
+                nodes.push(m.element(
+                    "button",
+                    "{{2,3},{40,60}}",
+                    vec![
+                        (77, 1.into()),
+                        (53, value),
+                        (25, "key".into()),
+                        (99, true.into()),
+                    ],
+                ));
+            }
+            let bytes = m.dump(nodes);
+            crate::control::perf_t3(&format!("archive {n}"), || {
+                let at = std::time::Instant::now();
+                let tree = tree_from(std::hint::black_box(&bytes)).unwrap().unwrap();
+                let elapsed = at.elapsed();
+                assert_eq!(tree.elements.len(), n);
+                assert!(!tree.has_gaps && tree.has_ids);
+                assert_eq!(tree.elements[0].value.as_deref(), Some("42"));
+                elapsed
+            });
+        }
+    }
+    #[tokio::test]
+    #[ignore]
+    async fn perf_t3_suite_turn() {
+        let mut reply = dtx::call(42, SCREEN, true, false);
+        reply[20] = 1;
+        let bytes = reply.repeat(64);
+        let mut times = Vec::new();
+        for _ in 0..110 {
+            let (mut stream, mut peer) = tokio::io::duplex(1 << 20);
+            peer.write_all(&bytes).await.unwrap();
+            peer.shutdown().await.unwrap();
+            let at = std::time::Instant::now();
+            let result = screen(&mut stream, &mut Inbox::default(), true, &mut None).await;
+            times.push(at.elapsed());
+            assert!(matches!(result, Err(Unread::Disconnected(_))));
+        }
+        let mut times = times.into_iter();
+        crate::control::perf_t3("turn 64", || times.next().unwrap());
+    }
 }
 
 #[cfg(test)]
 mod stop_reply;
-
 #[cfg(test)]
 mod transport;
