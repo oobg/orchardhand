@@ -297,9 +297,9 @@ async fn keep_all<C: Connect>(
         awaiting: AtomicUsize::new(0),
         noted: AtomicU32::new(0),
         relay_noted: AtomicBool::new(false),
-        working: AtomicUsize::new(0),
+        working: watch::Sender::new(0),
         patience,
-        sending: AtomicUsize::new(0),
+        sending: watch::Sender::new(0),
         leaving: CancellationToken::new(),
         ending: CancellationToken::new(),
         stop: Notify::new(),
@@ -409,17 +409,35 @@ struct Keeper {
     /// Shared by all the commands using this connection, even in different processes.
     relay_noted: AtomicBool,
     /// How many clients wait for the answer to a request.
-    working: AtomicUsize,
+    working: watch::Sender<usize>,
     /// How long a request waits for the others before it is given up.
     patience: Duration,
     /// How many of them have an answer that is on its way. Counts from before the next
     /// one has its turn.
-    sending: AtomicUsize,
+    sending: watch::Sender<usize>,
     /// Cancelled when the server wants the iPhone. Then no request begins any more.
     leaving: CancellationToken,
     /// Cancelled when this process ends. It stops every request, but not the answers.
     ending: CancellationToken,
     stop: Notify,
+}
+
+/// All changes and the initial check are synchronized by the watch channel.
+struct Active<'a>(&'a watch::Sender<usize>);
+
+impl<'a> Active<'a> {
+    fn begin(count: &'a watch::Sender<usize>) -> Self {
+        count.send_modify(|n| *n += 1);
+        Self(count)
+    }
+}
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+async fn until_idle(count: &watch::Sender<usize>) {
+    let _ = count.subscribe().wait_for(|n| *n == 0).await;
 }
 
 /// Counts while it is there.
@@ -463,16 +481,12 @@ impl Keeper {
     /// Ends when the server may have the iPhone: the request that ran has its answer.
     async fn handed_over(&self) {
         self.leaving.cancelled().await;
-        while self.working.load(Ordering::SeqCst) > 0 {
-            sleep(POLL).await;
-        }
+        until_idle(&self.working).await;
     }
 
     /// Until every answer has arrived.
     async fn until_sent(&self) {
-        while self.sending.load(Ordering::SeqCst) > 0 {
-            sleep(POLL).await;
-        }
+        until_idle(&self.sending).await;
     }
 
     fn stopped_for(&self) -> Option<u64> {
@@ -582,11 +596,11 @@ impl Keeper {
 
     /// A client that leaves or stays silent only ends its own request.
     async fn serve(&self, mut client: Server) {
-        let heard = timeout(HEARING, wire::receive::<Value>(&mut client)).await;
-        let Ok(Ok((message, _))) = heard else {
+        let heard = timeout(HEARING, wire::request(&mut client)).await;
+        let Ok(Ok(message)) = heard else {
             return;
         };
-        let Some(message) = wire::understood(message) else {
+        let Some(message) = message else {
             return self.make_way(client).await;
         };
         // Nothing on the iPhone is used for that, so it may not keep the connection open.
@@ -644,7 +658,7 @@ impl Keeper {
                 return tell_event(&self.feed, &self.rules, event, millis, client).await;
             }
             ToKeeper::Work { request, asked, .. } => {
-                let _working = Counted::new(&self.working);
+                let _working = Active::begin(&self.working);
                 return self.work(client, &request, asked).await;
             }
             ToKeeper::HandOver { .. } => {
@@ -685,7 +699,7 @@ impl Keeper {
         tokio::select! {
             () = ready => {}
             // It left.
-            _ = wire::receive::<Value>(&mut from) => {}
+            _ = wire::request(&mut from) => {}
         }
     }
 
@@ -710,7 +724,7 @@ impl Keeper {
         };
         // `Enough`, or the client is gone.
         let left = async {
-            let _ = wire::receive::<ToKeeper>(&mut from).await;
+            let _ = wire::request(&mut from).await;
         };
         let services = self.services.as_ref();
         let work = net::answer(
@@ -775,7 +789,7 @@ impl Keeper {
             (session, input)
         });
         // One for the whole time, because half a message must not get lost.
-        let mut leaves = Box::pin(wire::receive::<ToKeeper>(&mut from));
+        let mut leaves = Box::pin(wire::request(&mut from));
         let (came, mut is_told) = (Instant::now(), false);
         let (mut session, _input) = loop {
             tokio::select! {
@@ -786,7 +800,7 @@ impl Keeper {
                   return;
               }
               message = &mut leaves => {
-                  if matches!(message, Ok((ToKeeper::Enough, _))) {
+                  if matches!(message, Ok(Some(ToKeeper::Enough))) {
                       let answer = Answer::refused(request, before_its_turn());
                       let answer = FromKeeper::Done(Box::new(answer));
                       let _ = wire::send(&mut to, &answer, &[]).await;
@@ -845,7 +859,7 @@ impl Keeper {
                         if is_marked && (is_known || desk::stop(&self.control).await) {
                             handover::unmark_held(dir, self.holder);
                         }
-                        return Some((answer, to, Counted::new(&self.sending)));
+                        return Some((answer, to, Active::begin(&self.sending)));
                     }
                 }
             }
@@ -954,7 +968,7 @@ pub(crate) async fn pass_on(control: &Control, client: Server) {
     };
     tokio::select! {
         _ = telling => {}
-        _ = wire::receive::<ToKeeper>(&mut from) => {}
+        _ = wire::request(&mut from) => {}
     }
 }
 
@@ -982,7 +996,7 @@ pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, logins: &Logins,
     };
     tokio::select! {
         _ = telling => {}
-        _ = wire::receive::<ToKeeper>(&mut from) => {}
+        _ = wire::request(&mut from) => {}
     }
 }
 
@@ -1026,7 +1040,7 @@ pub(crate) async fn tell_moves(screen: &Memory, logins: &Logins, client: Server)
     };
     tokio::select! {
         _ = telling => {}
-        _ = wire::receive::<ToKeeper>(&mut from) => {}
+        _ = wire::request(&mut from) => {}
     }
 }
 
@@ -2004,4 +2018,34 @@ mod tests {
         assert!(file.try_lock().is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore]
+async fn perf_t4_suite_keeper_handoff_latency() {
+    let mut samples = vec![];
+    for i in 0..110 {
+        let count = watch::Sender::new(0);
+        let guard = Active::begin(&count);
+        let (_, start) = tokio::join!(biased;until_idle(&count),async{let now=Instant::now();drop(std::hint::black_box(guard));now});
+        if i >= 10 {
+            samples.push(start.elapsed());
+        }
+    }
+    wire::timings("handoff", samples);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn completion_waits_for_the_last_guard_and_wakes_every_waiter() {
+    let count = watch::Sender::new(0);
+    let first = Active::begin(&count);
+    let last = Active::begin(&count);
+    let mut waiting = std::pin::pin!(until_idle(&count));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    drop(first);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    tokio::join!(biased;waiting,until_idle(&count),async{drop(last)});
+    until_idle(&count).await;
 }

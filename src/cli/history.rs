@@ -187,11 +187,19 @@ fn add(dir: &Path, entry: &Entry, now: OffsetDateTime, max_size: usize) -> io::R
     if fits && (size == 0 || begins_in_time(&mut file, now)? && ends_with_a_line(&mut file)?) {
         return file.write_all(&line);
     }
-    let mut kept = keep(&fs::read(dir.join(FILE))?, now);
-    kept.push(entry.clone());
+    let data = fs::read(dir.join(FILE))?;
     drop(file);
     // Half of it, so that this is not needed again for every command.
-    rewrite(dir, &kept, if fits { max_size } else { max_size / 2 })
+    let window = Window::new(now);
+    let older = data
+        .rsplit(|b| *b == b'\n')
+        .filter_map(|line| window.read(line));
+    rewrite(
+        dir,
+        Some(line),
+        older,
+        if fits { max_size } else { max_size / 2 },
+    )
 }
 
 fn open(file: &Path) -> io::Result<fs::File> {
@@ -218,34 +226,62 @@ fn ends_with_a_line(file: &mut fs::File) -> io::Result<bool> {
     Ok(last == *b"\n")
 }
 
-/// `None` for a line that is too old, damaged, or of another version.
+struct Window {
+    first: String,
+    last: String,
+}
+
+impl Window {
+    fn new(now: OffsetDateTime) -> Self {
+        Self {
+            first: text(now - MAX_AGE),
+            last: text(now + time::Duration::DAY),
+        }
+    }
+    /// Ignore damaged entries, other versions and clocks too far ahead.
+    fn read(&self, line: &[u8]) -> Option<Entry> {
+        let entry: Entry = serde_json::from_slice(line).ok()?;
+        (entry.v == VERSION && self.first <= entry.at && entry.at <= self.last).then_some(entry)
+    }
+}
+
 fn read_line(line: &[u8], now: OffsetDateTime) -> Option<Entry> {
-    let entry: Entry = serde_json::from_slice(line).ok()?;
-    // The clock may have been wrong. Such a line would stay for ever.
-    let in_time = text(now - MAX_AGE) <= entry.at && entry.at <= text(now + time::Duration::DAY);
-    (entry.v == VERSION && in_time).then_some(entry)
+    Window::new(now).read(line)
 }
 
-fn keep(data: &[u8], now: OffsetDateTime) -> Vec<Entry> {
-    let lines = data.split(|byte| *byte == b'\n');
-    lines.filter_map(|line| read_line(line, now)).collect()
-}
-
-/// The latest entries that fit. The caller holds the lock.
-fn rewrite(dir: &Path, entries: &[Entry], size: usize) -> io::Result<()> {
+/// Entries arrive newest first. Re-encode only as far back as fits, so unknown
+/// fields from damaged or older files never reach the new file.
+fn rewrite(
+    dir: &Path,
+    newest: Option<Vec<u8>>,
+    older: impl Iterator<Item = impl std::borrow::Borrow<Entry>>,
+    size: usize,
+) -> io::Result<()> {
     let mut lines = Vec::new();
     let mut left = size;
-    for entry in entries.iter().rev() {
-        let mut line = serde_json::to_vec(entry)?;
+    let older = older.map(|entry| {
+        let mut line = serde_json::to_vec(entry.borrow())?;
         line.push(b'\n');
+        Ok::<_, io::Error>(line)
+    });
+    for line in newest.into_iter().map(Ok).chain(older) {
+        let line = line?;
         let Some(rest) = left.checked_sub(line.len()) else {
             break;
         };
         left = rest;
         lines.push(line);
     }
-    lines.reverse();
-    saved::write_private(&dir.join(NEW), &lines.concat())?;
+    let file = saved::open_private(
+        fs::OpenOptions::new().create(true).truncate(true),
+        &dir.join(NEW),
+    )?;
+    let mut writer = io::BufWriter::new(file);
+    for line in lines.iter().rev() {
+        writer.write_all(line)?;
+    }
+    writer.flush()?;
+    drop(writer);
     fs::rename(dir.join(NEW), dir.join(FILE))
 }
 
@@ -285,9 +321,17 @@ fn list_at(dir: &Path, limit: usize, now: OffsetDateTime) -> Result<Vec<Entry>> 
     let _lock = saved::lock(dir, FILE)?;
     let failed = |e: io::Error| Error::Invalid(format!("cannot read the history: {e}"));
     let data = fs::read(dir.join(FILE)).map_err(failed)?;
-    let mut entries = keep(&data, now);
-    if !data.is_empty() && entries.len() < data.split_inclusive(|byte| *byte == b'\n').count() {
-        rewrite(dir, &entries, MAX_SIZE).map_err(failed)?;
+    let window = Window::new(now);
+    let mut dirty = false;
+    let mut entries = Vec::new();
+    for line in data.split_inclusive(|byte| *byte == b'\n') {
+        match window.read(line) {
+            Some(entry) => entries.push(entry),
+            None => dirty = true,
+        }
+    }
+    if dirty {
+        rewrite(dir, None, entries.iter().rev(), MAX_SIZE).map_err(failed)?;
     }
     Ok(entries.split_off(entries.len().saturating_sub(limit)))
 }
@@ -452,5 +496,34 @@ mod tests {
         switch(dir, true).unwrap();
         add(4);
         assert_eq!(numbers(dir, day(0)), [4]);
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_t4_suite_history_rotate_and_list() {
+        let store = temporary();
+        let dir = store.dir();
+        let now = day(42);
+        let item = entry(42, now);
+        let data = (serde_json::to_string(&item).unwrap() + "\n").repeat(512);
+        let mut list = vec![];
+        let mut rotate = vec![];
+        for i in 0..110 {
+            saved::write_private(&dir.join(FILE), data.as_bytes()).unwrap();
+            let start = std::time::Instant::now();
+            assert_eq!(
+                std::hint::black_box(list_at(dir, 512, now).unwrap()).len(),
+                512
+            );
+            let elapsed = start.elapsed();
+            let start = std::time::Instant::now();
+            add(dir, std::hint::black_box(&item), now, data.len()).unwrap();
+            if i >= 10 {
+                rotate.push(start.elapsed());
+                list.push(elapsed);
+            }
+        }
+        crate::cli::wire::timings("list", list);
+        crate::cli::wire::timings("rotate", rotate);
     }
 }

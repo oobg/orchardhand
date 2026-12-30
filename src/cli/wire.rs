@@ -156,11 +156,16 @@ pub async fn send(
     message: &impl Serialize,
     attachment: &[u8],
 ) -> io::Result<()> {
-    let text = serde_json::to_vec(message)?;
-    for part in [&text, attachment] {
-        let length = u32::try_from(part.len()).map_err(|_| io::ErrorKind::InvalidData)?;
-        to.write_all(&length.to_le_bytes()).await?;
-        to.write_all(part).await?;
+    let mut frame = Vec::with_capacity(256);
+    frame.extend_from_slice(&[0; 4]);
+    serde_json::to_writer(&mut frame, message)?;
+    let len = u32::try_from(frame.len() - 4).map_err(|_| io::ErrorKind::InvalidData)?;
+    frame[..4].copy_from_slice(&len.to_le_bytes());
+    let attachment_len = u32::try_from(attachment.len()).map_err(|_| io::ErrorKind::InvalidData)?;
+    frame.extend_from_slice(&attachment_len.to_le_bytes());
+    to.write_all(&frame).await?;
+    if !attachment.is_empty() {
+        to.write_all(attachment).await?;
     }
     to.flush().await
 }
@@ -179,13 +184,55 @@ pub async fn receive<T: DeserializeOwned>(
     Ok((serde_json::from_slice(&text)?, attachment))
 }
 
-async fn part(from: &mut (impl AsyncRead + Unpin), longest: usize) -> io::Result<Vec<u8>> {
+/// Requests have no attachment. Drain it before replying, including on Windows.
+pub(super) async fn request(from: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<ToKeeper>> {
+    let text = part(from, LONGEST_TEXT).await?;
+    let mut left = length(from, LONGEST_ATTACHMENT).await?;
+    if left != 0 {
+        let mut scratch = vec![0; left.min(64 * 1024)];
+        while left != 0 {
+            let n = left.min(scratch.len());
+            from.read_exact(&mut scratch[..n]).await?;
+            left -= n;
+        }
+    }
+    let message = match serde_json::from_slice::<ToKeeper>(&text) {
+        Ok(message) => message,
+        // Distinguish unknown requests (replace the keeper) from broken JSON
+        // (close the client). Keep the old duplicate-field semantics here.
+        Err(_) => return Ok(understood(serde_json::from_slice(&text)?)),
+    };
+    use ToKeeper::*;
+    let version = match &message {
+        Work { version, .. }
+        | HandOver { version }
+        | Watch { version, .. }
+        | State { version, .. }
+        | Follow { version, .. }
+        | Moves { version, .. }
+        | Await { version, .. }
+        | Net { version, .. }
+        | Check { version, .. }
+        | RelayNotice { version, .. }
+        | Draft { version, .. }
+        | LeftOut { version, .. } => version,
+        Enough | Describe | EndLogin | Stop => return Ok(Some(message)),
+    };
+    Ok((version == VERSION).then_some(message))
+}
+
+async fn length(from: &mut (impl AsyncRead + Unpin), longest: usize) -> io::Result<usize> {
     let mut length = [0; 4];
     from.read_exact(&mut length).await?;
     let length = u32::from_le_bytes(length) as usize;
     if length > longest {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(length)
+}
+
+async fn part(from: &mut (impl AsyncRead + Unpin), longest: usize) -> io::Result<Vec<u8>> {
+    let length = length(from, longest).await?;
     let mut data = vec![0; length];
     from.read_exact(&mut data).await?;
     Ok(data)
@@ -298,3 +345,129 @@ mod local {
 }
 
 pub use local::{Client, Listener, Server, connect};
+
+#[cfg(test)]
+pub(crate) fn timings(name: &str, mut samples: Vec<std::time::Duration>) {
+    samples.sort_unstable();
+    println!(
+        "{name} p50={:.2} p95={:.2} us",
+        samples[49].as_secs_f64() * 1e6,
+        samples[94].as_secs_f64() * 1e6
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore]
+async fn perf_t4_suite_wire_codec_and_ipc() {
+    use std::{
+        hint::black_box,
+        pin::Pin,
+        task::{Context, Poll},
+        time::Instant,
+    };
+    struct Count(Client, usize);
+    impl AsyncWrite for Count {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let p = Pin::new(&mut self.0).poll_write(cx, buf);
+            if matches!(p,Poll::Ready(Ok(n)) if n>0) {
+                self.1 += 1;
+            }
+            p
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+    let store = crate::serve::state::temporary();
+    let mut listener = Listener::open(store.dir()).unwrap();
+    let mut client = Count(connect(store.dir()).await.unwrap(), 0);
+    let mut server = listener.accept().await.unwrap();
+    for kb in [1, 64] {
+        let mut request = ToKeeper::Draft {
+            version: VERSION.into(),
+            name: String::new(),
+        };
+        let padding = kb * 1024 - serde_json::to_vec(&request).unwrap().len();
+        if let ToKeeper::Draft { name, .. } = &mut request {
+            *name = "*".repeat(padding);
+        }
+        for mb in [0, 1, 8] {
+            let bytes = vec![42; mb << 20];
+            let mut samples = vec![];
+            for i in 0..110 {
+                client.1 = 0;
+                let start = Instant::now();
+                tokio::join!(
+                    async {
+                        send(&mut client, black_box(&request), &bytes)
+                            .await
+                            .unwrap();
+                        assert!(matches!(
+                            receive::<FromKeeper>(&mut client.0).await.unwrap().0,
+                            FromKeeper::Started
+                        ));
+                    },
+                    async {
+                        let value = self::request(&mut server).await.unwrap();
+                        assert!(matches!(value, Some(ToKeeper::Draft { .. })));
+                        send(&mut server, &FromKeeper::Started, &[]).await.unwrap();
+                    }
+                );
+                if i >= 10 {
+                    samples.push(start.elapsed());
+                }
+            }
+            timings(&format!("ipc {kb}KiB {mb}MiB writes={}", client.1), samples);
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn requests_keep_the_next_frame_and_reject_impossible_lengths() {
+    let mut bytes = Vec::new();
+    send(
+        &mut bytes,
+        &ToKeeper::HandOver {
+            version: "old".into(),
+        },
+        &vec![42; 131073],
+    )
+    .await
+    .unwrap();
+    send(&mut bytes, &ToKeeper::Stop, &[]).await.unwrap();
+    let mut input = bytes.as_slice();
+    assert!(request(&mut input).await.unwrap().is_none());
+    assert!(matches!(
+        request(&mut input).await.unwrap(),
+        Some(ToKeeper::Stop)
+    ));
+    assert!(input.is_empty());
+    for bad in [
+        ((LONGEST_TEXT + 1) as u32).to_le_bytes().to_vec(),
+        [
+            0u32.to_le_bytes(),
+            ((LONGEST_ATTACHMENT + 1) as u32).to_le_bytes(),
+        ]
+        .concat(),
+    ] {
+        assert_eq!(
+            request(&mut bad.as_slice()).await.err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+    let mut truncated = &bytes[..bytes.len() - 1];
+    assert!(request(&mut truncated).await.unwrap().is_none());
+    assert_eq!(
+        request(&mut truncated).await.err().unwrap().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+}

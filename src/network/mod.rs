@@ -22,7 +22,10 @@ use std::{
 
 use idevice::ReadWrite;
 use plist::{Dictionary, Value};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Serialize,
+    de::{self, IgnoredAny, MapAccess, Visitor},
+};
 use serde_json::json;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use uuid::Uuid;
@@ -422,9 +425,116 @@ struct Inner {
     error: Option<serde::de::IgnoredAny>,
 }
 
+struct Envelope {
+    header: Inner,
+    event: Option<log::Event>,
+    body: Option<BodyAnswer>,
+    cookies: Option<Cookies>,
+}
+
 #[derive(Deserialize)]
-struct Answer<T> {
-    result: T,
+#[serde(field_identifier, rename_all = "lowercase")]
+enum Field {
+    Id,
+    Method,
+    Error,
+    Params,
+    Result,
+    #[serde(other)]
+    Other,
+}
+
+struct ReadEnvelope<'a> {
+    pending: &'a HashMap<u64, Pending>,
+    known: Option<&'a Inner>,
+}
+
+impl<'de> Visitor<'de> for ReadEnvelope<'_> {
+    type Value = Envelope;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an inspector message")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Envelope, A::Error> {
+        let mut id = None;
+        let mut method = None;
+        let mut error = None;
+        let mut event = None;
+        let mut body = None;
+        let mut cookies = None;
+        let mut result_seen = false;
+        while let Some(key) = map.next_key::<Field>()? {
+            match key {
+                Field::Id if id.is_none() => id = Some(map.next_value::<Option<u64>>()?),
+                Field::Method if method.is_none() => {
+                    method = Some(map.next_value::<Option<String>>()?)
+                }
+                Field::Error if error.is_none() => {
+                    error = Some(map.next_value::<Option<IgnoredAny>>()?)
+                }
+                Field::Params if event.is_none() => {
+                    let name = method
+                        .as_ref()
+                        .or_else(|| self.known.map(|h| &h.method))
+                        .ok_or_else(|| de::Error::custom("params before method"))?;
+                    event = Some(log::Event::read(
+                        &mut map,
+                        name.as_deref().unwrap_or_default(),
+                    )?);
+                }
+                Field::Result if !result_seen => {
+                    result_seen = true;
+                    let number = id
+                        .or_else(|| self.known.map(|h| h.id))
+                        .ok_or_else(|| de::Error::custom("result before id"))?;
+                    match number.and_then(|id| self.pending.get(&id)) {
+                        Some(Pending::Body(_)) => body = Some(map.next_value()?),
+                        Some(Pending::Cookies) => cookies = Some(map.next_value()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Field::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+                _ => return Err(de::Error::custom("duplicate inspector field")),
+            }
+        }
+        Ok(Envelope {
+            header: Inner {
+                id: id.flatten(),
+                method: method.flatten(),
+                error: error.flatten(),
+            },
+            event,
+            body,
+            cookies,
+        })
+    }
+}
+
+impl Envelope {
+    fn read(bytes: &[u8], pending: &HashMap<u64, Pending>) -> serde_json::Result<Self> {
+        use serde::Deserializer;
+        let decode = |known: Option<&Inner>| {
+            let mut input = serde_json::Deserializer::from_slice(bytes);
+            let value = input.deserialize_map(ReadEnvelope { pending, known })?;
+            input.end()?;
+            Ok::<_, serde_json::Error>(value)
+        };
+        if let Ok(message) = decode(None) {
+            return Ok(message);
+        }
+        // Keys can arrive in either order. A malformed payload still consumes its
+        // pending id, while a broken header or invalid JSON consumes nothing.
+        let header = serde_json::from_slice::<Inner>(bytes)?;
+        Ok(decode(Some(&header)).unwrap_or(Self {
+            header,
+            event: None,
+            body: None,
+            cookies: None,
+        }))
+    }
 }
 
 impl Page<'_> {
@@ -703,19 +813,25 @@ impl Page<'_> {
     }
 
     async fn inner(&mut self, target: &str, message: &[u8]) -> Result<()> {
-        let Ok(head) = serde_json::from_slice::<Inner>(message) else {
+        let Ok(envelope) = Envelope::read(message, &self.pending) else {
             self.log.counts.unreadable += 1;
             return Ok(());
         };
+        let head = envelope.header;
         if let Some(pending) = head.id.and_then(|id| self.pending.remove(&id)) {
-            self.answered(pending, head.error.is_some(), message);
+            self.answered(
+                pending,
+                head.error.is_some(),
+                envelope.body,
+                envelope.cookies,
+            );
             return Ok(());
         }
         let Some(method) = head.method.filter(|_| !self.over) else {
             return Ok(());
         };
         let hider = &mut self.inspector.hider;
-        let ready = match self.log.take(target, &method, message, hider) {
+        let ready = match self.log.take(target, &method, envelope.event, hider) {
             Ok(Some(ready)) => ready,
             Ok(None) => return Ok(()),
             Err(_) => {
@@ -746,11 +862,13 @@ impl Page<'_> {
             .await
     }
 
-    fn answered(&mut self, pending: Pending, is_error: bool, message: &[u8]) {
-        fn result<T: DeserializeOwned>(message: &[u8]) -> Option<T> {
-            let answer = serde_json::from_slice::<Answer<T>>(message);
-            answer.ok().map(|answer| answer.result)
-        }
+    fn answered(
+        &mut self,
+        pending: Pending,
+        is_error: bool,
+        body: Option<BodyAnswer>,
+        cookies: Option<Cookies>,
+    ) {
         let hider = &mut self.inspector.hider;
         match pending {
             Pending::Enable => self.refused |= is_error,
@@ -761,14 +879,14 @@ impl Page<'_> {
                 };
                 hider.site.clone_from(&request.site);
                 let kind = request.mime.clone().unwrap_or_default();
-                let body = result::<BodyAnswer>(message).filter(|_| !is_error);
+                let body = body.filter(|_| !is_error);
                 request.response_body = Some(match body {
                     Some(body) => body.shown(&kind, hider),
                     None => Body::missing("Safari does not have it"),
                 });
             }
             Pending::Cookies => {
-                let cookies = result::<Cookies>(message).filter(|_| !is_error);
+                let cookies = cookies.filter(|_| !is_error);
                 self.cookies = cookies.map(|cookies| cookies.shown(hider));
             }
         }
@@ -839,4 +957,25 @@ impl Page<'_> {
 /// Compared with what is shown, so that nobody can guess a hidden value this way.
 fn wants(bodies: &[String], address: &str) -> bool {
     bodies.iter().any(|part| address.contains(part.as_str()))
+}
+
+#[cfg(test)]
+#[test]
+fn inspector_answers_in_either_order_and_rejects_duplicate_ids() {
+    let pending = HashMap::from([(42, Pending::Body(0))]);
+    for text in [
+        r#"{"id":42,"result":{"body":"ok"}}"#,
+        r#"{"result":{"body":"ok"},"id":42}"#,
+    ] {
+        let message = Envelope::read(text.as_bytes(), &pending).unwrap();
+        assert!(message.body.is_some());
+        assert_eq!(message.header.id, Some(42));
+    }
+    assert!(Envelope::read(br#"{"id":42,"id":1}"#, &pending).is_err());
+    assert!(
+        Envelope::read(br#"{"id":42,"result":false}"#, &pending)
+            .unwrap()
+            .body
+            .is_none()
+    );
 }
