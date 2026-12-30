@@ -323,6 +323,22 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    // A delivered Calculator map is already public to this reader.
+    // Nominate it even between frames. This does not permit a contact:
+    // map_ready must obtain the exact same pixels *after* selection.
+    fn may_select(&mut self, cached: &Snapshot) -> bool {
+        self.view_is_current(cached)
+            || cached.delivered()
+                && cached.frame.is_some()
+                && self.look_after.is_none()
+                && self.last_input.is_none_or(|at| at < cached.began)
+                && cached.began.elapsed() <= self.limits.seen
+                && self.prepared_view.as_ref() == Some(&cached.view)
+                && self.monitored().as_ref() == Some(&cached.view)
+                && self.same_video(None, &cached.video)
+                && self.device.as_ref().and_then(|d| seen::mark(d.tap_frame())) == cached.frame
+    }
+
     pub(super) fn can_repeat(&mut self, button: &Button) -> bool {
         self.current_since(&button.screen, button.selected_at)
     }
@@ -356,7 +372,9 @@ impl<C: Connect> Worker<C> {
         }
         let after = Instant::now();
         button.selected_at = Some(after);
-        let until = after + Duration::from_millis(60);
+        // A quiet screen can take longer than 60 ms to supply a complete
+        // decoded frame. The wait grows, never the allowed age of a frame.
+        let until = after + PICTURE_AFTER;
         while Instant::now() < until
             && let Some(crate::control::TapFrame::Current { came, .. }) =
                 self.device.as_ref().map(Device::tap_frame)
@@ -405,7 +423,7 @@ impl<C: Connect> Worker<C> {
         if self.prepared_view.is_none()
             || !cached.matches(how)
             || cached.began.elapsed() > self.limits.seen
-            || !self.view_is_current(cached)
+            || !self.may_select(cached)
             || cached
                 .tree
                 .elements
@@ -434,7 +452,12 @@ impl<C: Connect> Worker<C> {
         how: &Read,
         pick: &mut Pick,
     ) -> Option<(Point, tree::Place)> {
-        if !button.screen.matches(how) || !self.can_repeat(button) {
+        let eligible = if self.calculator_map(button, how) {
+            self.may_select(&button.screen)
+        } else {
+            button.screen.matches(how) && self.can_repeat(button)
+        };
+        if !eligible {
             return None;
         }
         // Always re-run the selector, risk and geometry checks. Only a

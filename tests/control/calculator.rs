@@ -1343,6 +1343,38 @@ async fn reopening_from_monitored_home_uses_only_the_current_launch_history() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_monitored_arrival_before_launch_reply_starts_one_scan_without_a_list() {
+    let phone = watched();
+    telling(&phone);
+    {
+        let mut p = at(&phone);
+        p.front = Front::Home;
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, Front::Home);
+        heard.log.reconciled();
+        p.on_launch = Some(|p| {
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, p.front.clone());
+            heard.log.reconciled();
+        });
+        p.launch_reply_delay = Duration::from_millis(231);
+        p.front_delay = Duration::from_secs(1);
+        p.read_delay = Duration::from_millis(1597);
+        p.orientation_delay = Duration::from_millis(145);
+        show_keys(&mut p);
+    }
+    let began = Instant::now();
+    let report = start(&phone).tap_sequence(open_sum()).await;
+    let p = at(&phone);
+    assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
+    assert_eq!(
+        (p.tree_requests, p.questions, p.orientation_requests),
+        (1, 0, 1)
+    );
+    assert_eq!(p.times[0] - began, Duration::from_millis(231 + 1597 + 145));
+}
+
 fn launching_phone() -> Shared {
     let phone = watched();
     {
@@ -2092,6 +2124,39 @@ async fn the_last_highlight_can_outlive_the_start_of_the_identifier_scan() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_an_unrestricted_result_can_close_with_a_lock_check_alone() {
+    for case in ["clear", "locked", "excluded"] {
+        let (phone, control, mut how) = keypad().await;
+        if case != "excluded" {
+            how.keep_out.clear();
+        }
+        at(&phone).after_touches = Some((SUM.len(), write_display));
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len());
+        if case == "locked" {
+            at(&phone).during_tree = Some(|p| p.front = Front::Locked);
+        }
+        let before = at(&phone).questions;
+        let answer = control
+            .read_tree(Read {
+                is_result: true,
+                quick: false,
+                ..how
+            })
+            .await;
+        let p = at(&phone);
+        assert_eq!(answer.is_ok(), case != "locked", "{case}");
+        assert_eq!(p.tree_requests, 2);
+        assert_eq!(
+            p.questions - before,
+            usize::from(case == "excluded"),
+            "{case}"
+        );
+        assert_eq!(p.lock_checks, usize::from(case != "excluded"), "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn moving_results_need_a_complete_tree_even_without_protected_apps() {
     for protected in [false, true] {
         for case in [
@@ -2816,6 +2881,74 @@ async fn a_delayed_notification_cannot_send_a_cached_clear_to_another_target() {
         sent.is_empty(),
         "unexpected (target, video, extra AX, first down): {sent:?}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_result_can_wait_for_the_first_frame_after_selection() {
+    let ms = Duration::from_millis;
+    for delay in [95, 215] {
+        let (phone, control, tap) = delivered_clear(true).await;
+        let began = Instant::now();
+        let questions = {
+            let mut p = at(&phone);
+            p.video_until = Some(began - ms(400));
+            p.tap_frame = Some(old_picture);
+            p.questions
+        };
+        let frames = async {
+            sleep(ms(delay)).await;
+            at(&phone).tap_frame = Some(|_| video_picture(0));
+        };
+        let (report, ()) = tokio::join!(control.tap_read(tap, clear_picker()), frames);
+        let p = at(&phone);
+        assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+        assert_eq!(
+            (p.tree_requests, p.questions, p.orientation_requests),
+            (1, questions, 1)
+        );
+        assert_eq!(p.downs.len(), 1);
+        assert!((ms(delay)..ms(1000)).contains(&(p.times[0] - began)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cold_decoder_settles_before_the_only_clear_scan_and_direction_check() {
+    let ms = Duration::from_millis;
+    let (phone, control, tap) = clear_key().await;
+    {
+        let mut p = at(&phone);
+        p.cold_decoder = true;
+        p.read_delay = ms(1546);
+        p.orientation_delay = ms(251);
+        p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+        p.tap_frame = Some(|_| TapFrame::Missing);
+        p.on_frame_request = Some(|p| {
+            assert_eq!(p.tree_requests, 0);
+            p.cold_decoder = false;
+            let stream = p.stream.clone().unwrap();
+            stream.send_replace(Scene {
+                changed: Some(Instant::now()),
+                ..Scene::default()
+            });
+            p.tap_frame = Some(|_| video_picture(0));
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(230)).await;
+                stream.send_replace(Scene {
+                    changed: Some(Instant::now()),
+                    settled: Some(Instant::now()),
+                    ..STILL
+                });
+            });
+        });
+    }
+    let report = control.tap_read(tap, clear_picker()).await;
+    let p = at(&phone);
+    assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+    assert_eq!(
+        (p.tree_requests, p.orientation_requests, p.downs.len()),
+        (1, 1, 1)
+    );
+    assert!(p.on_frame_request.is_none());
 }
 
 #[tokio::test(start_paused = true)]

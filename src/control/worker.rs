@@ -1373,8 +1373,11 @@ impl<C: Connect> Worker<C> {
             }
             Ask::FrontAndPower(tx) => {
                 let power = self.device.as_mut().map(Device::ask_power);
-                let front = ask!(self, self.limits.call, ask_front())
-                    .map_err(|e| self.why(Reason::Phone(e)));
+                let front = match self.recent_observation() {
+                    Some(front) => Ok(front),
+                    None => ask!(self, self.limits.call, ask_front())
+                        .map_err(|e| self.why(Reason::Phone(e))),
+                };
                 let nothing = || -> Powering { Box::pin(async { Power::default() }) };
                 let _ = tx.send(front.map(|front| (front, power.unwrap_or_else(nothing))));
             }
@@ -2223,19 +2226,27 @@ impl<C: Connect> Worker<C> {
             .filter(|v| !after_launch || v.front != Front::Home)
             .map(|v| (v.front.clone(), Instant::now()));
         // A launch answer can predate the entire interval spent arming.
-        // Only a reconciled live view can replace a new direct question.
         // A direct veto outranks the monitor, even on an explicit retry.
-        let direct = if self.screen_blocked() || (after_launch && current.is_none()) {
-            let began = Instant::now();
-            let front = self.ask_now(None).await;
-            Some((
-                self.or_unclear(front, began).map_err(Unread::Refused)?,
-                began,
-            ))
-        } else {
-            None
-        };
-        let (before, began) = match direct.or(current).or(known).or(just_seen) {
+        // A new, explicit foreground arrival can start this one scan.
+        // It cannot close the scan, supply a trusted root or authorize input.
+        let arrival = opening.as_ref().and_then(|(events, expect)| {
+            let heard = self.news()?;
+            let rev = self.device.as_ref()?.front_revision()?;
+            (how.quick && is_expected(&heard.front, expect) && events.saw_arrival(&rev, expect))
+                .then_some((heard.front, heard.since))
+        });
+        let direct =
+            if self.screen_blocked() || (after_launch && current.is_none() && arrival.is_none()) {
+                let began = Instant::now();
+                let front = self.ask_now(None).await;
+                Some((
+                    self.or_unclear(front, began).map_err(Unread::Refused)?,
+                    began,
+                ))
+            } else {
+                None
+            };
+        let (before, began) = match direct.or(current).or(arrival).or(known).or(just_seen) {
             Some(seen) => seen,
             None => {
                 let began = Instant::now();
@@ -2355,8 +2366,41 @@ impl<C: Connect> Worker<C> {
         let needs_list = (self.trust_events && (how.is_part || !how.quick))
             || self.reader.managed
                 && (self.reader.verify_front || monitor.is_some() && baseline.is_none());
+        // A result with no excluded apps can close on the same trusted
+        // Calculator root plus a new lock answer. The listener cannot
+        // disprove a silent switch to an excluded app, so any exclusion
+        // still requires an independent post-dump process list.
+        let open_result = is_open
+            && how.is_result
+            && self.trust_events
+            && !how.is_part
+            && !how.quick
+            && !self.reader.verify_front
+            && baseline == Some(label)
+            && !protected
+            && raw.has_ended
+            && raw.has_ids
+            && !raw.has_gaps
+            && raw.is_of_an_app()
+            && matches!(&before, Front::App(app) if app == crate::elements::CALCULATOR)
+            && live.is_some()
+            && monitor == live
+            && self.monitored_screen() == live;
         let mut unchanged = false;
-        let after = if self.trust_events
+        let after = if open_result {
+            let asked = Instant::now();
+            let locked = ask!(self, self.limits.call, ask_lock())
+                .map_err(|e| Unread::Refused(Reason::Phone(e)))?;
+            if locked {
+                self.block_screen();
+                return Err(Unread::Locked);
+            }
+            if self.monitored_screen() != live {
+                return Err(Unread::Refused(Reason::ScreenMoved));
+            }
+            self.saw(before.clone(), asked);
+            before.clone()
+        } else if self.trust_events
             && !needs_list
             && !how.is_result
             && !root_changed
@@ -4059,6 +4103,10 @@ impl<C: Connect> Worker<C> {
                 video: None,
             });
         }
+        let primed = after == After::Change
+            && self.tracks.batch.is_none()
+            && matches!(&view, Some(v) if matches!(&v.front, Front::App(id) if id == crate::elements::CALCULATOR))
+            && Box::pin(self.prime_clear()).await?;
         let mut shown = match check_map {
             Some(button) => Box::pin(self.recheck_map(&button.screen, &how, &mut expect)).await?,
             None => self.read_to_tap(&how, &mut expect).await?,
@@ -4182,8 +4230,13 @@ impl<C: Connect> Worker<C> {
             if let Some(point) = sample
                 && !opening
             {
-                before =
-                    Box::pin(self.baseline(after, &shown.front, point, Some(shown.began))).await;
+                before = Box::pin(self.baseline(
+                    after,
+                    &shown.front,
+                    point,
+                    (!primed).then_some(shown.began),
+                ))
+                .await;
             }
             if aim.is_some()
                 && let Some(report) = self
@@ -4932,24 +4985,46 @@ impl<C: Connect> Worker<C> {
         if !self.held.is_empty() {
             return Err(Reason::StillDown);
         }
+        let locked = || Reason::WrongApp {
+            expected: Expect::Home,
+            actual: Front::Locked,
+        };
         let not_locked = |front| match front {
-            Front::Locked => Err(Reason::WrongApp {
-                expected: Expect::Home,
-                actual: Front::Locked,
-            }),
+            Front::Locked => Err(locked()),
             front => Ok(front),
         };
         // Getting ready shows on the phone, so do not do it for nothing.
         let was_open = self.front.as_ref().is_some_and(|(front, asked)| {
             *front != Front::Locked && asked.elapsed() <= self.limits.seen
         });
+        let home = how == Leave::Home && self.reached.is_none();
         if self.armed_at.is_none() && !was_open {
-            not_locked(self.confirm().await?)?;
+            if home {
+                if ask!(self, self.limits.call, ask_lock()).map_err(Reason::Phone)? {
+                    return Err(locked());
+                }
+            } else {
+                not_locked(self.confirm().await?)?;
+            }
         }
         self.still_wanted()?;
         self.prepare(Input::Buttons).await?;
         let asked = Instant::now();
-        let before = not_locked(self.confirm().await?)?;
+        // Home needs the old app only for Back and the switcher retry.
+        // Check the lock independently even when the monitor is current.
+        let watched = home.then(|| self.monitored_screen()).flatten();
+        let before = if let Some(view) = &watched {
+            if ask!(self, self.limits.call, ask_lock()).map_err(Reason::Phone)? {
+                return Err(locked());
+            }
+            if self.monitored_screen().as_ref() != Some(view) {
+                return Err(Reason::Interrupted);
+            }
+            self.saw(view.front.clone(), asked);
+            view.front.clone()
+        } else {
+            not_locked(self.confirm().await?)?
+        };
         if asked.elapsed() > self.limits.fresh {
             return Err(Reason::TooSlow);
         }
@@ -4959,6 +5034,18 @@ impl<C: Connect> Worker<C> {
             Leave::Recents => return self.recents().await,
             Leave::Home => {
                 self.push_home(hold).await?;
+                // Give an already active listener the opportunity to
+                // publish Home before queueing a list. A lock, departure
+                // or stalled monitor still goes through normal arrival.
+                if watched.is_some()
+                    && before != Front::Home
+                    && let Some(mut channel) = self.device.as_mut().and_then(Device::fronts)
+                {
+                    let arrival =
+                        channel.wait_for(|now| now.as_ref().is_none_or(|h| h.front != before));
+                    let _ = timeout(told::IN_HAND, arrival).await;
+                    self.still_wanted()?;
+                }
                 let front = self.arrive(&Front::Home, HOME_AGAIN).await?;
                 if front == before && front != Front::Home && front != Front::Hidden {
                     // The first press only closed the app switcher.
@@ -5758,8 +5845,10 @@ impl<C: Connect> Worker<C> {
         // Otherwise a lock in that short time is not noticed here, and the phone is
         // asked to open the app.
         let scene = self.scene();
+        let recent = self.recent_observation();
         let told = self.told.take().filter(|(front, asked)| {
-            matches!(front, Front::App(_) | Front::Home)
+            (!self.requires_direct() || recent.as_ref() == Some(front))
+                && matches!(front, Front::App(_) | Front::Home)
                 && asked.elapsed() <= WHILE_OPENING
                 && scene.is_none_or(|scene| scene.is_still && scene.last_moved() < Some(*asked))
         });
@@ -5768,7 +5857,10 @@ impl<C: Connect> Worker<C> {
                 self.saw(front.clone(), asked);
                 front
             }
-            None => self.confirm().await?,
+            None => match recent {
+                Some(front) => front,
+                None => self.confirm().await?,
+            },
         };
         if front == Front::Locked {
             return Err(Reason::WrongApp {
@@ -5838,9 +5930,44 @@ impl<C: Connect> Worker<C> {
         self.last_app = None;
         let until = Instant::now() + self.limits.settle;
         let mut early = app.ready && self.armed_at.is_none();
+        // A notification often follows the launch reply by a few ticks.
+        // Coalesce that burst before putting a slow list on the wire.
+        if app.ready
+            && self.tracks.batch.is_some()
+            && launch_events.watched_origin()
+            && let Some(mut channel) = self.device.as_mut().and_then(Device::fronts)
+        {
+            let arrived = channel.wait_for(|latest| {
+                latest
+                    .as_ref()
+                    .is_none_or(|h| h.front != front || h.since >= began)
+            });
+            let _ = timeout(told::IN_HAND, arrived).await;
+            self.still_wanted()?;
+        }
         loop {
             let was_early = std::mem::take(&mut early);
-            let front = if was_early {
+            let arrival = app.ready
+                && self.tracks.batch.is_some()
+                && self.news().is_some_and(|heard| {
+                    heard.since >= began && is_expected(&heard.front, &expect)
+                })
+                && self
+                    .device
+                    .as_ref()
+                    .and_then(Device::front_revision)
+                    .is_some_and(|rev| launch_events.saw_arrival(&rev, &expect));
+            let front = if arrival {
+                // The notification can precede the launch reply. Do not
+                // queue a full process list ahead of the closing AX check.
+                if was_early && self.watch_screen().await.is_ok() {
+                    self.prepared_view =
+                        self.monitored().filter(|v| is_expected(&v.front, &expect));
+                }
+                let front = expected_front(&expect);
+                self.saw(front.clone(), began);
+                front
+            } else if was_early {
                 self.confirm_and_arm().await?
             } else {
                 self.confirm().await?

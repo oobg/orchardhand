@@ -40,7 +40,7 @@ const LARGEST_GREETING: usize = 1 << 16;
 const OPEN: Duration = Duration::from_secs(5);
 const END: Duration = Duration::from_secs(1);
 /// From one sign of life to the next.
-const BEAT: Duration = Duration::from_millis(250);
+pub(super) const BEAT: Duration = Duration::from_millis(250);
 /// Without a sign of life for this long, nobody listens any more.
 const SILENT: Duration = Duration::from_secs(3);
 /// Maximum age of a direct list used to reconcile an event.

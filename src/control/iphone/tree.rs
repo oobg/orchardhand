@@ -247,11 +247,11 @@ async fn send(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Resul
 fn tree_from(bytes: &[u8]) -> Result<Option<RawTree>, String> {
     let mut archive = Archive::open(bytes).ok_or("not an archive")?;
     // Bytes inside are an archive of their own.
-    while let Some(inner) = archive.root().and_then(Item::bytes).map(<[u8]>::to_vec) {
+    while let Some(inner) = archive.root().and_then(Item::bytes) {
         if inner.len() >= bytes.len() {
             return Err("bytes".into());
         }
-        archive = Archive::open(&inner).ok_or("bytes in it")?;
+        archive = Archive::open(inner).ok_or("bytes in it")?;
     }
     let Some(root) = archive.root() else {
         return Ok(None);
@@ -264,7 +264,8 @@ fn tree_from(bytes: &[u8]) -> Result<Option<RawTree>, String> {
     let Some((_, Some(list))) = list else {
         return Ok(None);
     };
-    let mut found = Vec::new();
+    let mut app = None;
+    let mut elements = Vec::new();
     let mut has_gaps = false;
     let mut has_ids = false;
     for item in list.members().ok_or_else(|| list.shape())? {
@@ -276,20 +277,18 @@ fn tree_from(bytes: &[u8]) -> Result<Option<RawTree>, String> {
         // such numbers. The first data never had one.
         if element.is_only_flags() {
             has_ids = true;
+        } else if app.is_none() {
+            // The first element is the app, and it fills the screen.
+            app = Some(element);
         } else {
-            found.push(element);
+            // Release each field table as we go. Keep every element for
+            // overlap, field, privacy and completeness checks.
+            let raw = element.element();
+            has_gaps |= element.has_gap(&raw);
+            elements.push(raw);
         }
     }
-    let mut found = found.into_iter();
-    // The first element is the app, and it fills the screen.
-    let app = found.next().ok_or("no elements")?;
-    let elements: Vec<RawElement> = found
-        .map(|e| {
-            let element = e.element();
-            has_gaps |= e.has_gap(&element);
-            element
-        })
-        .collect();
+    let app = app.ok_or("no elements")?;
     let size = match app.numbers::<4>(&FRAME, "NS.rectval") {
         Some([x, y, width, height])
             if x.abs() < 1.0 && y.abs() < 1.0 && width > 0.0 && height > 0.0 =>
@@ -315,14 +314,13 @@ impl<'a> Found<'a> {
     /// `None` when this is something else than an element.
     fn from(data: Item<'a>) -> Option<Self> {
         let entries = data.entries()?;
-        let numbered: Option<Vec<_>> = entries
-            .into_iter()
-            .map(|(key, value)| Some((key.number()?, value)))
-            .collect();
-        let values: Vec<_> = numbered?
-            .into_iter()
-            .filter_map(|(key, value)| Some((key, value?)))
-            .collect();
+        let mut values = Vec::with_capacity(entries.len());
+        for (key, value) in entries {
+            let number = key.number()?;
+            if let Some(value) = value {
+                values.push((number, value));
+            }
+        }
         (!values.is_empty()).then_some(Self(values))
     }
 

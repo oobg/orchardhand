@@ -297,6 +297,20 @@ impl<C: Connect> Worker<C> {
         is_young && is_same && !is_doubtful && is_after && is_expected(front, expect)
     }
 
+    /// Only for observations. A new input, direct veto, change of
+    /// policy or missing listener prevents reusing an earlier answer.
+    pub(super) fn recent_observation(&self) -> Option<Front> {
+        if self.reader.verify_front || self.reader.checking_picture() || self.protected_seen {
+            return None;
+        }
+        let since = self
+            .last_input
+            .or_else(|| Instant::now().checked_sub(self.limits.news))?;
+        let front = self.device.as_ref()?.recent_front(since)?;
+        self.allowed(&front).ok()?;
+        Some(front)
+    }
+
     /// What is in front after the last input, and whether the phone told it by itself.
     /// Right after an input, news about it may still be on its way. Then the phone is
     /// asked as well, and whichever says it first is enough.
