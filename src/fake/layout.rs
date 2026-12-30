@@ -254,7 +254,13 @@ async fn rtcp_duplicate_rtp_cannot_clear_a_replaced_key() {
     replaced_key_after_reports(VideoLoss::Duplicates).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn rtcp_late_packet_cannot_mask_a_lost_payment_key_change() {
+    replaced_key_after_reports(VideoLoss::DelayedPacket).await;
+}
+
 enum VideoLoss {
+    DelayedPacket,
     Silence,
     MissingTail,
     Duplicates,
@@ -283,13 +289,23 @@ async fn replaced_key_after_reports(loss: VideoLoss) {
         tokio::time::sleep_until(came + 12330 * MS).await;
         reel
     } else {
-        let duplicate = matches!(loss, VideoLoss::Duplicates);
-        let mut reel = Reel::reported_key(came, duplicate);
-        // Five packets followed SR 9. SR 74 reports a missing tail.
-        // With duplicates only, even a one-packet advance is a gap.
+        let (mut reel, packets, octets) = if matches!(loss, VideoLoss::DelayedPacket) {
+            let (reel, octets) = Reel::delayed_packet_key(came);
+            (reel, 15, octets)
+        } else {
+            let duplicate = matches!(loss, VideoLoss::Duplicates);
+            // Five packets followed SR 9. SR 74 reports a missing tail.
+            // With duplicates only, even a one-packet advance is a gap.
+            (
+                Reel::reported_key(came, duplicate),
+                if duplicate { 15 } else { 74 },
+                14_000,
+            )
+        };
         for second in 1..=2 {
             tokio::time::sleep_until(came + second * 1000 * MS).await;
-            reel.sender_report(second, if duplicate { 15 } else { 74 }, 14_000);
+            reel.sender_report(second, packets, octets);
+            assert!(reel.stationary().is_none(), "still valid after SR {second}");
         }
         tokio::time::sleep_until(came + 2330 * MS).await;
         reel

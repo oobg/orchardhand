@@ -70,9 +70,9 @@ pub struct Reel {
     marked: Option<Instant>,
     /// RTCP and audio never renew the media deadline.
     pub(super) last_rtp: Option<Instant>,
-    /// Sender totals and distinct video packets since that report.
-    reported: Option<Sent>,
-    received: u32,
+    /// Sender totals and distinct RTP payloads since that report.
+    reported: Option<RtpCounts>,
+    received: RtpCounts,
     /// Frames before the next key frame cannot be shown.
     is_broken: bool,
     /// Who sends the video.
@@ -99,7 +99,7 @@ impl Reel {
             marked: None,
             last_rtp: None,
             reported: None,
-            received: 0,
+            received: RtpCounts::default(),
             is_broken: true,
             sender: None,
             begun: 0,
@@ -174,7 +174,7 @@ impl Reel {
             .is_some_and(|last| now.duration_since(last) >= super::STREAM_TIMEOUT);
         if self.sender.replace(packet.ssrc) != Some(packet.ssrc) || expired {
             self.reported = None;
-            self.received = 0;
+            self.received = RtpCounts::default();
             self.clock = Clock::default();
             self.dated = None;
             self.parameters = Parameters::default();
@@ -214,7 +214,13 @@ impl Reel {
             payload: packet.payload.to_vec(),
         };
         self.order.put(number, piece, now);
-        self.received = self.received.saturating_add(1);
+        // Only new sequence numbers get here. RTCP excludes RTP headers
+        // and padding, as does the parser's payload slice.
+        self.received.packets = self.received.packets.wrapping_add(1);
+        self.received.octets = self
+            .received
+            .octets
+            .wrapping_add(packet.payload.len() as u32);
         while let Some(next) = self.order.next(now) {
             match next {
                 Next::Lost => {
@@ -375,19 +381,21 @@ struct Report {
     time: u64,
     /// The timestamp of the video at that time.
     timestamp: u32,
-    sent: Sent,
+    sent: RtpCounts,
 }
 
 #[derive(Clone, Copy, Default)]
-struct Sent {
+struct RtpCounts {
     packets: u32,
     octets: u32,
 }
 
-impl Sent {
-    fn missing_since(self, before: Self, received: u32) -> bool {
-        let sent = self.packets.wrapping_sub(before.packets);
-        sent > received || (sent == 0 && self.octets != before.octets)
+impl RtpCounts {
+    fn missing_since(self, before: Self, received: Self) -> bool {
+        // A late packet from before the report can mask a missing tail
+        // in the packet count. Both counters wrap independently.
+        self.packets.wrapping_sub(before.packets) > received.packets
+            || self.octets.wrapping_sub(before.octets) != received.octets
     }
 }
 
@@ -405,7 +413,7 @@ impl Report {
             sender: u32::from_be_bytes(*sender),
             time: u64::from_be_bytes(*time),
             timestamp: u32::from_be_bytes(*timestamp),
-            sent: Sent {
+            sent: RtpCounts {
                 packets: u32::from_be_bytes(*packets),
                 octets: u32::from_be_bytes(*rest.first_chunk()?),
             },
@@ -750,16 +758,19 @@ mod tests {
             self.now += Duration::from_micros(16_667);
         }
 
-        fn marked_key(&mut self) {
+        fn marked_key(&mut self) -> u32 {
+            let mut octets = 0;
             let data = include_bytes!("../../serve/view/pretend-light.h265");
             let mut units = rusty_h265::nal::split_annex_b(data).into_iter().peekable();
             while let Some(unit) = units.next() {
+                octets += unit.len() as u32;
                 let mut packet = self.packet(unit);
                 if units.peek().is_none() {
                     packet[1] |= 0x80;
                 }
                 self.arrives(&packet);
             }
+            octets
         }
 
         fn plain(&mut self, mark: u8) {
@@ -804,17 +815,35 @@ mod tests {
             phone.now = came;
             phone.reel.sender_report(0, 9, 500);
             let first = phone.number;
-            phone.marked_key();
+            let octets = phone.marked_key();
             assert_eq!(phone.number.wrapping_sub(first), 5);
             if duplicate {
                 // Account for the key, then replay its five original packets.
-                phone.reel.sender_report(0, 14, 13_581);
+                phone.reel.sender_report(0, 14, 500 + octets);
                 phone.number = first;
                 phone.now += Duration::from_millis(50);
                 phone.marked_key();
             }
             assert_eq!(phone.reel.stationary(), Some(came));
             phone.reel
+        }
+
+        pub(crate) fn delayed_packet_key(came: Instant) -> (Self, u32) {
+            let (mut phone, film) = Phone::new();
+            let _viewer = film.watch();
+            phone.number = 8;
+            phone.now = came - Duration::from_millis(34);
+            phone.plain(8);
+            phone.reel.sender_report(0, 9, 500);
+            // The 3-byte packet 9 is already in SR 9, but arrives after it.
+            phone.plain(9);
+            phone.now = came;
+            let octets = phone.marked_key();
+            assert_eq!(phone.number, 15);
+            assert_eq!(phone.reel.stationary(), Some(came));
+            // Missing packet 15 carried 800 bytes. Both sides counted six
+            // packets, but the sender advanced by 797 more payload bytes.
+            (phone.reel, 500 + octets + 800)
         }
 
         pub(crate) fn sender_report(&mut self, second: u32, packets: u32, bytes: u32) {
@@ -834,10 +863,11 @@ mod tests {
         let (mut phone, film) = Phone::new();
         let _viewer = film.watch();
         phone.plain(0);
-        phone.reel.sender_report(0, u32::MAX - 2, 500);
-        // The five packets cross both the RTP and sender counter wraps.
-        phone.marked_key();
-        phone.reel.sender_report(1, 2, 13_581);
+        let initial = u32::MAX - 500;
+        phone.reel.sender_report(0, u32::MAX - 2, initial);
+        // The five packets cross the RTP sequence and both SR counter wraps.
+        let octets = initial.wrapping_add(phone.marked_key());
+        phone.reel.sender_report(1, 2, octets);
         assert_eq!(phone.reel.stationary(), Some(phone.now));
 
         phone.next_frame();
@@ -853,7 +883,7 @@ mod tests {
         assert!(phone.reel.stationary().is_some());
         // Three arrivals but only two distinct packets. The very first
         // report exposing the missing third one must invalidate the key.
-        phone.reel.sender_report(2, 5, 13_590);
+        phone.reel.sender_report(2, 5, octets + 9);
         assert!(phone.reel.stationary().is_none());
     }
 
@@ -1135,7 +1165,7 @@ mod tests {
             sender: 5,
             time: (3_900_000_000 << 32) + (u64::from(ms) << 32) / 1000,
             timestamp: ms.wrapping_mul(ticks_per_ms),
-            sent: Sent::default(),
+            sent: RtpCounts::default(),
         }
     }
 
