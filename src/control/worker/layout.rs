@@ -356,8 +356,11 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Layout(SkipReason::Monitor));
             return;
         };
-        if self.calculator_frame() != Some(frame) || tree.front.as_ref() != Some(&view.front) {
-            self.skip(CalculatorSkip::Layout(SkipReason::Frame));
+        let current = self.calculator_layout_frame(None);
+        if current.as_ref().ok() != Some(&frame) || tree.front.as_ref() != Some(&view.front) {
+            self.skip(CalculatorSkip::Frame(
+                current.err().unwrap_or(VideoSkip::Mismatch),
+            ));
             return;
         }
         let Some(mut layout) = Layout::read(tree) else {
@@ -470,13 +473,14 @@ impl<C: Connect> Worker<C> {
             }
         }
         let version = self.layout_version().await;
-        let frame = self.still_frame_after(None);
+        let sampled = self.layout_frame(None);
+        let frame = sampled.ok();
         if candidate.is_some()
             && self.reader.state.layouts.restore
-            && frame.is_none()
+            && let Err(reason) = sampled
             && self.lost_keypad_video(true)
         {
-            self.skip(CalculatorSkip::Layout(SkipReason::Frame));
+            self.skip(CalculatorSkip::Frame(reason));
             // No cached point has been selected. Require a new keypad
             // scan and independent foreground checks through first down.
             self.discard_screen();
@@ -522,8 +526,9 @@ impl<C: Connect> Worker<C> {
                     SkipReason::Monitor
                 } else if cache.version.is_none() {
                     SkipReason::Version
-                } else if frame.is_none() {
-                    SkipReason::Frame
+                } else if let Err(reason) = sampled {
+                    self.skip(CalculatorSkip::Frame(reason));
+                    return Ok(None);
                 } else {
                     SkipReason::Pixels
                 };
@@ -630,10 +635,20 @@ impl<C: Connect> Worker<C> {
             self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                 .await?;
         }
-        if Instant::now() >= until
-            || !stationary && self.still_frame_after(Some(selected)) != Some(old.frame)
-        {
-            self.skip(CalculatorSkip::Layout(SkipReason::Frame));
+        let latest = if Instant::now() >= until {
+            Err(self
+                .layout_frame(Some(selected))
+                .err()
+                .unwrap_or(VideoSkip::StaleAge))
+        } else if stationary {
+            Ok(old.frame)
+        } else {
+            self.layout_frame(Some(selected))
+        };
+        if latest != Ok(old.frame) {
+            self.skip(CalculatorSkip::Frame(
+                latest.err().unwrap_or(VideoSkip::Mismatch),
+            ));
             self.reader.state.layouts.invalidate();
             return Ok(None);
         }

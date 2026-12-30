@@ -1587,6 +1587,24 @@ impl Device for IPhone {
         self.stream.as_ref()?.video_span()
     }
 
+    fn video_skip(&self) -> super::VideoSkip {
+        use super::VideoSkip;
+        let Some(stream) = &self.stream else {
+            return VideoSkip::NoPackets;
+        };
+        if let Some(reason) = stream.reception.borrow().skip {
+            return reason;
+        }
+        if !stream.is_live() {
+            return VideoSkip::StaleAge;
+        }
+        match stream.frames.borrow().as_ref() {
+            Some(frames) if frames.has_changed().is_err() => VideoSkip::DecodeError,
+            Some(_) => VideoSkip::Decoding,
+            None => VideoSkip::NoKeyframe,
+        }
+    }
+
     fn tap_frame(&self) -> super::TapFrame {
         let sample = || {
             let stream = self.stream.as_ref()?;
@@ -1730,6 +1748,7 @@ const STREAM_ENDS: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy)]
 struct Reception {
+    skip: Option<super::VideoSkip>,
     // Grace from opening the stream, renewed only by actual video RTP.
     video_packet: Instant,
     marked: Option<Instant>,
@@ -1757,6 +1776,7 @@ impl LiveStream {
     ) -> Self {
         let (stop, mut stopped) = oneshot::channel();
         let reception = Arc::new(watch::Sender::new(Reception {
+            skip: Some(crate::control::VideoSkip::NoPackets),
             video_packet: Instant::now(),
             marked: None,
             video: None,
@@ -1799,6 +1819,7 @@ impl LiveStream {
                         if let Some(last) = reel.last_rtp {
                             reception.video_packet = last;
                         }
+                        reception.skip = reel.skip;
                         reception.marked = reel.stationary();
                         reception.video = motion.video_span;
                         reception.dated = reel.dated;
@@ -1902,10 +1923,17 @@ fn front_among<'a>(
         // Some app shows that page, and the iPhone did not say which.
         [] if !pages.is_empty() => Front::Unclear("a web page without its app".into()),
         [] => Front::Home,
-        [one] => match &one.bundle_id {
-            Some(id) => Front::App(id.clone()),
-            None => Front::Unclear(format!("{}, which is not an app", one.name)),
-        },
+        // A process list can contain several rows for the same app. Keep
+        // prompt detection above this check and never merge missing IDs.
+        [one, rest @ ..]
+            if rest.is_empty()
+                || one.bundle_id.is_some() && rest.iter().all(|p| p.bundle_id == one.bundle_id) =>
+        {
+            match &one.bundle_id {
+                Some(id) => Front::App(id.clone()),
+                None => Front::Unclear(format!("{}, which is not an app", one.name)),
+            }
+        }
         several => Front::Unclear(format!("{} processes at once", several.len())),
     }
 }
@@ -2279,6 +2307,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn device27_only_identical_bundle_rows_count_as_one_app() {
+        let home = process("SpringBoard", "", Some(true));
+        let app = process("Canvas", "example.canvas", Some(true));
+        let front = |other| front_of(&[home.clone(), app.clone(), other], Some(false), &[]);
+        assert_eq!(front(app.clone()), Front::App("example.canvas".into()));
+        for id in ["example.bank", "example.Canvas", ""] {
+            assert!(matches!(
+                front(process("Canvas", id, Some(true))),
+                Front::Unclear(_)
+            ));
+        }
+        assert!(
+            front(process(
+                "OtherAuthPromptPlugin",
+                "example.canvas",
+                Some(true)
+            ))
+            .asks()
+            .is_some()
+        );
     }
 
     #[test]

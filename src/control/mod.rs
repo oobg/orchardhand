@@ -268,7 +268,74 @@ pub enum SkipReason {
     Recheck,
 }
 
+/// Closed timing codes. No raw service response is serialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoSkip {
+    NoPackets,
+    NoKeyframe,
+    RtcpPackets,
+    RtcpOctets,
+    DecodeError,
+    Decoding,
+    QueueReset,
+    PacketGap,
+    StaleAge,
+    NotStill,
+    Mismatch,
+    MissingKnown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnclearKind {
+    NoMarker,
+    NoSpringboard,
+    PagesOnly,
+    NoBundle,
+    MultiApp,
+    Prompt,
+    ListenerConflict,
+    ReadChanged,
+    Other,
+}
+
+impl Front {
+    // A known pair of distinct apps can include a protected one. Only
+    // retry incomplete information before starting a new observation.
+    fn retry_observation(&self) -> bool {
+        matches!(self, Self::Unclear(_))
+            && !matches!(
+                self.unclear_kind(),
+                Some(
+                    UnclearKind::Prompt
+                        | UnclearKind::MultiApp
+                        | UnclearKind::ListenerConflict
+                        | UnclearKind::ReadChanged
+                )
+            )
+    }
+
+    pub(crate) fn unclear_kind(&self) -> Option<UnclearKind> {
+        let Self::Unclear(why) = self else {
+            return None;
+        };
+        Some(match why.as_str() {
+            _ if self.asks().is_some() => UnclearKind::Prompt,
+            "the iPhone did not say" => UnclearKind::NoMarker,
+            "the Home Screen is not running" => UnclearKind::NoSpringboard,
+            "a web page without its app" => UnclearKind::PagesOnly,
+            "the iPhone tells of another app than it lists" => UnclearKind::ListenerConflict,
+            "the app changed during the reading" => UnclearKind::ReadChanged,
+            s if s.ends_with(", which is not an app") => UnclearKind::NoBundle,
+            s if s.ends_with(" processes at once") => UnclearKind::MultiApp,
+            _ => UnclearKind::Other,
+        })
+    }
+}
+
 pub enum CalculatorSkip {
+    Frame(VideoSkip),
     Layout(SkipReason),
     Display(SkipReason),
     Ac(SkipReason),
@@ -430,6 +497,11 @@ pub trait Device: Send + 'static {
     }
     /// Ask the open input stream for a reference picture before a named tap.
     fn request_tap_frame(&mut self, _until: Instant) {}
+    /// The last gap on the current video stream, if known.
+    fn video_skip(&self) -> VideoSkip {
+        VideoSkip::NoKeyframe
+    }
+    fn unclear(&self, _kind: UnclearKind) {}
     /// Optional local timing diagnostics. This never contacts the phone.
     fn calculator_skip(&self, _skip: CalculatorSkip) {}
     /// The decoder is caught up to this complete, marked picture on a

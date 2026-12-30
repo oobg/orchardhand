@@ -89,11 +89,18 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) fn calculator_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
-        if !matches!(self.monitored()?.front, Front::App(app) if app == crate::elements::CALCULATOR)
+        self.calculator_layout_frame(after).ok()
+    }
+
+    pub(super) fn calculator_layout_frame(
+        &mut self,
+        after: Option<Instant>,
+    ) -> Result<FrameMark, VideoSkip> {
+        if !matches!(self.monitored().map(|v| v.front), Some(Front::App(app)) if app == crate::elements::CALCULATOR)
         {
-            return None;
+            return Err(VideoSkip::MissingKnown);
         }
-        self.still_frame_after(after)
+        self.layout_frame(after)
     }
 
     pub(super) fn lost_keypad_video(&mut self, require_picture: bool) -> bool {
@@ -184,21 +191,29 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) fn still_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
-        let (scene, _) = self.watched_still()?;
-        let Some(frame) = current(self.device.as_ref()?, scene) else {
-            // A pre-selection picture cannot satisfy a post-selection check.
-            return if after.is_none() {
-                self.stationary_mark()
-            } else {
-                None
-            };
+        self.layout_frame(after).ok()
+    }
+
+    pub(super) fn layout_frame(&mut self, after: Option<Instant>) -> Result<FrameMark, VideoSkip> {
+        let scene = self.watched_still().map(|(scene, _)| scene);
+        let device = self.device.as_ref().ok_or(VideoSkip::NoPackets)?;
+        let frame = device.tap_frame();
+        let TapFrame::Current { came, .. } = &frame else {
+            return Err(device.video_skip());
         };
-        if let (Some(after), TapFrame::Current { came, .. }) = (after, &frame)
-            && *came <= after
-        {
-            return None;
+        let scene = scene.ok_or(VideoSkip::NotStill)?;
+        if after.is_some_and(|at| *came <= at) {
+            return Err(VideoSkip::StaleAge);
         }
-        mark(frame)
+        if let Some(frame) = fresh(frame, scene) {
+            return mark(frame).ok_or(VideoSkip::Mismatch);
+        }
+        // A pre-selection picture cannot satisfy a post-selection check.
+        after
+            .is_none()
+            .then(|| self.stationary_mark())
+            .flatten()
+            .ok_or(VideoSkip::StaleAge)
     }
 }
 

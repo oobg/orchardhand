@@ -9,6 +9,7 @@ use idevice::core_device::{RtpPacket, build_keyframe_request, is_rtcp};
 use tokio::time::Instant;
 
 use super::motion::VIDEO;
+use crate::control::VideoSkip;
 use crate::control::watching::{Film, VideoFrame};
 
 mod decode;
@@ -68,6 +69,7 @@ pub struct Reel {
     // Receipt of the first packet in the last marker-terminated frame.
     // The decoder must have published this very picture before reuse.
     marked: Option<Instant>,
+    pub(super) skip: Option<VideoSkip>,
     /// RTCP and audio never renew the media deadline.
     pub(super) last_rtp: Option<Instant>,
     /// Sender totals and distinct RTP payloads since that report.
@@ -97,6 +99,7 @@ impl Reel {
             order: Order::default(),
             frame: None,
             marked: None,
+            skip: Some(VideoSkip::NoPackets),
             last_rtp: None,
             reported: None,
             received: RtpCounts::default(),
@@ -131,13 +134,14 @@ impl Reel {
                 // the gap. Compare the same interval at both ends instead.
                 let received = std::mem::take(&mut self.received);
                 if let Some(old) = self.reported.replace(report.sent)
-                    && report.sent.missing_since(old, received)
+                    && let Some(reason) = report.sent.missing_since(old, received)
                 {
                     self.dated = None;
                     self.frame = None;
                     // Keep the sequence history so replayed packets cannot
                     // restore the picture that was just invalidated.
                     self.breaks();
+                    self.skip = Some(reason);
                 }
                 self.clock.compare(report, now);
                 if self.clock.span.is_zero() {
@@ -179,6 +183,7 @@ impl Reel {
             self.dated = None;
             self.parameters = Parameters::default();
             self.starts_anew();
+            self.skip = Some(VideoSkip::NoKeyframe);
             // The first frame may already carry everything we need.
             self.wants_key = self.film.is_watched();
         }
@@ -265,6 +270,7 @@ impl Reel {
     }
 
     fn breaks(&mut self) {
+        self.skip = Some(VideoSkip::PacketGap);
         if let Some(decoder) = &mut self.decoder {
             decoder.reset();
         }
@@ -347,10 +353,16 @@ impl Reel {
             made: frame.made,
             came: frame.came,
         };
-        if let Some(decoder) = &mut self.decoder
-            && !decoder.offer(&video, frame.began, marked)
-        {
-            self.wants_key = true;
+        if let Some(decoder) = &mut self.decoder {
+            match decoder.offer(&video, frame.began, marked) {
+                Ok(()) => self.skip = None,
+                Err(reason) => {
+                    if reason != VideoSkip::NoKeyframe || self.skip.is_none() {
+                        self.skip = Some(reason);
+                    }
+                    self.wants_key = true;
+                }
+            }
         }
         self.film.show(video);
     }
@@ -399,11 +411,16 @@ struct RtpCounts {
 }
 
 impl RtpCounts {
-    fn missing_since(self, before: Self, received: Self) -> bool {
+    fn missing_since(self, before: Self, received: Self) -> Option<VideoSkip> {
         // A late packet from before the report can mask a missing tail
         // in the packet count. Both counters wrap independently.
-        self.packets.wrapping_sub(before.packets) > received.packets
-            || self.octets.wrapping_sub(before.octets) != received.octets
+        if self.packets.wrapping_sub(before.packets) > received.packets {
+            Some(VideoSkip::RtcpPackets)
+        } else if self.octets.wrapping_sub(before.octets) != received.octets {
+            Some(VideoSkip::RtcpOctets)
+        } else {
+            None
+        }
     }
 }
 
@@ -782,6 +799,15 @@ mod tests {
         is_busy: bool,
     }
 
+    #[test]
+    fn device27_distinguishes_silence_from_waiting_for_a_key() {
+        let (mut phone, _) = Phone::new();
+        let _frames = phone.reel.for_taps();
+        assert_eq!(phone.reel.skip, Some(VideoSkip::NoPackets));
+        phone.plain(0);
+        assert_eq!(phone.reel.skip, Some(VideoSkip::NoKeyframe));
+    }
+
     impl Phone {
         fn new() -> (Self, Film) {
             let film = Film::default();
@@ -959,6 +985,14 @@ mod tests {
             let mut reel = Reel::still_key(began);
             reel.sender_report(0, 7, 500);
             reel.sender_report(1, packets, bytes);
+            assert_eq!(
+                reel.skip,
+                Some(if packets == 8 {
+                    VideoSkip::RtcpPackets
+                } else {
+                    VideoSkip::RtcpOctets
+                })
+            );
             assert!(reel.stationary().is_none());
         }
         let mut reel = Reel::still_key(began);

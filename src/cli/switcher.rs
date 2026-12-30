@@ -747,6 +747,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.input_surface()
     }
 
+    fn video_skip(&self) -> crate::control::VideoSkip {
+        self.inner.video_skip()
+    }
+
     fn tap_frame(&self) -> crate::control::TapFrame {
         self.inner.tap_frame()
     }

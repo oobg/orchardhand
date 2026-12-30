@@ -142,6 +142,7 @@ pub struct Phone {
     /// Something small always moves, so another small change can go unnoticed.
     pub flickers: bool,
     changes: watch::Sender<Scene>,
+    pub front_news: Option<Fronts>,
     pub front_log: Option<FrontLog>,
 }
 
@@ -250,6 +251,7 @@ impl Fake {
             covered: None,
             reacts: true,
             flickers: false,
+            front_news: None,
             front_log: None,
             changes: watch::Sender::new(Scene {
                 is_still: true,
@@ -645,7 +647,7 @@ impl Device for Fake {
     }
 
     fn fronts(&mut self) -> Option<Fronts> {
-        None
+        self.at().front_news.clone()
     }
 
     fn is_reading_stuck(&self) -> bool {

@@ -389,6 +389,7 @@ pub(super) fn video(phone: Phone) -> LiveStream {
         stop,
         frames: watch::channel(None).1,
         reception: Arc::new(watch::Sender::new(Reception {
+            skip: Some(crate::control::VideoSkip::NoPackets),
             video_packet: Instant::now(),
             marked: None,
             video: None,
@@ -495,6 +496,18 @@ pub(super) fn processes(phone: Phone) -> Socket {
         }
     });
     Box::new(ours)
+}
+
+#[tokio::test(start_paused = true)]
+async fn device27_video_reason_survives_the_server_and_cli_wrappers() {
+    let mut phone = crate::serve::desk::measured(
+        Phone::new(Some(CALC)),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    let device = phone.connect(&|_| {}).await.unwrap();
+    assert_eq!(device.video_skip(), crate::control::VideoSkip::NoPackets);
 }
 
 #[tokio::test(start_paused = true)]

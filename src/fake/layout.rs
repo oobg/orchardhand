@@ -27,6 +27,26 @@ fn korean_pad(phone: &Fake) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn device27_korean_display_with_both_traits_needs_only_one_identifier() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    phone
+        .state()
+        .tree
+        .as_mut()
+        .unwrap()
+        .elements
+        .last_mut()
+        .unwrap()
+        .traits = Some((1 << 33) | (1 << 42));
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    assert_eq!(calls.skips().display_skip, None);
+    read_result(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn late_launch_evidence_learns_and_reads_one_display() {
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
@@ -486,6 +506,10 @@ async fn launch_samples_without_video_discard_the_file_and_read_ax() {
         let report = control.tap_sequence(batch).await;
         let trace = calls.since(began);
         assert!(!store.dir().join("fixed-layout.json").exists());
+        if case == "missing" {
+            let timing = serde_json::json!(*calls.skips());
+            assert_eq!(timing["video_skip"], "no_keyframe", "{timing}");
+        }
         if !matches!(case, "stream" | "missing") {
             if case != "replaced" {
                 assert!(intervened.is_completed(), "{case}: {trace:?}");

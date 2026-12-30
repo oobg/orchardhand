@@ -645,7 +645,15 @@ impl<C: Connect> Worker<C> {
             if let Some(mut fronts) = device.fronts()
                 && fronts.borrow().is_none()
             {
-                let _ = timeout(PICTURE_AFTER, fronts.wait_for(Option::is_some)).await;
+                // On reconnect the first process list can land during the
+                // final pre-down query and advance the dispatch epoch. Take
+                // the picture after reconciliation, never rebase a tap.
+                let budget = self.limits.settle.min(FIRST_NEWS);
+                if let Ok(Ok(first)) = timeout(budget, fronts.wait_for(Option::is_some)).await
+                    && let Some(heard) = first.as_ref()
+                {
+                    self.may_be_shown(heard.front.clone())?;
+                }
             }
         }
         // Retry only a missed direction, stale dimensions or a layout-only
@@ -818,6 +826,9 @@ impl<C: Connect> Worker<C> {
         } else if after == pending.front {
             after
         } else {
+            if let Some(device) = &self.device {
+                device.unclear(crate::control::UnclearKind::ReadChanged);
+            }
             Front::Unclear("the app changed during the reading".into())
         };
         // With apps to keep out of, nobody gets to know what one of them may show.

@@ -297,11 +297,9 @@ impl<C: Connect> Worker<C> {
         }
         let frame = if opening.is_some() && self.reader.state.layouts.enabled() {
             if self.reader.state.layouts.collecting() {
-                let frame = self.still_frame_after(None);
-                if frame.is_none() {
-                    self.skip(CalculatorSkip::Layout(SkipReason::Frame));
-                }
-                frame
+                self.layout_frame(None)
+                    .inspect_err(|reason| self.skip(CalculatorSkip::Frame(*reason)))
+                    .ok()
             } else {
                 self.skip(CalculatorSkip::Layout(SkipReason::Version));
                 None

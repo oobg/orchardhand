@@ -3591,6 +3591,33 @@ pub fn json(value: &impl serde::Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::Invalid(e.to_string()))
 }
 
+fn answer_json(answer: &Answer, timing: bool) -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(answer).map_err(|e| Error::Invalid(e.to_string()))?;
+    if !timing && let Some(fields) = value.as_object_mut() {
+        // Strip the entire closed diagnostic vocabulary, including future additions.
+        if let Some(skips) = serde_json::json!(answer.skips).as_object() {
+            for name in skips.keys() {
+                fields.remove(name);
+            }
+        }
+    }
+    Ok(value)
+}
+
+#[test]
+fn device27_diagnostics_are_only_visible_with_timing() {
+    let mut answer = Answer::new(answer::Ending::Failed, None);
+    answer.skips.video_skip = Some(crate::control::VideoSkip::RtcpOctets);
+    answer.skips.unclear_kind = Some(crate::control::UnclearKind::NoMarker);
+    let with = answer_json(&answer, true).unwrap();
+    let without = answer_json(&answer, false).unwrap();
+    assert_eq!(with["video_skip"], "rtcp_octets");
+    assert_eq!(with["unclear_kind"], "no_marker");
+    for name in ["video_skip", "unclear_kind"] {
+        assert!(without.get(name).is_none());
+    }
+}
+
 /// Prints an answer and says how the program ends.
 fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> Result<ExitCode> {
     let to_stdout = image == Some(Path::new("-"));
@@ -3614,22 +3641,7 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     let text = if let Some(text) = read {
         text.trim_end().to_owned()
     } else if out.json {
-        let mut value = serde_json::to_value(answer).map_err(|e| Error::Invalid(e.to_string()))?;
-        if !out.timing
-            && let Some(fields) = value.as_object_mut()
-        {
-            for name in [
-                "layout_skip",
-                "display_skip",
-                "ac_skip",
-                "taps_stop",
-                "front_changed",
-                "front_unclear",
-                "front_home",
-            ] {
-                fields.remove(name);
-            }
-        }
+        let mut value = answer_json(answer, out.timing)?;
         if let Some(next) = next_of(answer) {
             value["next"] = next.into();
         }

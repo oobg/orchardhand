@@ -468,8 +468,11 @@ extend below the strip. Hide private notification previews and avoid tapping whi
   fresh reading or picture. A batch or preset stops there. Earlier steps still count. A turn after the last check
   can go unnoticed. An unknown or upside-down direction gives `orientation_unknown`, with one narrow exception
   for missing direction replies. A single point tap on a watched canvas can use a tall picture when the app's
-  full-screen bounds confirm the same portrait shape before and after preparation. A fresh picture must also
-  match the original after preparation, subject to the same background check. A wide picture cannot say
+  full-screen bounds confirm the same portrait shape before and after preparation. If the app sends no
+  screen text or omits those bounds, the original and two fresh pictures must have identical portrait
+  dimensions and a visible, fixed target. All three must pass the background check. The same unlocked
+  app must stay under continuous observation. A failed stop or connection loss blocks the tap.
+  A wide picture cannot say
   which landscape direction to use. An upside-down reply always stops input.
 - **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
   keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
@@ -1401,7 +1404,11 @@ For Calculator, `--timing` can also print a JSON line with `layout_skip`, `displ
 With `--json --timing`, these optional fields also appear in the command result. Each gives the first reason
 a shortcut was unavailable. For example, `frame` means no usable picture, `pixels` means the comparison failed,
 `handle` means there was no unique display handle, and `monitor` means the foreground could not be verified
-for that shortcut. Codes contain no screen text, identifiers or paths.
+for that shortcut. With `layout_skip=frame`, `video_skip` distinguishes no video packets or key frame,
+a packet gap, a sender report mismatch (`rtcp_packets` or `rtcp_octets`), decoder or queue problems,
+and a stale, moving, missing or mismatched picture. For an unclear foreground, `unclear_kind` identifies
+missing process information, multiple apps, a prompt, a listener conflict or a change during a read.
+Both fields appear only with `--timing`. Codes contain no screen text, identifiers or paths.
 
 With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.

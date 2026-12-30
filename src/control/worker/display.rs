@@ -31,6 +31,11 @@ pub(super) struct Display {
     name: &'static str,
 }
 
+// Exact combinations observed on Calculator, including the iOS 27 display.
+fn display_traits(e: &tree::Element) -> bool {
+    matches!(e.raw.bits.as_slice(), [33] | [33, 42])
+}
+
 impl Display {
     pub(super) fn from_pad(
         tree: &Tree,
@@ -53,7 +58,7 @@ impl Display {
         // Some first dumps already include the identifier or a localized
         // numeric value. Never use that value as the result.
         let mut candidates = tree.elements.iter().filter(|e| {
-            e.raw.bits == [33]
+            display_traits(e)
                 && [&e.name, &e.value]
                     .into_iter()
                     .all(|field| field.as_deref().is_none_or(|s| s.is_empty() || numeric(s)))
@@ -206,7 +211,7 @@ impl<C: Connect> Worker<C> {
         how: &Read,
     ) -> Option<Box<Display>> {
         let Some(mut display) = Display::from_pad(tree, began, keys, view, how) else {
-            let reason = match tree.elements.iter().find(|e| e.raw.bits == [33]) {
+            let reason = match tree.elements.iter().find(|e| display_traits(e)) {
                 None => SkipReason::Display,
                 Some(e)
                     if !e.unique_focus(tree)

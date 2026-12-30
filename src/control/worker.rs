@@ -22,7 +22,7 @@ use super::{
     Key, KeyPress, KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS,
     Method, Moves, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT,
     Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, Swipe, Tap, TapRead, TapsStop, Target,
-    Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed, Wait,
+    Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed, VideoSkip, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -2213,7 +2213,14 @@ impl<C: Connect> Worker<C> {
         let began = Instant::now();
         let changes = self.device.as_mut().and_then(Device::changes);
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
-        let (raw, observation) = self.read_raw(how.clone(), None, None).await?;
+        let (raw, observation) = self
+            .read_raw(
+                how.clone(),
+                None,
+                None,
+                !how.is_result && sequence.is_none(),
+            )
+            .await?;
         let project = !how.quick
             && !how.is_part
             && how.gone.is_empty()
@@ -2306,7 +2313,7 @@ impl<C: Connect> Worker<C> {
         opening: Option<(&mut batch::TapEvents, &Expect)>,
     ) -> Result<(Tree, Observation), Unread> {
         let quick = how.quick;
-        let (raw, observation) = self.read_raw(how, None, opening).await?;
+        let (raw, observation) = self.read_raw(how, None, opening, false).await?;
         let tree = Tree::new(raw, quick, observation.front.as_ref());
         self.refuse_app_list(&tree)?;
         Ok((tree, observation))
@@ -2339,6 +2346,7 @@ impl<C: Connect> Worker<C> {
         how: Read,
         known: Option<(Front, Instant)>,
         opening: Option<(&mut batch::TapEvents, &Expect)>,
+        observation: bool,
     ) -> Result<(RawTree, Observation), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
@@ -2388,7 +2396,7 @@ impl<C: Connect> Worker<C> {
             } else {
                 None
             };
-        let (before, began) = match direct.or(current).or(arrival).or(known).or(just_seen) {
+        let (mut before, mut began) = match direct.or(current).or(arrival).or(known).or(just_seen) {
             Some(seen) => seen,
             None => {
                 let began = Instant::now();
@@ -2396,6 +2404,33 @@ impl<C: Connect> Worker<C> {
                 (before, began)
             }
         };
+        // An ordinary text observation may open from front_now rather
+        // than Ask::Front. Never retry the closing sample or a selected input.
+        if observation
+            && self.reader.managed
+            && !after_launch
+            && self.tracks.batch.is_none()
+            && before.retry_observation()
+        {
+            let until = began
+                + self
+                    .limits
+                    .settle
+                    .min(Duration::from_secs(5))
+                    .saturating_sub(POLL);
+            if Instant::now() + POLL < until {
+                self.discard_view();
+                self.hold(POLL).await.map_err(Unread::Refused)?;
+                if let Ok(retry) = tokio::time::timeout_at(
+                    until,
+                    Box::pin(self.foreground(ForegroundCheck::Observation(None), until)),
+                )
+                .await
+                {
+                    (before, began) = retry.map_err(Unread::Refused)?;
+                }
+            }
+        }
         if before == Front::Locked {
             self.block_screen();
             return Err(Unread::Locked);
@@ -3037,6 +3072,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         before: Option<&Screen>,
+        canvas: bool,
     ) -> Result<Option<RawTree>, Reason> {
         if self.basis != Some(Basis::Capture)
             || *expect == Expect::Home
@@ -3055,14 +3091,10 @@ impl<C: Connect> Worker<C> {
             self.allowed(&heard.front)?;
         }
         self.watch_point();
-        let reading = self.start_reading(true)?;
-        let tree = self.wait_for_tree(reading).await?.ok_or_else(|| {
-            Reason::NoScreen(Fault::Failed("could not check what covers the app".into()))
-        })?;
-        self.check_point_root(&tree)?;
+        let tree = self.point_tree(canvas).await?;
         // Do not extend the lifetime of the named picture while waiting for AX.
         self.uncovered(before)?;
-        Ok(Some(tree))
+        Ok(tree)
     }
 
     fn watch_point(&mut self) {
@@ -3175,6 +3207,7 @@ impl<C: Connect> Worker<C> {
         until: Instant,
     ) -> Result<(Front, Instant), Reason> {
         let mut backoff = POLL;
+        let mut unclear = None;
         loop {
             self.still_wanted()?;
             let asked = Instant::now();
@@ -3184,14 +3217,21 @@ impl<C: Connect> Worker<C> {
                     .await?
                     .ok_or(Reason::TooSlow)?,
                 ForegroundCheck::Direct => ask!(self, self.limits.call, ask_front()),
-                ForegroundCheck::Observation(before) => self.ask_now(*before).await,
-                ForegroundCheck::BeforeSequence => {
+                ForegroundCheck::Observation(Some(before)) => self.ask_now(Some(*before)).await,
+                ForegroundCheck::Observation(None) | ForegroundCheck::BeforeSequence => {
                     if let Some(heard) = self.news()
                         && (heard.front == Front::Locked || self.allowed(&heard.front).is_err())
                     {
                         return Ok((heard.front, asked));
                     }
-                    self.ask_now(None).await
+                    if let Some(last) = unclear.clone() {
+                        match tokio::time::timeout_at(until, self.ask_now(None)).await {
+                            Ok(answer) => answer,
+                            Err(_) => return Ok(last),
+                        }
+                    } else {
+                        self.ask_now(None).await
+                    }
                 }
                 ForegroundCheck::Confirmation => self.front_now().await.map(|(front, _)| front),
             };
@@ -3199,10 +3239,15 @@ impl<C: Connect> Worker<C> {
                 // No target has been selected yet. Only a new direct answer
                 // can resolve overlap. Never wait through a permission prompt.
                 Ok(front @ Front::Unclear(_))
-                    if matches!(check, ForegroundCheck::BeforeSequence)
+                    if (matches!(check, ForegroundCheck::BeforeSequence)
+                        || matches!(check, ForegroundCheck::Observation(None))
+                            && !self.reader.checking_picture()
+                            && self.tracks.batch.is_none()
+                            && front.retry_observation())
                         && front.asks().is_none()
                         && Instant::now() + backoff < until =>
                 {
+                    unclear = Some((front, asked));
                     self.discard_view();
                     self.hold(backoff).await?;
                     backoff *= 2;
@@ -4265,7 +4310,13 @@ impl<C: Connect> Worker<C> {
                 if point.y() < super::TOP_EDGE {
                     return Err(Reason::OffLimits);
                 }
-                (TapPoint::Direct(*point), self.read_screen().await.ok())
+                let before = match self.read_screen().await {
+                    Err(
+                        reason @ (Reason::Phone(Fault::Lost(_)) | Reason::NoScreen(Fault::Lost(_))),
+                    ) => return Err(reason),
+                    other => other.ok(),
+                };
+                (TapPoint::Direct(*point), before)
             }
         };
         let direct = matches!(point, TapPoint::Direct(_))
@@ -4274,31 +4325,41 @@ impl<C: Connect> Worker<C> {
             && self.tracks.batch.is_none()
             && self.named.is_some_and(|p| p.watch.is_some());
         let mut infer = direct && self.named.is_some_and(|p| p.way.is_none());
-        let mut verify_canvas = false;
+        let mut verify_canvas = None;
         if !infer {
             self.point_direction(before.as_ref()).await?;
         }
         self.uncovered(before.as_ref())?;
         if matches!(point, TapPoint::Direct(_)) {
-            let tree = self.check_point_cover(&expect, before.as_ref()).await?;
-            infer |= direct
+            let watched_app =
+                direct && self.basis == Some(Basis::Capture) && matches!(expect, Expect::App(_));
+            let tree = self
+                .check_point_cover(&expect, before.as_ref(), watched_app)
+                .await?;
+            infer |= watched_app
                 && self.direction == Some(Orientation::Portrait)
-                && tree
-                    .as_ref()
-                    .is_some_and(|t| t.elements.is_empty() && t.orientation.is_none());
-            if infer || canvas_only {
-                self.check_canvas(&expect, tree.as_ref(), infer)?;
-                verify_canvas = true;
+                && tree.as_ref().is_none_or(|t| {
+                    t.elements.is_empty() && (t.orientation.is_none() || t.size.is_none())
+                });
+            if infer
+                || canvas_only
+                || watched_app
+                    && tree
+                        .as_ref()
+                        .is_none_or(|t| t.elements.is_empty() && t.size.is_none())
+            {
+                verify_canvas = Some(self.check_canvas(&expect, tree.as_ref(), infer)?);
             } else if direct {
                 // Even a previously static canvas can change while arming.
-                verify_canvas = self.check_canvas(&expect, tree.as_ref(), false).is_ok();
+                verify_canvas = self.check_canvas(&expect, tree.as_ref(), false).ok();
             }
         }
         self.get_ready(&expect, tap.press, None, None).await?;
-        if verify_canvas {
+        if let Some(no_bounds) = verify_canvas {
             let decision = decision.ok_or(Reason::OrientationUnknown)?;
             let baseline = decision.canvas.unwrap_or(decision.original);
-            Box::pin(self.confirm_canvas(&expect, point.point(), baseline, infer)).await?;
+            Box::pin(self.confirm_canvas(&expect, point.point(), baseline, infer, no_bounds))
+                .await?;
         }
         self.press_at(&expect, point, tap.press, before.as_ref(), after, None)
             .await
