@@ -1548,8 +1548,8 @@ impl<C: Connect> Worker<C> {
                 read_screen = image.is_ok();
                 let _ = tx.send(image);
             }
-            Ask::Open(app, tx) => {
-                let result = Box::pin(self.open(app, None)).await;
+            Ask::Open(app, image_start, tx) => {
+                let result = Box::pin(self.open(app, None, image_start)).await;
                 self.finish(result, tx).await;
             }
             Ask::Tap(tap, decision, track, tx) => {
@@ -5354,7 +5354,7 @@ impl<C: Connect> Worker<C> {
             app,
             ..Launch::default()
         };
-        let mut report = self.open(app, None).await?;
+        let mut report = self.open(app, None, None).await?;
         report.front_changed = report.front.as_ref().and_then(|front| match front {
             Front::Hidden | Front::Unclear(_) => None,
             _ => Some(true),
@@ -6246,7 +6246,12 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn open(&mut self, mut app: Launch, gate: Option<&dyn Gate>) -> Result<Report, Reason> {
+    async fn open(
+        &mut self,
+        mut app: Launch,
+        gate: Option<&dyn Gate>,
+        image_start: Option<Instant>,
+    ) -> Result<Report, Reason> {
         // Only bringing an app to the front does no harm when it is done again.
         if app.restarts() || app.link.is_some() {
             self.is_settled()?;
@@ -6389,7 +6394,7 @@ impl<C: Connect> Worker<C> {
             self.prime_keypad();
         }
         self.last_app = None;
-        let until = replied + self.limits.settle;
+        let mut until = replied + self.limits.settle;
         let mut early = app.ready && self.armed_at.is_none();
         let standalone_arm = early && !self.reader.managed && self.tracks.batch.is_none();
         let mut last = None;
@@ -6472,6 +6477,14 @@ impl<C: Connect> Worker<C> {
                 report.restarted = Some(app.restarts());
                 report.opened = Some(app.app);
                 return Ok(report);
+            }
+            // Only an ambiguous image request spends its retry budget from
+            // command entry. Launch itself and a normal arrival keep their
+            // own deadlines, including Home transitions in a batch.
+            if matches!(front, Front::Unclear(_))
+                && let Some(start) = image_start
+            {
+                until = until.min(start + self.limits.settle.min(Duration::from_secs(5)));
             }
             let arrived = is_expected(&front, &expect);
             // Getting ready can take longer than the app, and this was asked before.

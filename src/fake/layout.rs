@@ -601,6 +601,47 @@ async fn clear_once(control: &Control, how: Read) -> crate::control::Report {
 }
 
 #[tokio::test(start_paused = true)]
+async fn resized_payment_key_discards_the_delivered_clear_map() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    phone.state().no_surface = false;
+    phone.state().list_faults.clear();
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11, "{report:?}");
+    let how = read_result(&phone, &control, &calls, true).await;
+    assert_eq!(calls.skips().ac_skip, None);
+    let file = store.dir().join("fixed-layout.json");
+    assert!(file.is_file());
+    {
+        let mut state = phone.state();
+        state.actions.clear();
+        let tree = state.tree.as_mut().unwrap();
+        assert_eq!(tree.size, Some((428., 926.)));
+        tree.size = Some((428., 866.));
+        let clear = tree
+            .elements
+            .iter_mut()
+            .find(|e| e.name.as_deref() == Some(CLEAR))
+            .unwrap();
+        clear.name = Some("Send payment".into());
+    }
+    let refused = clear_once(&control, how.clone()).await;
+    assert_eq!(refused.outcome, Outcome::NotSent, "{refused:?}");
+    assert!(!file.exists());
+    // Restore only the height. A surviving result map would still authorize
+    // the old key at the same coordinates, with identical simulated pixels.
+    phone.state().tree.as_mut().unwrap().size = Some((428., 926.));
+    calls.clear();
+    let began = Instant::now();
+    let next = clear_once(&control, how).await;
+    let trace = calls.since(began);
+    assert_eq!(next.outcome, Outcome::NotSent, "{next:?} {trace:?}");
+    assert!(trace.iter().any(|c| c.call == "read elements"), "{trace:?}");
+    assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+}
+
+#[tokio::test(start_paused = true)]
 async fn rtcp_reports_without_rtp_cannot_clear_a_replaced_key() {
     replaced_key_after_reports(VideoLoss::Silence).await;
 }

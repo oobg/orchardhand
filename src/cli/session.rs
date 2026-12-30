@@ -233,8 +233,10 @@ impl Interrupted for RowReport {
     }
 }
 
-#[derive(Default)]
-struct Timer(Vec<Step>);
+struct Timer {
+    started: tokio::time::Instant,
+    steps: Vec<Step>,
+}
 
 impl Timer {
     async fn time<T>(&mut self, step: &str, work: impl Future<Output = T>) -> T {
@@ -245,7 +247,7 @@ impl Timer {
     }
 
     fn add(&mut self, steps: &[(&str, Duration)]) {
-        self.0.extend(steps.iter().map(|(step, time)| Step {
+        self.steps.extend(steps.iter().map(|(step, time)| Step {
             step: (*step).into(),
             ms: u64::try_from(time.as_millis()).unwrap_or(u64::MAX),
         }));
@@ -456,8 +458,11 @@ impl Session {
             self.steps.note(Trail::forget);
             self.pauses = pauses;
         }
-        let mut timer = Timer::default();
         let start = tokio::time::Instant::now();
+        let mut timer = Timer {
+            started: start,
+            steps: Vec::new(),
+        };
         self.calls.clear();
         // The one before may have been cut off.
         self.labs.take();
@@ -526,7 +531,7 @@ impl Session {
             };
             timer.add(&[(stage, Duration::ZERO)]);
         }
-        answer.timing = timer.0;
+        answer.timing = timer.steps;
         answer.calls = self.calls.since(start);
         if let Request::Login { .. } | Request::CheckLogin { .. } = request {
             // One call for each key would say how long the password is.
@@ -2899,8 +2904,10 @@ impl Session {
         self.under_switcher().await;
         let mut was_elsewhere = is_guided && self.is_elsewhere().await;
         let leaving = self.guiding.leaving();
+        let image_start = (show && link.is_none()).then_some(timer.started);
+        let open = |app| control.open_since(app, image_start);
         let mut report = timer
-            .time("input", self.watched(control.open(launch.clone())))
+            .time("input", self.watched(open(launch.clone())))
             .await;
         let meant = match report.1 {
             None => control.app_meant(app, &report.0).await,
@@ -2912,7 +2919,7 @@ impl Session {
             launch.app = bundle_id;
             launch.ready = is_guided;
             report = timer
-                .time("input again", self.watched(control.open(launch.clone())))
+                .time("input again", self.watched(open(launch.clone())))
                 .await;
         }
         let mut tries = "the app was opened";
@@ -2928,9 +2935,7 @@ impl Session {
                 launch.link = None;
                 tries = "the app was opened twice, the second time from the Home Screen,";
                 let first = report.0.outcome;
-                report = timer
-                    .time("input again", self.watched(control.open(launch)))
-                    .await;
+                report = timer.time("input again", self.watched(open(launch))).await;
                 // The first one went out, whatever became of the second.
                 if report.0.outcome == Outcome::NotSent {
                     report.0.outcome = first;

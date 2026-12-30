@@ -497,6 +497,63 @@ async fn vision_late_direction_after_text_timeout_allows_one_dismissal() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn vision_half_turn_during_capture_retry_discards_both_frames() {
+    interrupt_capture_retry(|phone, _| {
+        phone.at().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_protected_switch_during_capture_retry_discards_both_frames() {
+    interrupt_capture_retry(|phone, log| {
+        phone.at().front = Front::App(BANK.into());
+        log.record(&Front::App(BANK.into()));
+        log.reconciled();
+    })
+    .await;
+}
+
+async fn interrupt_capture_retry(change: impl FnOnce(&Fake, &FrontLog)) {
+    let (phone, folder, log) = on_canvas();
+    folder.protect(false, &[BANK]);
+    let mut session = start(&phone, &folder);
+    // Also prove that a previously usable picture cannot survive the refusal.
+    assert!(ask(&mut session, Request::Screen).await.capture.is_some());
+    let before = {
+        let mut state = phone.at();
+        state.capture_time = Duration::from_millis(200);
+        state.missing_direction = Some(state.orientation_requests + 1);
+        state.captures
+    };
+    let interrupt = async {
+        // Wait for the retry to pass its opening checks and start reading pixels.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while phone.at().captures < before + 2 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        change(&phone, &log);
+    };
+    let (answer, ()) = tokio::join!(ask(&mut session, Request::Screen), interrupt);
+    assert!(answer.calls.iter().any(|c| c.call == "capture retry"));
+    assert!(
+        answer.capture.is_none() && answer.png.is_none(),
+        "{answer:?}"
+    );
+    // Restore the original view so only the absence of a picture can stop the tap.
+    phone.at().tree.as_mut().unwrap().orientation = Some(Orientation::Portrait);
+    phone.at().front = Front::App(APP.into());
+    log.record(&Front::App(APP.into()));
+    log.reconciled();
+    assert_refused(&ask(&mut session, dismiss()).await, "no_capture");
+    assert_eq!(phone.at().captures, before + 2);
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn vision_retries_layout_only_and_vetoes_switches_and_half_turns() {
     for event in [
         "layout",
@@ -614,6 +671,28 @@ async fn vision_revalidates_stale_dimensions_within_one_capture_budget() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn vision_launch_keeps_the_first_unambiguous_confirmation() {
+    let (phone, folder, _) = on_canvas();
+    // Two ordinary foreground questions cross the ambiguity deadline.
+    phone.at().front_time = Duration::from_millis(2600);
+    let mut session = start(&phone, &folder);
+    let began = tokio::time::Instant::now();
+    let answer = ask(
+        &mut session,
+        Request::Open {
+            app: APP.into(),
+            show: true,
+        },
+    )
+    .await;
+    assert!(began.elapsed() > Duration::from_secs(5));
+    assert!(answer.capture.is_some(), "{answer:?}");
+    assert_eq!(phone.at().launched.len(), 1);
+    assert_eq!(phone.at().captures, 1);
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn vision_launch_uses_one_deadline_and_never_shows_an_uncertain_app() {
     for case in ["arrived", "unclear", "protected", "locked"] {
         let (phone, folder, _) = on_canvas();
@@ -663,8 +742,9 @@ async fn vision_launch_uses_one_deadline_and_never_shows_an_uncertain_app() {
                     .any(|step| step.step == "foreground unclear")
             );
             assert_eq!(answer.reason.unwrap().code, "app_unclear");
+            eprintln!("persistent unclear foreground took {:?}", began.elapsed());
             assert!(
-                began.elapsed() <= Duration::from_millis(5900),
+                began.elapsed() <= Duration::from_secs(5),
                 "{:?}",
                 began.elapsed()
             );

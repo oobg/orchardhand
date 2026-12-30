@@ -1502,7 +1502,7 @@ impl<C: Connect> Worker<C> {
             Step::Open(app) => {
                 // Any app may be in front, but not the lock screen.
                 let fallback = Expect::App(app.app.clone());
-                let report = Box::pin(self.open(app, run.gate.as_deref())).await?;
+                let report = Box::pin(self.open(app, run.gate.as_deref(), None)).await?;
                 // Only a successful arm and matching launch confirmation
                 // can supply the first named tap's live touch service.
                 run.consecutive = self
