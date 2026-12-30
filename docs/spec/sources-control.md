@@ -560,9 +560,11 @@ The listener must have reconciled the foreground and stopped reporting motion. W
 invalidates its process list, the worker asks for the replacement during the launch animation.
 Only the listener can reconcile it on a later lock heartbeat. A matching app version, file and
 portrait picture are also required. On the first launch after reconnecting, the worker checks a
-checksum of the private layout, build, encoded dimensions and visible crop. The checksum detects
-changes to the saved data and depends on the owner-only file permissions for integrity. It does
-not contain pixels. The current decoder generation and app pixels below the excluded strip must
+checksum of the private layout, build, encoded dimensions, visible crop and keypad. The worker
+hashes the visible planes from the top edge of the first fixed key down. The number above the
+keys is excluded. Only the combined SHA-256 digest is saved, without pixels or a separate image
+fingerprint. A different keypad forces a fresh AX scan. Integrity depends on the owner-only
+file permissions. The current decoder generation and app pixels below the excluded strip must
 match across selection and permission. Later launches on that connection also compare against
 the in-memory frame. A launch animation that outlasts the minimum hold gets up to one more
 second to settle before the worker pins the first AX layout.
@@ -600,6 +602,10 @@ A verified full result can update the in-memory frame only if all learned keys s
 isolated display identifier never supplies a reusable screen. A separate one-use All Clear
 candidate requires the explicit AC label from a complete monitored keypad, matching keypad
 pixels, and delivery to the same reader. No C location or old display text qualifies.
+If a bounds report disappears, compare the same public keys and screen size against fresh AX.
+An isolated result also needs a post-permission bundle check. Without independent local bounds,
+the worker asks for the foreground in parallel with orientation. Matching pixels and a lock
+heartbeat alone can miss an unannounced switch to another bundle with the same name.
 A learned row with `--read` starts a quick handle scan after the first contact and joins it
 before returning the row. Its app root, orientation, layout, fixed keys and listener must agree.
 No handle is ever written to disk or used on a later launch. An app change, lock, local touch, layout event or

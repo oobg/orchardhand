@@ -279,7 +279,7 @@ impl<C: Connect> Worker<C> {
             let shown = if let Some(shown) = cached.take() {
                 shown
             } else if from_map && let Some(button) = &delivered {
-                Box::pin(self.recheck_map(&button.screen, &row.how, &mut expect)).await?
+                Box::pin(self.recheck_map(button, &row.how, &mut expect)).await?
             } else {
                 self.read_for_tap(&row.how, &mut expect, opening.as_mut())
                     .await?

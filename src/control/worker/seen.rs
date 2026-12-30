@@ -135,6 +135,36 @@ impl<C: Connect> Worker<C> {
         mark_from(frame, from)
     }
 
+    // Unlike the per-process FrameMark, this evidence has to survive
+    // reconnection. Bind it to the exact frame used to authorize the map.
+    pub(super) fn keypad_digest(&mut self, from: f64, expected: FrameMark) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        if !(crate::control::TOP_EDGE..1.).contains(&from) {
+            return None;
+        }
+        let (scene, _) = self.watched_still()?;
+        let frame = current(self.device.as_ref()?, scene)?;
+        if mark(frame.clone())? != expected {
+            return None;
+        }
+        let TapFrame::Current { picture, .. } = frame else {
+            return None;
+        };
+        let mut digest = Sha256::new();
+        digest.update([
+            picture.chroma_format_idc,
+            picture.bit_depth_luma,
+            picture.bit_depth_chroma,
+        ]);
+        let mut bytes = Vec::new();
+        visit_rows(&picture, from, |row| {
+            bytes.clear();
+            bytes.extend(row.iter().flat_map(|sample| sample.to_le_bytes()));
+            digest.update(&bytes);
+        })?;
+        Some(digest.finalize().into())
+    }
+
     pub(super) fn still_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
         let (scene, _) = self.watched_still()?;
         let frame = current(self.device.as_ref()?, scene)?;
@@ -161,13 +191,6 @@ fn mark_from(frame: TapFrame, from: f64) -> Option<FrameMark> {
         return None;
     };
     let (x, y, width, height) = picture.crop;
-    if width == 0
-        || height <= width
-        || width > picture.width().saturating_sub(x)
-        || height > picture.height().saturating_sub(y)
-    {
-        return None;
-    }
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let mut digest = KEY.build_hasher();
     (
@@ -179,6 +202,23 @@ fn mark_from(frame: TapFrame, from: f64) -> Option<FrameMark> {
         picture.bit_depth_chroma,
     )
         .hash(&mut digest);
+    visit_rows(&picture, from, |row| row.hash(&mut digest))?;
+    Some(FrameMark {
+        generation,
+        pixels: digest.finish(),
+        geometry: [picture.width(), picture.height(), x, y, width, height],
+    })
+}
+
+fn visit_rows(picture: &Picture, from: f64, mut visit: impl FnMut(&[u16])) -> Option<()> {
+    let (x, y, width, height) = picture.crop;
+    if width == 0
+        || height <= width
+        || width > picture.width().saturating_sub(x)
+        || height > picture.height().saturating_sub(y)
+    {
+        return None;
+    }
     // The sharing indicator pulses even on a still screen. No
     // coordinate in that strip is eligible for a cached tap.
     let top = y + (height as f64 * from).floor() as usize;
@@ -196,14 +236,10 @@ fn mark_from(frame: TapFrame, from: f64) -> Option<FrameMark> {
             return None;
         }
         for row in rows {
-            plane.row(row)[columns.clone()].hash(&mut digest);
+            visit(&plane.row(row)[columns.clone()]);
         }
     }
-    Some(FrameMark {
-        generation,
-        pixels: digest.finish(),
-        geometry: [picture.width(), picture.height(), x, y, width, height],
-    })
+    Some(())
 }
 
 impl<C: Connect> Worker<C> {

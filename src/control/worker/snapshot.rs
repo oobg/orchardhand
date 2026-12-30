@@ -108,6 +108,7 @@ impl Button {
             until: self.selected_at?
                 + Duration::from_millis(if self.stationary { 450 } else { 60 }),
             live: bounds == ResultBounds::Reported,
+            isolated: self.clear_only,
             result: self.stationary.then_some(self.screen.began),
         })
     }
@@ -123,11 +124,6 @@ impl Snapshot {
             && self.tree.front == tree.front
             && self.tree.screen == tree.screen
             && self.tree.elements == tree.elements
-    }
-
-    fn same_public_map(&self, tree: &Tree) -> bool {
-        // Device handles are stripped from delivered maps.
-        public_copy(tree).is_some_and(|copy| self.agrees(&copy))
     }
 
     pub(super) fn delivered(&self) -> bool {
@@ -146,24 +142,32 @@ pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
             .any(|e| !e.withheld.is_empty() || e.value_status == tree::ValueStatus::Withheld)
 }
 
+// Project the new reading exactly as we did for an isolated result.
+// This keeps the comparison of the app, bounds and every keypad key
+// without retaining display text or a device handle.
+fn clear_pad(tree: &Tree) -> Option<(Tree, f64)> {
+    let key = tree
+        .elements
+        .iter()
+        .find(|e| crate::elements::all_clear(tree, e))?;
+    tree.point_of(key).ok()?;
+    let top = key.frame?.y / tree.screen.height?;
+    let mut pad = public_copy(tree)?;
+    pad.elements
+        .retain(|e| crate::elements::calculator_key(tree, e) || key.id == e.id);
+    for element in &mut pad.elements {
+        element.identifier = None;
+    }
+    Some((pad, top))
+}
+
 impl<C: Connect> Worker<C> {
     pub(super) fn clear_evidence(&mut self, tree: &Tree) -> Option<Clear> {
         if !self.reader.managed || tree.screen.direction() != Ok(Orientation::Portrait) {
             return None;
         }
-        let key = tree
-            .elements
-            .iter()
-            .find(|e| crate::elements::all_clear(tree, e))?;
-        tree.point_of(key).ok()?;
-        let top = key.frame?.y / tree.screen.height?;
+        let (pad, top) = clear_pad(tree)?;
         let pixels = self.pad_pixels(top)?;
-        let mut pad = public_copy(tree)?;
-        pad.elements
-            .retain(|e| crate::elements::calculator_key(tree, e) || key.id == e.id);
-        for element in &mut pad.elements {
-            element.identifier = None;
-        }
         let reported = match self.device.as_ref()?.input_surface() {
             Some((front, size)) if Some(&front) == tree.front.as_ref() && size == tree.screen => {
                 true
@@ -545,7 +549,7 @@ impl<C: Connect> Worker<C> {
     /// comparison must stop the batch. A retry would lose the delivered map.
     pub(super) async fn recheck_map(
         &mut self,
-        cached: &Snapshot,
+        button: &Button,
         how: &Read,
         expect: &mut Option<Expect>,
     ) -> Result<Shown, Reason> {
@@ -561,7 +565,12 @@ impl<C: Connect> Worker<C> {
             shown => shown?,
         };
         self.check_prepared_view()?;
-        if !cached.same_public_map(&shown.tree) {
+        let comparison = if button.clear_only {
+            clear_pad(&shown.tree).map(|(pad, _)| pad)
+        } else {
+            public_copy(&shown.tree)
+        };
+        if !comparison.is_some_and(|tree| button.screen.agrees(&tree)) {
             return Err(Reason::Interrupted);
         }
         Ok(shown)

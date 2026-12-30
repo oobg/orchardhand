@@ -16,6 +16,7 @@ struct Layout {
     orientation: Orientation,
     width: f64,
     height: f64,
+    keypad_y: f64,
     keys: BTreeMap<String, [f64; 2]>,
     korean: bool,
     reported: bool,
@@ -29,6 +30,7 @@ pub(super) struct Contact {
     pub(super) after: Instant,
     pub(super) until: Instant,
     pub(super) live: bool,
+    pub(super) isolated: bool,
     pub(super) result: Option<Instant>,
 }
 
@@ -56,10 +58,12 @@ impl Layout {
             return None;
         }
         let mut keys = BTreeMap::new();
+        let mut keypad_y = tree.screen.height?;
         for (name, key) in elements::fixed_keys(tree)? {
             let point = tree.point_of(key).ok()?;
             let tap = key.tap?;
             let frame = key.frame?;
+            keypad_y = keypad_y.min(frame.y);
             if point.y() < crate::control::TOP_EDGE
                 || !frame.covers(tap.x, tap.y)
                 || keys.insert(name.to_owned(), [tap.x, tap.y]).is_some()
@@ -72,6 +76,7 @@ impl Layout {
             orientation: Orientation::Portrait,
             width: tree.screen.width?,
             height: tree.screen.height?,
+            keypad_y,
             keys,
             korean: tree.app.name.as_deref() == Some("계산기"),
             reported: false,
@@ -79,20 +84,22 @@ impl Layout {
         })
     }
 
-    // Bind the owner-only record to the build and video geometry without
-    // recording the version, any picture contents, or a device handle.
-    fn checksum(&self, version: &str, frame: seen::FrameMark) -> String {
+    // Only a combined digest leaves memory. Never include the display
+    // above the fixed keys, an AX handle or any raw image data in the file.
+    fn checksum(&self, version: &str, frame: seen::FrameMark, keypad: [u8; 32]) -> String {
         use sha2::{Digest, Sha256};
         let data = serde_json::to_vec(&(
             &self.bundle_id,
             self.orientation,
             self.width,
             self.height,
+            self.keypad_y,
             &self.keys,
             self.korean,
             self.reported,
             version,
             frame.geometry,
+            keypad,
         ))
         .expect("finite AX coordinates");
         format!("{:x}", Sha256::digest(data))
@@ -101,6 +108,7 @@ impl Layout {
     fn agrees(&self, tree: &Tree) -> bool {
         Self::read(tree).is_some_and(|layout| {
             layout.keys == self.keys
+                && layout.keypad_y == self.keypad_y
                 && layout.screen() == self.screen()
                 && layout.korean == self.korean
         })
@@ -343,7 +351,10 @@ impl<C: Connect> Worker<C> {
             .as_ref()
             .and_then(Device::input_surface)
             .is_some();
-        layout.check = layout.checksum(&version, frame);
+        let Some(pixels) = self.keypad_digest(layout.keypad_y / layout.height, frame) else {
+            return;
+        };
+        layout.check = layout.checksum(&version, frame, pixels);
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let history = batch::TapEvents::before_launch(rev.as_ref(), Some(view.front));
         self.reader.state.layouts.known = Some(Box::new(Verified {
@@ -388,17 +399,17 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Option<(batch::Ground, Vec<Point>)>, Reason> {
         let version = self.layout_version().await;
         let frame = self.still_frame_after(None);
-        let cache = &mut self.reader.state.layouts;
-        cache.version = version;
+        let cache = &self.reader.state.layouts;
         let candidate = cache.file.as_ref().and_then(LayoutFile::load::<Layout>);
         if cache.restore
             && cache.known.is_none()
-            && let (Some(layout), Some(version), Some(frame)) = (&candidate, &cache.version, frame)
+            && let (Some(layout), Some(version), Some(frame)) = (&candidate, &version, frame)
             && layout.bundle_id == CALCULATOR
             && layout.orientation == Orientation::Portrait
             && layout.width > 0.
             && layout.height > layout.width
-            && layout.check == layout.checksum(version, frame)
+            && let Some(pixels) = self.keypad_digest(layout.keypad_y / layout.height, frame)
+            && layout.check == layout.checksum(version, frame, pixels)
         {
             let name = if layout.korean {
                 "계산기"
@@ -409,7 +420,7 @@ impl<C: Connect> Worker<C> {
                 app_name: Some(name.into()),
                 ..Default::default()
             };
-            cache.known = Some(Box::new(Verified {
+            self.reader.state.layouts.known = Some(Box::new(Verified {
                 layout: layout.clone(),
                 version: version.clone(),
                 app_mark: root.app_mark(),
@@ -418,6 +429,8 @@ impl<C: Connect> Worker<C> {
                 surface: layout.reported,
             }));
         }
+        let cache = &mut self.reader.state.layouts;
+        cache.version = version;
         let Some(mut old) = cache.known.take() else {
             return Ok(None);
         };
@@ -525,6 +538,7 @@ impl<C: Connect> Worker<C> {
             after: selected,
             until,
             live: old.surface,
+            isolated: false,
             result: None,
         });
         let cache = &mut self.reader.state.layouts;
@@ -558,6 +572,7 @@ impl<C: Connect> Worker<C> {
         let contact = self.keypad_contact.as_ref().ok_or(Reason::Interrupted)?;
         let (frame, live, expected) = (contact.frame, contact.live, contact.screen.clone());
         let result = contact.result;
+        let isolated = contact.isolated;
         let until = contact.until;
         self.check_prepared_view()?;
         if live {
@@ -595,10 +610,14 @@ impl<C: Connect> Worker<C> {
             self.check_prepared_view()?;
         }
         if !live || result.is_some() {
+            // An isolated identifier carries no bundle identity. A lock
+            // heartbeat and unchanged pixels can both survive a silent
+            // switch. Overlap a post-permission process query with rotation
+            // unless an independent local surface already names the app.
+            let question = (isolated && !live).then(|| self.question()).transpose()?;
             // The native direction request overlaps the listener's next
             // lock heartbeat. Both must follow permission. If notifications
             // and video both lag, even a new beat can still name the old app.
-            // This path intentionally avoids a synchronous process list.
             self.recheck_direction(expect).await?;
             let beat_by = after + Duration::from_millis(400);
             loop {
@@ -613,6 +632,17 @@ impl<C: Connect> Worker<C> {
                     return Err(Reason::Interrupted);
                 }
                 self.hold(NOTICE).await?;
+            }
+            if let Some(mut question) = question {
+                let wait = self.limits.fresh.saturating_sub(after.elapsed());
+                let front = self
+                    .answer(&mut question, wait)
+                    .await?
+                    .ok_or(Reason::TooSlow)?
+                    .map_err(Reason::Phone)?;
+                self.judge(front, expect)?;
+                self.saw(expected_front(expect), after);
+                self.check_prepared_view()?;
             }
         }
         self.keypad_contact

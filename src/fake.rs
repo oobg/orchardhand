@@ -147,6 +147,8 @@ struct State {
     #[cfg(test)]
     keypad: Option<u16>,
     #[cfg(test)]
+    display_pixel: u16,
+    #[cfg(test)]
     moving_keypad: bool,
     #[cfg(test)]
     no_surface: bool,
@@ -156,6 +158,8 @@ struct State {
     frozen_frame: Option<tokio::time::Instant>,
     #[cfg(test)]
     dated_video: Option<tokio::time::Instant>,
+    #[cfg(test)]
+    listener_front: Option<Front>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
     log: crate::control::FrontLog,
@@ -236,6 +240,8 @@ impl Default for Fake {
             #[cfg(test)]
             keypad: None,
             #[cfg(test)]
+            display_pixel: 0,
+            #[cfg(test)]
             moving_keypad: false,
             #[cfg(test)]
             no_surface: false,
@@ -245,6 +251,8 @@ impl Default for Fake {
             frozen_frame: None,
             #[cfg(test)]
             dated_video: None,
+            #[cfg(test)]
+            listener_front: None,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -463,6 +471,8 @@ impl Fake {
             return;
         };
         let (now, front) = (tokio::time::Instant::now(), state.front.clone());
+        #[cfg(test)]
+        let front = state.listener_front.clone().unwrap_or(front);
         let last = heard.borrow().clone().filter(|last| last.front == front);
         heard.send_modify(|slot| {
             state.log.record(&front);
@@ -1016,6 +1026,7 @@ impl Device for Fake {
             _ => 40,
         };
         let mut picture = rusty_h265::Picture::new(width, 64, 1, 8, 8);
+        picture.planes[0].row_mut(6)[8] = state.display_pixel;
         picture.planes[0].row_mut(48)[8] = pixel;
         crate::control::TapFrame::Current {
             came: state.frozen_frame.unwrap_or_else(tokio::time::Instant::now),

@@ -4188,7 +4188,7 @@ impl<C: Connect> Worker<C> {
                 }
                 return Ok(report);
             }
-            if from_map && !previous.as_ref().is_some_and(|b| b.clear_only) {
+            if from_map {
                 check_map = previous;
             }
         }
@@ -4210,7 +4210,7 @@ impl<C: Connect> Worker<C> {
             && matches!(&view, Some(v) if matches!(&v.front, Front::App(id) if id == crate::elements::CALCULATOR))
             && Box::pin(self.prime_clear()).await?;
         let mut shown = match check_map {
-            Some(button) => Box::pin(self.recheck_map(&button.screen, &how, &mut expect)).await?,
+            Some(button) => Box::pin(self.recheck_map(&button, &how, &mut expect)).await?,
             None => self.read_to_tap(&how, &mut expect).await?,
         };
         let expect = expect.ok_or(Reason::NoExpectedApp)?;

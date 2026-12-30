@@ -98,6 +98,15 @@ async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, s
         "{clear:?}"
     );
     assert!(clear.iter().any(|c| c.call == "ask orientation"));
+    let direct = single && phone.state().no_surface;
+    assert_eq!(
+        clear.iter().filter(|c| c.call == "app in front").count(),
+        usize::from(direct),
+        "{clear:?}"
+    );
+    if !direct {
+        assert!(began.elapsed() <= 310 * MS, "{clear:?}");
+    }
     assert!(began.elapsed() < 1000 * MS, "{clear:?}");
     eprintln!("AC --wait seen {:?}, {clear:?}", began.elapsed());
 }
@@ -128,6 +137,8 @@ async fn ssh_reconnect_reads_the_learned_file_before_first_contact() {
     assert!(store.dir().join("fixed-layout.json").is_file());
     let (phone, control, calls) = setup(store.dir());
     korean_pad(&phone);
+    // Only the number above the keypad changed between connections.
+    phone.state().display_pixel = 200;
     let home = control.go(crate::control::Go::Home, vec![]).await;
     assert_eq!(home.outcome, Outcome::Sent, "{home:?}");
     calls.clear();
@@ -147,6 +158,138 @@ async fn ssh_reconnect_reads_the_learned_file_before_first_contact() {
         "reconnected first touch {} ms, first AX {} ms",
         first.at_ms, scans[0].at_ms
     );
+    result_and_seen_clear(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn regression_reconnect_rejects_a_replaced_key() {
+    let store = temporary();
+    {
+        let (phone, control, calls) = setup(store.dir());
+        korean_pad(&phone);
+        run(&control, &calls, true).await;
+    }
+    assert!(store.dir().join("fixed-layout.json").is_file());
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    {
+        let mut state = phone.state();
+        state.keypad = Some(200);
+        state.tree.as_mut().unwrap().elements[1].name = Some("Send payment".into());
+    }
+    let began = Instant::now();
+    let report = control.tap_sequence(open_sum()).await;
+    let log = calls.since(began);
+    assert_eq!(report.done.len(), 1, "{log:?}");
+    assert!(!log.iter().any(|c| c.call == "touch"));
+    assert!(log.iter().any(|c| c.call == "read elements"));
+}
+
+async fn clear_after_isolated_result(lost: bool, at_permission: bool, stationary: bool) {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    phone.state().no_surface = !lost;
+    run(&control, &calls, true).await;
+    let how = Read {
+        reader: "cli".into(),
+        ..Read::default()
+    };
+    phone
+        .state()
+        .tree
+        .as_mut()
+        .unwrap()
+        .elements
+        .last_mut()
+        .unwrap()
+        .identifier = Some("StandardInputView;value:6,912".into());
+    let result = control
+        .read_tree(Read {
+            is_result: true,
+            ..how.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.elements.len(), 1);
+    assert_eq!(
+        result.elements[0].identifier.as_deref(),
+        Some("StandardInputView;value:6,912")
+    );
+    result.told.set();
+    let began = Instant::now();
+    phone.state().actions.clear();
+    if stationary {
+        phone.state().frozen_frame = Some(began);
+    }
+    let change = move |phone: &Fake| {
+        let mut state = phone.state();
+        if lost {
+            state.no_surface = true;
+            state.tree.as_mut().unwrap().size = Some((428., 866.));
+        } else {
+            // Same name, same pixels, no listener event.
+            state.listener_front = Some(state.front.clone());
+            state.front = Front::App("other.calculator".into());
+        }
+    };
+    if !at_permission {
+        change(&phone);
+    }
+    let device = phone.clone();
+    let control = control.asking_first(move || {
+        if at_permission {
+            change(&device);
+        }
+        Ok(())
+    });
+    let tap = TapRead {
+        how: Read { quick: true, ..how },
+        expect: Some(Expect::App(CALCULATOR.into())),
+        press: Press::Once,
+        wait: Wait::Seen,
+        seen: None,
+    };
+    let pick = elements::picker(Wanted::Named(Named::only(
+        CLEAR.into(),
+        Some(elements::Kind::Key),
+    )))
+    .0;
+    let report = control.tap_read(tap, pick).await;
+    let log = calls.since(began);
+    assert!(
+        !phone.actions().iter().any(|a| a.starts_with("down")),
+        "{report:?} {log:?}"
+    );
+    assert_eq!(report.outcome, Outcome::NotSent, "{log:?}");
+    if lost && !at_permission {
+        assert!(log.iter().any(|c| c.call == "read elements"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn regression_single_result_cannot_clear_after_losing_bounds() {
+    for stationary in [false, true] {
+        clear_after_isolated_result(true, false, stationary).await;
+        clear_after_isolated_result(true, true, stationary).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn regression_single_result_cannot_clear_an_unannounced_namesake() {
+    for stationary in [false, true] {
+        clear_after_isolated_result(false, false, stationary).await;
+        clear_after_isolated_result(false, true, stationary).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn isolated_clear_uses_independent_display_state_when_available() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    phone.state().no_surface = false;
+    run(&control, &calls, true).await;
     result_and_seen_clear(&phone, &control, &calls, true).await;
 }
 
@@ -362,7 +505,8 @@ async fn run(control: &Control, calls: &Calls, cold: bool) {
     eprintln!("cold={cold}, launch to first down {first} ms, AX {ax}");
     assert_eq!(ax, usize::from(cold), "{calls:?}");
     if cold {
-        assert!(at("read elements") >= at("launch") + 250 + 300);
+        let launch = calls.iter().find(|c| c.call == "launch").unwrap();
+        assert!(at("read elements") >= launch.at_ms + launch.ms + 300);
     } else {
         assert!(first < 1000, "{calls:?}");
     }
@@ -380,7 +524,9 @@ async fn learn_open_and_clear() {
         "{data}"
     );
     let json: serde_json::Value = serde_json::from_str(&data).unwrap();
-    assert_eq!(json.as_object().unwrap().len(), 8);
+    assert_eq!(json.as_object().unwrap().len(), 9);
+    assert_eq!(json["keypad_y"].as_f64(), Some(220.));
+    assert_eq!(json["check"].as_str().unwrap().len(), 64);
     assert_eq!(json["keys"].as_object().unwrap().len(), 17);
     assert_eq!(json["orientation"], "portrait");
     assert_eq!(
