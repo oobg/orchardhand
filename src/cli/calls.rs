@@ -171,6 +171,11 @@ impl<D: Device> Device for Measured<D> {
         self.front_call(true)
     }
 
+    async fn confirm_release(&mut self) -> Result<(), Fault> {
+        let _running = self.calls.begin("check release");
+        self.inner.confirm_release().await
+    }
+
     fn ask_power(&mut self) -> Powering {
         self.inner.ask_power()
     }

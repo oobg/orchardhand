@@ -224,6 +224,31 @@ pub(crate) async fn keep_with<C: Connect>(
     keep_all(dir, address, connect, idle, vault, PATIENCE).await
 }
 
+/// Keep the session and its cleanup alive when one local connection fails.
+async fn accepted<T>(client: io::Result<T>) -> Option<T> {
+    match client {
+        Ok(client) => Some(client),
+        Err(e) => {
+            complain!("warning: a command could not reach the background process: {e}");
+            sleep(Duration::from_secs(1)).await;
+            None
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_command_can_connect_after_a_listener_error() {
+    let start = Instant::now();
+    let mut clients = [Err(io::ErrorKind::ConnectionAborted.into()), Ok(42)].into_iter();
+    let client = loop {
+        if let Some(client) = accepted(clients.next().unwrap()).await {
+            break client;
+        }
+    };
+    assert_eq!(client, 42);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+}
+
 async fn keep_all<C: Connect>(
     dir: &Path,
     address: Address,
@@ -309,8 +334,8 @@ async fn keep_all<C: Connect>(
         let wake = if wake > now { wake } else { now + LOOK_AGAIN };
         tokio::select! {
             client = listener.accept() => {
+                let Some(client) = accepted(client).await else { continue };
                 let keeper = keeper.clone();
-                let client = client?;
                 clients.spawn(async move { keeper.serve(client).await });
             }
             Some(_) = clients.join_next() => {

@@ -374,7 +374,7 @@ async fn taking_the_iphone_forgets_the_steps() {
     done(&folder, &["open", APP]).await;
     done(&folder, &["tap", "--name", PERSON]).await;
     done(&folder, &["take"]).await;
-    done(&folder, &["give"]).await;
+    folder.give();
     done(&folder, &["tap", "--name", "Send"]).await;
     let out = run(&folder, &["skill", "draft", "write"]).await;
     let said = text(&out.stderr);

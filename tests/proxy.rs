@@ -18,8 +18,9 @@ struct PairingFile(PathBuf);
 
 impl PairingFile {
     fn new() -> Self {
-        let name = format!("ohand-proxy-{}.plist", uuid::Uuid::new_v4());
-        let file = std::env::temp_dir().join(name);
+        let dir = std::env::temp_dir().join(format!("ohand-proxy-{}", uuid::Uuid::new_v4()));
+        orchardhand::cli::saved::secure(&dir).unwrap();
+        let file = dir.join("pairing.plist");
         common::pair(&file);
         Self(file)
     }
@@ -28,6 +29,7 @@ impl PairingFile {
 impl Drop for PairingFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir(self.0.parent().unwrap());
     }
 }
 

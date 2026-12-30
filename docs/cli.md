@@ -1267,8 +1267,9 @@ to find out, neither on the internet nor at the company that runs the computer.
 If an update was cut off, for example because the computer lost its power, the next one keeps the old version until the
 installed one works, and says where it is.
 
-The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
-the install script.
+If verification fails, the file may have been tampered with. An old version of `ohand` can also refuse a valid
+release after Sigstore changes its keys. Verify the release signature yourself before using the file, or build from
+trusted source code.
 
 **How it was tested:** the whole command, with a pretend release server, the real install script, and programs that only
 say what a test tells them. Nobody but the release workflow can sign a release, and there is none of `ohand` yet. So what

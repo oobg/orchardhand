@@ -460,9 +460,15 @@ pub fn give(store: &Store) -> Result<bool> {
 
 /// The same for a folder. Opening it may wait, and the owner may take control meanwhile.
 pub fn give_in(dir: &Path) -> Result<bool> {
+    let (store, returns) = returning(dir)?;
+    returns.give(&store)
+}
+
+/// Remember the current take before opening the store or waiting for confirmation.
+pub fn returning(dir: &Path) -> Result<(Store, Returns)> {
     let known = Store::unchecked(dir).known();
     let store = Store::open(dir)?;
-    given(&store, &known?)
+    Ok((store, Returns(known?)))
 }
 
 fn given(store: &Store, known: &Known) -> Result<bool> {

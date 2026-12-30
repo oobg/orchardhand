@@ -636,6 +636,20 @@ async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
 }
 
 #[tokio::test]
+async fn a_screenshot_waits_for_the_user_to_unlock_the_iphone() {
+    let server = start(Fake::default()).await;
+    server.phone.show(Front::Locked);
+    let looks = server.phone.looks();
+    let reply = result(server.call("iphone_screenshot", json!({}))).await;
+    assert_eq!(reply["isError"], true, "{reply}");
+    assert!(reply.to_string().contains("is locked"), "{reply}");
+    assert_eq!(images(&reply), 0);
+    assert_eq!(server.phone.looks(), looks);
+    server.phone.show(Front::Home);
+    server.look().await;
+}
+
+#[tokio::test]
 async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message() {
     let (phone, store) = (Fake::with(Trouble::Unreachable), temporary());
     let limits = Limits {

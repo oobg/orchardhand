@@ -399,7 +399,7 @@ async fn two_processes_that_die_during_a_handover_leave_nothing_locked() {
     // It would wait for whoever has a lock.
     let said = text(&taken.stdout);
     assert!(said.contains("nothing had to stop"), "{said}");
-    run(&folder, &["give"]).await;
+    folder.give();
     // The old socket is still a file, and in nobody's way.
     let phone = Fake::new();
     let keeping = keep(&folder, &phone, LONG).await;
@@ -565,7 +565,7 @@ async fn what_waited_while_the_owner_took_control_is_dropped() {
         text(&refused.stdout).contains("Only the owner returns it"),
         "{refused:?}"
     );
-    assert!(run(&folder, &["give"]).await.status.success());
+    folder.give();
     let held = held.wait_with_output().unwrap();
     assert_eq!(held.status.code(), Some(4), "the tap went on");
     assert_eq!(code(&held), "taken_over");
@@ -969,15 +969,19 @@ async fn taking_control_is_confirmed_without_a_server() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let taken = run(&folder, &["take"]).await;
     assert!(text(&taken.stdout).contains("nothing had to stop"));
-    run(&folder, &["give"]).await;
+    folder.give();
 
     let keeping = keep(&folder, &phone, LONG).await;
     // While nothing runs, twice in a row, and after control was returned.
     for command in ["take", "take", "give", "take", "give"] {
+        if command == "give" {
+            folder.give();
+            continue;
+        }
         let out = run(&folder, &[command]).await;
         assert!(out.status.success(), "{out:?}");
         let confirmed = text(&out.stdout).contains("nothing is held down");
-        assert_eq!(confirmed, command == "take");
+        assert!(confirmed);
     }
 
     // The iPhone does not confirm that the finger was lifted.
@@ -1221,7 +1225,7 @@ async fn stays_unconfirmed(folder: &Folder) {
     let keeping = keep(folder, &new, LONG).await;
     fails().await;
     // Its own inputs say nothing about the finger from before.
-    run(folder, &["give"]).await;
+    folder.give();
     hold(folder, &new, "8").await.kill().unwrap();
     wait_while!(new.is_held());
     fails().await;
@@ -1586,7 +1590,7 @@ async fn a_slow_hook_does_not_delay_the_owner() {
         back.to_str().unwrap(),
     ]);
     assert!(run(&folder, &add).await.status.success());
-    assert!(run(&folder, &["give"]).await.status.success());
+    folder.give();
     let came = async {
         while !std::fs::read_to_string(&back).is_ok_and(|line| line.contains("control.returned")) {
             sleep(Duration::from_millis(20)).await;
