@@ -159,6 +159,17 @@ pub fn describe(dir: &Path, all: &[Lab]) -> Result<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_command_reference_lists_the_labs() {
+        let row = include_str!("../../docs/reference/commands.md")
+            .lines()
+            .find(|line| line.starts_with("| `labs "))
+            .unwrap();
+        for lab in ALL {
+            assert!(row.contains(&format!("`{}`", lab.name)), "{row}");
+        }
+    }
+
     const TWO: &[Lab] = &[
         Lab {
             name: "one",

@@ -91,7 +91,10 @@ const RISKY: [&str; 81] = [
     "withdraw",
 ];
 /// Whole words, because other words begin like them, such as "Bookmark".
-const RISKY_WORDS: [&str; 6] = ["bet", "book", "end", "get", "sos", "tip"];
+const RISKY_WORDS: [&str; 11] = [
+    "bet", "book", "comment", "end", "enviar", "exchange", "get", "kaufen", "sos", "tip",
+    "unfriend",
+];
 /// Also with one word between them, such as "Try it free".
 const RISKY_PAIRS: [[&str; 2]; 10] = [
     ["check", "out"],
@@ -106,7 +109,7 @@ const RISKY_PAIRS: [[&str; 2]; 10] = [
     ["try", "free"],
 ];
 /// Also with spaces inside, and inside of a longer word such as "회원탈퇴".
-const RISKY_KOREAN: [&str; 88] = [
+const RISKY_KOREAN: [&str; 93] = [
     "보내",
     "전송",
     "전달",
@@ -125,10 +128,14 @@ const RISKY_KOREAN: [&str; 88] = [
     "구매",
     "구입",
     "판매",
+    "팔기",
     "매수",
     "매도",
     "주문",
     "예약",
+    "예매하기",
+    "대여하기",
+    "참여하기",
     "삭제",
     "지우",
     "제거",
@@ -147,6 +154,7 @@ const RISKY_KOREAN: [&str; 88] = [
     "제출",
     "신청",
     "해지",
+    "해약하기",
     "탈퇴",
     "로그아웃",
     "신고",
@@ -1113,6 +1121,38 @@ mod tests {
     }
 
     #[test]
+    fn action_labels_are_distinct_from_similar_names() {
+        for name in [
+            "예매하기",
+            "팔기",
+            "해약하기",
+            "대여하기",
+            "참여하기",
+            "Exchange",
+            "Unfriend",
+            "Comment",
+            "Enviar",
+            "Kaufen",
+        ] {
+            assert_eq!(asks(name), Asks::Always, "{name}");
+        }
+        for name in [
+            "예매 내역",
+            "대여 목록",
+            "참여자",
+            "해약 안내",
+            "Exchanges",
+            "Unfriendly",
+            "Comments",
+            "Commentary",
+            "Reenviar",
+            "Einkaufen",
+        ] {
+            assert_eq!(asks(name), Asks::Never, "{name}");
+        }
+    }
+
+    #[test]
     fn names_that_may_not_be_undone_are_known() {
         for name in [
             "Send",
@@ -1590,7 +1630,9 @@ mod tests {
         for name in ["Save…", "Don’t save", "저장 (2)", "A–Z", "Ｓａｖｅ"] {
             assert!(!is_foreign(name), "{name}");
         }
-        // Nobody can tell from its letters.
-        assert_eq!(asks("Enviar"), Asks::Never);
+        // The script alone cannot distinguish these Spanish labels.
+        assert!(!is_foreign("Enviar") && !is_foreign("Guardar"));
+        assert_eq!(asks("Enviar"), Asks::Always);
+        assert_eq!(asks("Guardar"), Asks::Never);
     }
 }

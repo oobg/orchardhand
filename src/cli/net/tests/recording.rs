@@ -1,5 +1,60 @@
 //! Recording across a change of control.
 use super::*;
+
+// Only the shell should receive the signal, not the keeper or the test runner.
+#[cfg(unix)]
+#[test]
+#[ignore = "run as a child with its own standard input and signal handler"]
+fn shell_command() -> ExitCode {
+    crate::cli::run(crate::cli::Command::Shell, None)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupting_a_shell_recording_keeps_the_requests_so_far() {
+    use std::process::{Command, Stdio};
+    use tokio::io::AsyncWriteExt;
+
+    let setup = Setup::new().await;
+    setup.address.save(&setup.dir).unwrap();
+    let mut shell = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cli::net::tests::recording::shell_command",
+            "--ignored",
+        ])
+        .env("OHAND_STATE_DIR", &setup.dir)
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    shell
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"net listen 3 --seconds 60 --body /home --cookies\n")
+        .await
+        .unwrap();
+    setup.until("page-7 Network.getResponseBody").await;
+    let pid = shell.id().unwrap().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let status = tokio::time::timeout(Duration::from_secs(10), shell.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    let report = kept(&setup.dir).unwrap();
+    assert_eq!(report.ended, network::Ended::Stopped);
+    assert_eq!(report.requests.len(), 4);
+    assert_eq!(report.cookies.unwrap().len(), 2);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn keeper_returns_the_report_when_the_body_is_late() {
     let (services, heard, go_on) = network::tests::recording::late_services();

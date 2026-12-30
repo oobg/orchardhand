@@ -1523,7 +1523,7 @@ mod tests {
     #[test]
     fn a_step_can_be_made_to_ask() {
         let steps = "see --type text --name Notes\ntap --type button --name New # 'x\n\
-                     tap --type button --name Send\n'tap' --type button --name Enviar";
+                     tap --type button --name Enviar\n'tap' --type button --name Guardar";
         let read = || Own::read(APP, steps).unwrap();
         let numbers = |own: &Own| own.quiet().iter().map(|(n, _)| *n).collect::<Vec<_>>();
         assert_eq!(numbers(&read()), [2, 4]);

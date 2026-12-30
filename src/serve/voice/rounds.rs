@@ -258,6 +258,16 @@ impl Voice {
         heard: Heard<'_>,
         logs: &mut Option<&'static str>,
     ) -> std::result::Result<Option<Begun>, ResponseBody> {
+        // Like a single request, taking control needs only the current voice key.
+        // stop_all also ends any session and cancels its outstanding work.
+        let command = always(heard.text);
+        if command == Some(Always::Stop) {
+            return if self.key().as_deref() == Some(heard.key) {
+                Ok(None)
+            } else {
+                Err(ResponseBody::closed())
+            };
+        }
         let mut board = self.board();
         self.tidy(&mut board);
         let Some(session) = board.session_for(id).filter(|s| s.key == heard.key) else {
@@ -270,11 +280,6 @@ impl Voice {
                 state: Went::Failed,
                 say: "That turn is out of order. Nothing was repeated.".into(),
             });
-        }
-        let command = always(heard.text);
-        if command == Some(Always::Stop) {
-            self.end_session(&mut board);
-            return Ok(None);
         }
         // A correction withdraws the request. Never infer a replacement from a fragment.
         if correction(heard.text) {
@@ -471,6 +476,32 @@ mod tests {
                 .contains("마지막 동작은 아직 안 멈췄을 수 있어요")
         );
         assert!(stop.reply.say.ends_with("실행해 주세요."));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_owner_can_stop_after_two_minutes_or_on_another_turn() {
+        for (text, expired, turn, words) in [
+            ("stop", true, 1, "at the computer to go on."),
+            ("멈춰", true, 1, "실행해 주세요."),
+            ("stop", false, 3, "at the computer to go on."),
+        ] {
+            let (voice, key, _) = setup();
+            let id = voice.start_session(&key).session.unwrap();
+            if expired {
+                advance(IDLE).await;
+                assert!(!voice.round(&id, turn, "status", &key, true).await.active);
+                assert!(voice.board().session.is_none());
+            }
+            let wrong = voice.round(&id, turn, text, "another key", true).await;
+            assert_eq!(wrong.reply.state, Went::Failed);
+            assert!(!voice.store.read().unwrap().is_taken());
+            let stop = voice.round(&id, turn, text, &key, true).await;
+            assert_eq!(stop.reply.state, Went::Stopped);
+            assert!(stop.reply.say.ends_with(words));
+            assert!(!stop.active);
+            assert!(voice.board().session.is_none());
+            assert!(voice.store.read().unwrap().is_taken());
+        }
     }
 
     #[tokio::test(start_paused = true)]

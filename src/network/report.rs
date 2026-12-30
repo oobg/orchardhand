@@ -193,7 +193,12 @@ impl Request {
 impl Request {
     /// The method and the address without its query, such as `POST shop.example/api/cart`.
     pub(super) fn name(&self) -> String {
-        let method = self.method.as_ref().map(|method| format!("{method} "));
+        // A recording read from a file did not pass through the live log.
+        let method = self
+            .method
+            .as_deref()
+            .and_then(super::log::word)
+            .map(|method| format!("{method} "));
         let address = self.address.split(['?', '#']).next().unwrap_or_default();
         let address = address.strip_prefix("https://").unwrap_or(address);
         method.unwrap_or_default() + &brief(address)

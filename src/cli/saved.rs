@@ -465,6 +465,8 @@ mod tests {
             let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o777;
             assert_eq!([mode(&dir), mode(&dir.join(FILE))], [0o700, 0o600]);
             fs::set_permissions(&pairing, fs::Permissions::from_mode(0o644)).unwrap();
+            let message = check_private(&pairing).unwrap_err().to_string();
+            assert!(message.contains("chmod 600") && message.contains(pairing.to_str().unwrap()));
             assert!(Address::load(&dir).is_err(), "others can read the pairing");
         }
         let elsewhere = "192.0.2.1".parse().unwrap();

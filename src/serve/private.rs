@@ -32,9 +32,11 @@ pub fn check_file(file: &Path) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         if fs::metadata(file)?.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::other(
-                "others can read it. Run: chmod 600 <file>",
-            ));
+            let path = std::path::absolute(file)?;
+            let quoted = path.to_string_lossy().replace('\'', "'\\''");
+            return Err(io::Error::other(format!(
+                "others can read it. Run: chmod 600 '{quoted}'"
+            )));
         }
         no_access_list(file)
     }

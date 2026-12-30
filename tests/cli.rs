@@ -4299,6 +4299,61 @@ fn open_checks_only_the_rules_without_a_saved_iphone() {
     assert!(text(&out.stderr).contains("--check"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_shell_can_be_interrupted_while_waiting_for_an_event() {
+    use std::process::{Command, Stdio};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let folder = Folder::new();
+    let mut shell = tokio::process::Command::from(ohand(&folder))
+        .arg("shell")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = shell.stdin.take().unwrap();
+    input
+        .write_all(b"labs\nwait control.taken --timeout 30\n")
+        .await
+        .unwrap();
+    // Wait until the shell has installed its handler and started reading lines.
+    let mut lines = BufReader::new(shell.stdout.take().unwrap()).lines();
+    assert!(lines.next_line().await.unwrap().is_some());
+    sleep(Duration::from_millis(200)).await;
+    let pid = shell.id().unwrap().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let status = tokio::time::timeout(Duration::from_secs(5), shell.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(130));
+}
+
+#[test]
+fn a_checked_run_keeps_its_result_when_the_reader_finishes_early() {
+    use std::{io::Write, process::Stdio};
+    let folder = Folder::new();
+    let mut child = ohand(&folder)
+        .args(["run", "-", "--check", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    child.stdin.take().unwrap().write_all(b"wait 1\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
 #[test]
 fn a_check_of_a_file_names_every_line_and_waits_for_nothing() {
     let folder = Folder::new();

@@ -1071,6 +1071,7 @@ impl Command {
         match self {
             Self::Shell | Self::Keep => true,
             // They may ask a person.
+            Self::Update { action } => action.is_none(),
             Self::Do { name, .. } => !preset::is_built_in(name),
             Self::Preset { action } => {
                 matches!(
@@ -1081,7 +1082,10 @@ impl Command {
                 )
             }
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
-            Self::Vault { action } => matches!(action, VaultAction::Allow { .. }),
+            Self::Vault { action } => match action {
+                VaultAction::Allow { .. } | VaultAction::Share { .. } => true,
+                VaultAction::List | VaultAction::Remove { .. } => false,
+            },
             Self::Note { action } => {
                 matches!(
                     action,
@@ -1094,7 +1098,40 @@ impl Command {
             ),
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
-            _ => false,
+            Self::Devices { .. }
+            | Self::Use { .. }
+            | Self::Check { .. }
+            | Self::Screen { .. }
+            | Self::Tap { .. }
+            | Self::Taps { .. }
+            | Self::Choices { .. }
+            | Self::Pick { .. }
+            | Self::Swipe { .. }
+            | Self::Pinch { .. }
+            | Self::Rotate { .. }
+            | Self::Focus { .. }
+            | Self::Slide { .. }
+            | Self::Key { .. }
+            | Self::Login { .. }
+            | Self::Open { .. }
+            | Self::Home { .. }
+            | Self::Back { .. }
+            | Self::Recents { .. }
+            | Self::Apps { .. }
+            | Self::Stats { .. }
+            | Self::Forget
+            | Self::Runs { .. }
+            | Self::Point { .. }
+            | Self::Alias { .. }
+            | Self::Net { .. }
+            | Self::Events { .. }
+            | Self::State { .. }
+            | Self::Wait { .. }
+            | Self::Labs { .. }
+            | Self::Listening { .. }
+            | Self::History { .. }
+            | Self::Grid { .. }
+            | Self::Stop => false,
         }
     }
 }
@@ -2522,13 +2559,17 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
         );
     }
     let mut last = ExitCode::SUCCESS;
+    // Keep listening while a line is parsed and while its command runs.
+    let interrupted = tokio::signal::ctrl_c();
+    tokio::pin!(interrupted);
     loop {
         if asks {
             eprint!("ohand> ");
         }
         let line = tokio::select! {
+            biased;
+            _ = &mut interrupted => None,
             line = typed.recv() => line,
-            _ = tokio::signal::ctrl_c() => None,
         };
         let Some(line) = line else { break };
         if matches!(line.trim(), "exit" | "quit") {
@@ -2543,7 +2584,14 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
             Ok(Some(command)) if command.reads_input() => Err(Error::Invalid(
                 "this does not work inside of `ohand shell`".into(),
             )),
-            Ok(Some(command)) => carry_out(command, given.clone()).await,
+            // keeper::net sends Enough on Ctrl-C and waits for the final report.
+            // Dropping it here would leave net listen with nothing to save.
+            Ok(Some(command @ Command::Net { .. })) => carry_out(command, given.clone()).await,
+            Ok(Some(command)) => tokio::select! {
+                biased;
+                done = carry_out(command, given.clone()) => done,
+                _ = &mut interrupted => return Ok(ExitCode::from(130)),
+            },
             Err(e) => Err(e),
         };
         last = done.unwrap_or_else(|e| {
@@ -3581,9 +3629,10 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     };
     // Standard output belongs to the picture then.
     if to_stdout {
-        eprintln!("{text}");
+        let _ = writeln!(std::io::stderr(), "{text}");
     } else {
-        println!("{text}");
+        // Losing the reader cannot change what reached the iPhone.
+        let _ = writeln!(std::io::stdout(), "{text}");
     }
     if out.timing {
         show_timing(answer, began);
@@ -3595,7 +3644,7 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     if let Some(e) = lost {
         eprintln!("error: the picture could not be saved: {e}");
         // An input that went out stays sent, so that nobody repeats it.
-        if answer.outcome == Ending::Ok {
+        if !to_stdout && answer.outcome == Ending::Ok {
             return Ok(ExitCode::FAILURE);
         }
     }
@@ -3873,6 +3922,19 @@ fn show_total(began: Instant) {
 #[cfg(test)]
 mod tests {
     use super::{setup::words::Language, *};
+
+    #[test]
+    fn the_shell_keeps_standard_input_for_its_own_lines() {
+        let vault = |action| Command::Vault { action }.reads_input();
+        assert!(vault(VaultAction::Share {
+            app: "com.example.app".into(),
+        }));
+        assert!(!vault(VaultAction::List));
+        let update = |action| Command::Update { action }.reads_input();
+        assert!(update(None));
+        assert!(!update(Some(UpdateAction::On)));
+        assert!(!update(Some(UpdateAction::Off)));
+    }
 
     #[test]
     fn only_a_single_named_tap_defaults_to_sent() {

@@ -654,8 +654,8 @@ async fn saving_shows_what_is_tapped_without_a_question_and_can_change_it() {
     let on = Setup::new(&[page(&[("New", BUTTON)])]).await;
     let dir = &on.folder.0;
     let own = || {
-        let steps = "tap --type button --name New\ntap --type button --name Send\n\
-                     tap --type button --name Enviar";
+        let steps = "tap --type button --name New\ntap --type button --name Enviar\n\
+                     tap --type button --name Guardar";
         Own::read(APP, steps).unwrap()
     };
     // They leave, or do not agree in the end.
@@ -688,7 +688,7 @@ async fn saving_shows_what_is_tapped_without_a_question_and_can_change_it() {
     let answer = run(&on.folder, &["preset", "show", "note"]).await;
     let shown = text(&answer.stdout);
     assert!(
-        shown.contains("3. tap button \"Enviar\"   ! asks a person"),
+        shown.contains("3. tap button \"Guardar\"   ! asks a person"),
         "{shown}"
     );
 }

@@ -389,7 +389,7 @@ fn params<'a, T: Deserialize<'a>>(message: &'a [u8]) -> Result<T, serde_json::Er
 }
 
 /// One of the plain words of the protocol, such as `XHR` or `disk-cache`.
-fn word(text: &str) -> Option<String> {
+pub(super) fn word(text: &str) -> Option<String> {
     let plain = |b: u8| b.is_ascii_alphabetic() || b == b'-';
     (!text.is_empty() && text.len() <= 20 && text.bytes().all(plain)).then(|| text.to_owned())
 }

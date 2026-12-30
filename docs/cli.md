@@ -972,8 +972,8 @@ ohand do family "I am on my way"
 - **Names like `Cancel`, `Close` and `Stop` ask when the screen or a `see` right before them asks about just that**, such
   as "Cancel your subscription?". `Cancel` next to "Delete this chat?" does not ask. They also ask beside a
   warning that this cannot be undone, and `No` does beside a question about keeping something.
-- **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
-  the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
+- **`ohand` does not know every such name.** It recognizes a few labels in other languages, including `Enviar` and `Kaufen`.
+  Saving lists the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.
 - A name like `OK` or `Next` needs a `see` before it, with the question that it answers.
 - **Outside of Calculator, a preset or a draft cannot tap a key with one digit**, because it may belong to a passcode or a
