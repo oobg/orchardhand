@@ -185,21 +185,40 @@ impl<C: Connect> Worker<C> {
     }
 
     /// After launch or Home, allow one short interval for the origin to
-    /// leave. Once moving, wait for the listener to finish the burst while
-    /// its beats stay fresh. This supplies no evidence for the next input.
+    /// leave. Return true on a verified target. Otherwise let the burst
+    /// finish while beats stay fresh. This never authorizes the next input.
     pub(super) async fn wait_for_transition(
         &mut self,
         origin: Option<&Front>,
         until: Instant,
-    ) -> Result<(), Reason> {
+        target: Option<(&batch::TapEvents, &Expect, Instant)>,
+    ) -> Result<bool, Reason> {
         let Some(mut channel) = self.device.as_mut().and_then(Device::fronts) else {
-            return Ok(());
+            return Ok(false);
         };
         let until = until.min(self.deadline);
         let grace = until.min(Instant::now() + APP_KNOWN);
         let baseline = until.min(Instant::now() + self.limits.fresh);
         loop {
             let latest = channel.borrow_and_update().clone();
+            // Start AX on a verified arrival, without treating the moving
+            // publication as a baseline for input. Home also needs a fresh
+            // lock heartbeat after the change, since a lock can look like Home.
+            if let (Some((events, expect, began)), Some(h)) = (target, &latest)
+                && channel.has_changed().is_ok()
+                && h.asked.elapsed() <= self.limits.unseen
+                && is_expected(&h.front, expect)
+                && (h.since >= began || origin == Some(&Front::Home) && h.front == Front::Home)
+                && (h.front != Front::Home || h.asked > h.since.max(began))
+                && self
+                    .device
+                    .as_ref()
+                    .and_then(Device::front_revision)
+                    .is_some_and(|rev| events.saw_arrival(&rev, expect))
+            {
+                self.still_wanted()?;
+                return Ok(true);
+            }
             let stop = match latest {
                 Some(h) if h.front == Front::Locked => break,
                 Some(h) if h.moving_since.is_some() => until.min(h.asked + self.limits.unseen),
@@ -218,7 +237,8 @@ impl<C: Connect> Worker<C> {
                 next = channel.changed() => if next.is_err() { break },
             }
         }
-        self.still_wanted()
+        self.still_wanted()?;
+        Ok(false)
     }
 
     /// Since when nothing on the screen has moved. `None` while it moves, and when

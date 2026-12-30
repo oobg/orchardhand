@@ -540,15 +540,15 @@ a heartbeat preceded the data, there was no earlier publication or gap, the gene
 and the same app is in front.
 
 When a reconciled listener covers the launch origin, the worker gives a foreground notification
-up to 500 ms after the launch reply to arrive. While the listener reports a transition and its
-heartbeats stay fresh, the worker waits for the burst to settle within the five-second settling
-window. A positive arrival on that same channel can start the first keypad scan. It must
-account for the entire transition and match the live
-publication. A pending process list cannot authorize a tap. Without a reconciled view or a trusted
-root the managed reader still checks the app independently after the scan. An unmanaged
-row starting from a watched origin asks independently after permission, before its first down.
-A launch invalidates
-earlier points, even for an app with a fixed keypad. A matching name or layout alone cannot
+up to 500 ms after the launch reply to arrive. A positive arrival on that same channel starts
+the first keypad scan immediately, even while the listener reports motion. It must account
+for the entire transition and match the live publication. Without that evidence the worker
+still waits for the burst to settle while heartbeats stay fresh, within the five-second limit.
+A pending process list cannot authorize a tap. Without a reconciled view or a trusted root
+the managed reader still checks the app independently after the scan. An unmanaged
+row starting from a watched origin can finish reconciling during the scan and checks the entire
+history again before exposing the tree. It asks independently after permission, before its first down.
+A launch invalidates earlier points, even for an app with a fixed keypad. A matching name or layout alone cannot
 rule out a different mode, an overlay or an unreported switch.
 
 Whether starting at Home or in an app, the worker watches for interruptions from immediately before launch.
@@ -587,6 +587,11 @@ permission, exclusions and the expected app. A listener that becomes ready durin
 the sequence from the first down. A reported touch, lock, app or layout change, a gap or a handover
 invalidates the selection. A listener check after lift confirms delivery only.
 
+Each contact still sends its own up. In a fixed row the fresh monitor reply requested after the
+last up also confirms connectivity. A cached publication or an earlier request cannot do this.
+If the row stops early or that reply is missing, the worker checks the release separately before
+returning control. A failed check queues the last up for retry and leaves the release unconfirmed.
+
 Video movement cannot distinguish a changing number or a key highlight from a moved key. Neither the
 one-screen command nor the Calculator preset inspects frames or reads keys between taps. Both ask for the
 direction once after arming. Between presses the worker checks the local listener log, even before the first
@@ -597,6 +602,8 @@ and key positions at the end and reports an uncertain result if they differ. A t
 For the initial keypad scan, a managed reader needs an independent closing list when the monitor
 has no trusted AX root yet. A question before the scan cannot detect an unreported switch during it.
 Once the reader knows the root, the same reconciled monitor can cover a quick scan on its own.
+If the listener reconciles only after the keypad scan, the result still needs its own closing
+process list even without exclusions. Two bundles can share the same AX display name.
 
 For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
 opening app check. A direct question closes the scan under protection rules. Only with no excluded
@@ -636,8 +643,10 @@ Heartbeats never extend that time. Before preparing Home only the lock is needed
 the old app for Back. Even without a reconciled view, each standalone Home press checks the
 lock independently after preparation, spacing and permission. An active listener may still
 be getting its first list or settling the previous transition when Home starts. After the
-press, the worker gives the first change up to 500 ms to arrive and waits for a moving
-publication to settle as for launch. Lock and release checks do not fetch a process list.
+press, the worker gives the first change up to 500 ms to arrive. A verified transition to Home
+and a subsequent lock heartbeat can finish the command while notifications are still arriving.
+An unchanged, reconciled Home view needs no transition. A lock, gap or ambiguous history still
+takes the ordinary confirmation path. Lock and release checks do not fetch a process list.
 
 The AX decoder processes one element at a time and borrows the nested archive bytes. It still
 checks the entire tree. Filtering the dump down to the requested keys would miss overlapping

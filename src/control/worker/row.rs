@@ -322,6 +322,8 @@ impl<C: Connect> Worker<C> {
                     || self.may_go(&shown, readings))
             {
                 if let Some(events) = opening {
+                    // A listener that caught up after AX cannot bind that
+                    // scan's display name to a bundle for the result read.
                     // No further launch exceptions, including during the
                     // permit callback and before the first actual down.
                     self.verify_launch = !self.reader.managed && events.watched_origin();

@@ -324,7 +324,9 @@ impl<C: Connect> Worker<C> {
         let written = Instant::now() + behind;
         self.keys_until = Some(written + self.limits.key_rest);
         if !down.is_empty() {
-            let released = self.let_go(|i| Event::Key(down[i]), down.len()).await;
+            let released = self
+                .let_go(|i| Event::Key(down[i]), down.len(), false)
+                .await;
             result = result.and(released);
         } else if sent && let Err(fault) = self.check_release().await {
             // The last empty report released the whole keyboard, but a write

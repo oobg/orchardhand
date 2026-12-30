@@ -651,6 +651,8 @@ pub(super) struct Worker<C: Connect> {
     /// When a finger last went down for a tap.
     last_down: watch::Sender<Option<Instant>>,
     last_up: Option<Instant>,
+    /// The last up in a fixed row still needs a reply before handing over.
+    row_lift: Option<Event>,
     /// When something last went out that may bring another app to the front.
     last_input: Option<Instant>,
     /// The screen stream, and since when somebody has looked at it.
@@ -778,6 +780,7 @@ impl<C: Connect> Worker<C> {
             checking: None,
             last_down: watch::Sender::new(None),
             last_up: None,
+            row_lift: None,
             last_input: None,
             seen_from: None,
             told_from: None,
@@ -2249,6 +2252,7 @@ impl<C: Connect> Worker<C> {
             (how.quick && is_expected(&heard.front, expect) && events.saw_arrival(&rev, expect))
                 .then_some((heard.front, heard.since))
         });
+        let verified_arrival = arrival.is_some() && !self.screen_blocked();
         let direct =
             if self.screen_blocked() || (after_launch && current.is_none() && arrival.is_none()) {
                 let began = Instant::now();
@@ -2344,6 +2348,22 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .and_then(|start| self.reconciled_during_read(start, &before))
         });
+        // An unmanaged row still checks independently after permission.
+        // Let a watched arrival finish reconciling in parallel with AX,
+        // then account for every event before exposing the scan to a picker.
+        if !self.reader.managed
+            && monitor.is_none()
+            && raw.has_ended
+            && verified_arrival
+            && let Some((events, expect)) = &mut scan
+        {
+            self.wait_for_transition(None, submitted + self.limits.settle, None)
+                .await
+                .map_err(Unread::Refused)?;
+            self.check_news()?;
+            check_launch(self, events, expect)?;
+            monitor = self.monitored().filter(|v| v.front == before);
+        }
         // A late arrival can invalidate the launch view. Close this scan
         // directly instead. The row still checks every intervening event.
         if launching && monitor != self.monitored_screen() {
@@ -3475,7 +3495,7 @@ impl<C: Connect> Worker<C> {
                 // Discard it and observe again, without spending the retry
                 // for a real service failure or extending the settling limit.
                 Err(Fault::ForegroundChanged) => {
-                    self.wait_for_transition(None, until).await?;
+                    self.wait_for_transition(None, until, None).await?;
                     if Instant::now() >= until {
                         return Err(Reason::Interrupted);
                     }
@@ -3605,6 +3625,8 @@ impl<C: Connect> Worker<C> {
             && self.monitored() == self.prepared_view
         {
             let front = ask!(self, self.limits.call, confirm_front()).map_err(Reason::Phone)?;
+            // This request started after the last up, even on a live listener.
+            self.row_lift = None;
             self.saw(front.clone(), sent);
             front
         } else {
@@ -3677,7 +3699,7 @@ impl<C: Connect> Worker<C> {
             _ => (Touch::Move(point), pause),
         };
         let path: Vec<_> = path.iter().enumerate().map(touch).collect();
-        self.follow_path(expect, &path, None).await
+        self.follow_path(expect, &path, None, false).await
     }
 
     async fn send_tap(
@@ -3686,12 +3708,13 @@ impl<C: Connect> Worker<C> {
         aim: TapPoint,
         hold: Duration,
         watched: Option<&mut Watched>,
+        in_row: bool,
     ) -> Result<(), Reason> {
         // A banner can be missing from the tree, with or without a listener.
         if matches!(aim, TapPoint::Direct(p) if p.y() < super::TOP_EDGE) {
             return Err(Reason::OffLimits);
         }
-        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], watched)
+        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], watched, in_row)
             .await
     }
 
@@ -3799,6 +3822,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         path: &[(Touch, Duration)],
         mut watched: Option<&mut Watched>,
+        in_row: bool,
     ) -> Result<(), Reason> {
         let mut last = path[0].0;
         // The callbacks below can outlast a listener or an entire app switch.
@@ -3908,7 +3932,12 @@ impl<C: Connect> Worker<C> {
                 result = self.hold(pause).await;
             }
         }
-        let lifted = self.let_go(|_| Event::Touch(last.lifted()), 1).await;
+        let up = Event::Touch(last.lifted());
+        let defer = in_row && result.is_ok();
+        let lifted = self.let_go(|_| up, 1, defer).await;
+        // A later up supersedes the previous one. Errors always use the
+        // ordinary check and held-input retry path.
+        self.row_lift = (defer && lifted.is_ok()).then_some(up);
         self.last_up = Some(Instant::now());
         self.last_input = self.last_up;
         result.and(lifted)
@@ -3929,7 +3958,12 @@ impl<C: Connect> Worker<C> {
 
     /// Lifting twice does no harm, so unlike everything else it is tried again,
     /// and it is never given up because a caller left.
-    async fn let_go(&mut self, event: impl Fn(usize) -> Event, count: usize) -> Result<(), Reason> {
+    async fn let_go(
+        &mut self,
+        event: impl Fn(usize) -> Event,
+        count: usize,
+        defer: bool,
+    ) -> Result<(), Reason> {
         let mut result = Ok(());
         let pending = self.held.len();
         for i in 0..count {
@@ -3948,7 +3982,8 @@ impl<C: Connect> Worker<C> {
             }
         }
         // Send all the ups before waiting, so a slow reply cannot prolong a chord.
-        if self.held.len() - pending < count
+        if (!defer || result.is_err())
+            && self.held.len() - pending < count
             && let Err(fault) = self.check_release().await
         {
             self.held.truncate(pending);
@@ -4732,10 +4767,11 @@ impl<C: Connect> Worker<C> {
             Press::Long(time) => time,
             Press::Once | Press::Twice => self.limits.tap_hold,
         };
-        self.send_tap(expect, aim, hold, Some(&mut watched)).await?;
+        self.send_tap(expect, aim, hold, Some(&mut watched), false)
+            .await?;
         if press == Press::Twice {
             self.may_tap_again(expect, &watched).await?;
-            self.send_tap(expect, aim, hold, None).await?;
+            self.send_tap(expect, aim, hold, None, false).await?;
         }
         let after = if after == After::Once
             && self.prepared_view.is_some()
@@ -4930,7 +4966,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
-        self.follow_path(&expect, &path, None).await?;
+        self.follow_path(&expect, &path, None, false).await?;
         self.aftermath(&expect, before.as_ref(), after).await
     }
 
@@ -5045,7 +5081,7 @@ impl<C: Connect> Worker<C> {
         self.still_wanted()?;
         self.prepare(Input::Buttons).await?;
         if home {
-            self.wait_for_transition(None, Instant::now() + self.limits.settle)
+            self.wait_for_transition(None, Instant::now() + self.limits.settle, None)
                 .await?;
         }
         let asked = Instant::now();
@@ -5066,15 +5102,32 @@ impl<C: Connect> Worker<C> {
         let front = match how {
             Leave::Recents => return self.recents().await,
             Leave::Home => {
+                let revision = self.device.as_ref().and_then(Device::front_revision);
+                let events = batch::TapEvents::before_launch(
+                    revision.as_ref(),
+                    watched.as_ref().map(|v| v.front.clone()),
+                );
                 self.push_home(hold, watched.as_ref()).await?;
-                // Give an already active listener the opportunity to
-                // publish Home before queueing a list. A lock, departure
-                // or stalled monitor still goes through normal arrival.
-                if home && before != Front::Home {
-                    self.wait_for_transition(Some(&before), Instant::now() + self.limits.settle)
+                let unchanged_home = home
+                    && before == Front::Home
+                    && watched.is_some()
+                    && self.monitored_screen() == watched;
+                let arrived = home
+                    && (before != Front::Home || watched.is_some())
+                    && !unchanged_home
+                    && self
+                        .wait_for_transition(
+                            Some(&before),
+                            Instant::now() + self.limits.settle,
+                            self.last_input.map(|at| (&events, &Expect::Home, at)),
+                        )
                         .await?;
-                }
-                let front = self.arrive(&Front::Home, HOME_AGAIN).await?;
+                let front = if arrived || unchanged_home {
+                    self.saw(Front::Home, Instant::now());
+                    Front::Home
+                } else {
+                    self.arrive(&Front::Home, HOME_AGAIN).await?
+                };
                 if front == before && front != Front::Home && front != Front::Hidden {
                     // The first press only closed the app switcher.
                     self.push_home(hold, None).await?;
@@ -5219,7 +5272,7 @@ impl<C: Connect> Worker<C> {
         if result.is_ok() {
             result = self.hold(time).await;
         }
-        let released = self.let_go(|_| Event::Button(button), 1).await;
+        let released = self.let_go(|_| Event::Button(button), 1, false).await;
         if button == Button::Home {
             self.home_up = Some(Instant::now());
         }
@@ -5987,9 +6040,10 @@ impl<C: Connect> Worker<C> {
         let until = Instant::now() + self.limits.settle;
         let mut early = app.ready && self.armed_at.is_none();
         // A notification often follows the launch reply by a few ticks.
-        // Coalesce that burst before putting a slow list on the wire.
+        // A verified arrival can start AX even during a burst.
         if app.ready && self.tracks.batch.is_some() && launch_events.watched_origin() {
-            self.wait_for_transition(Some(&front), until).await?;
+            self.wait_for_transition(Some(&front), until, Some((&launch_events, &expect, began)))
+                .await?;
         }
         loop {
             let was_early = std::mem::take(&mut early);
