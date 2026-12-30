@@ -10,7 +10,7 @@ pub(super) struct Picture {
     pub asked: Instant,
     pub way: Option<Orientation>,
     pub aspect: Option<f64>,
-    pub watch: Option<(u64, u64)>,
+    pub watch: Option<crate::control::PictureWatch>,
 }
 
 impl Touch {
@@ -84,7 +84,7 @@ impl<C: Connect> Worker<C> {
                     && !rev.provisional
                     && !rev.unclear
                     && rev.last.as_deref() == Some(&expected_front(expect))
-                    && Some((rev.source, rev.changes)) == picture.watch
+                    && Some(rev.picture_watch()) == picture.watch
             });
         if !watched
             || !matches!(expect, Expect::App(_))

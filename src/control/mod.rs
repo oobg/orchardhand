@@ -294,6 +294,8 @@ pub enum UnclearKind {
     PagesOnly,
     NoBundle,
     MultiApp,
+    MultiNonapp,
+    MultiUnknownKind,
     Prompt,
     ListenerConflict,
     ReadChanged,
@@ -310,6 +312,8 @@ impl Front {
                 Some(
                     UnclearKind::Prompt
                         | UnclearKind::MultiApp
+                        | UnclearKind::MultiNonapp
+                        | UnclearKind::MultiUnknownKind
                         | UnclearKind::ListenerConflict
                         | UnclearKind::ReadChanged
                 )
@@ -329,6 +333,8 @@ impl Front {
             "the app changed during the reading" => UnclearKind::ReadChanged,
             s if s.ends_with(", which is not an app") => UnclearKind::NoBundle,
             s if s.ends_with(" processes at once") => UnclearKind::MultiApp,
+            iphone::MULTI_NONAPP => UnclearKind::MultiNonapp,
+            iphone::MULTI_UNKNOWN_KIND => UnclearKind::MultiUnknownKind,
             _ => UnclearKind::Other,
         })
     }
@@ -627,6 +633,9 @@ pub struct FrontRevision {
     // can authorize reuse. Ordinary foreground watches leave this unset.
     screen: Option<u64>,
     changes: u64,
+    // Included in changes. Only an independently verified canvas tap can
+    // distinguish a run of duplicate app arrivals from other invalidations.
+    repeated_arrivals: u64,
     // Do not bind a retained picture to a later reconciled app or layout.
     changed_at: Option<Instant>,
     keyboard_changes: u64,
@@ -699,7 +708,31 @@ impl Interruption {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PictureWatch {
+    source: u64,
+    changes: u64,
+    repeated_arrivals: u64,
+}
+
+impl PictureWatch {
+    pub(crate) fn repeats_only(self, old: Self) -> bool {
+        self.source == old.source
+            && self.changes > old.changes
+            && self.changes - old.changes
+                == self.repeated_arrivals.saturating_sub(old.repeated_arrivals)
+    }
+}
+
 impl FrontRevision {
+    fn picture_watch(&self) -> PictureWatch {
+        PictureWatch {
+            source: self.source,
+            changes: self.changes,
+            repeated_arrivals: self.repeated_arrivals,
+        }
+    }
+
     fn epoch(&self) -> (u64, u64, u64) {
         (self.source, self.changes, self.foreground_events)
     }
@@ -797,6 +830,7 @@ impl Default for FrontLog {
             first_beat: None,
             screen: None,
             changes: 0,
+            repeated_arrivals: 0,
             changed_at: None,
             keyboard_changes: 0,
             web_changes: 0,
@@ -943,6 +977,9 @@ impl FrontLog {
         // A repeated foreground notification still invalidates coordinates.
         // It doesn't by itself say the app lost the keyboard.
         if rev.last.as_deref() == Some(front) {
+            if matches!(front, Front::App(_)) && !rev.provisional && !rev.unclear {
+                rev.repeated_arrivals += 1;
+            }
             rev.note_arrival(Some(front));
             rev.invalidate_screen();
         } else {
@@ -965,7 +1002,7 @@ impl FrontLog {
     // Before its first list, repeated answers about the same app are not
     // additional switches. Retain contradictory answers in the history.
     #[cfg(test)]
-    fn answered(&self, answer: Option<&Front>) {
+    pub(crate) fn answered(&self, answer: Option<&Front>) {
         self.answer_at(answer, self.revision().epoch()).unwrap();
     }
 
@@ -3155,7 +3192,7 @@ impl Control {
         self.images.holds(id)
     }
 
-    pub(crate) fn picture_watch(&self, id: ShotId) -> Option<(u64, u64)> {
+    pub(crate) fn picture_watch(&self, id: ShotId) -> Option<PictureWatch> {
         self.images.watch(id)
     }
 

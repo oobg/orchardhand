@@ -402,6 +402,103 @@ async fn device27_silent_canvas_requires_a_live_unchanged_target() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn device548_a_settling_listener_keeps_the_original_canvas_decision() {
+    for case in [
+        "settled",
+        "pending",
+        "repeat",
+        "animated",
+        "slow",
+        "touch",
+        "switch",
+        "lock",
+        "layout",
+        "changed",
+        "expired",
+        "during arm",
+        "turn",
+        "departed",
+    ] {
+        let (phone, folder, log) = on_canvas();
+        let app = Front::App(APP.into());
+        let since = tokio::time::Instant::now();
+        let heard = |moving: bool| {
+            Some(orchardhand::control::Heard {
+                front: app.clone(),
+                since,
+                asked: tokio::time::Instant::now(),
+                moving_since: moving.then_some(since),
+            })
+        };
+        let (news, rx) = tokio::sync::watch::channel(heard(true));
+        phone.at().front_news = Some(rx);
+        let mut session = start(&phone, &folder);
+        phone.at().picture = if case == "animated" {
+            canvas(24, true)
+        } else {
+            labeled_canvas(24, "Pay $80")
+        };
+        if case == "pending" {
+            log.app_state(app.clone(), true, false);
+        }
+        let publish = async {
+            if case == "pending" {
+                sleep(Duration::from_millis(420)).await;
+                log.record(&app);
+                log.reconciled();
+                news.send_replace(heard(true));
+            }
+        };
+        let (screen, ()) = tokio::join!(ask(&mut session, Request::Screen), publish);
+        assert_eq!(screen.outcome, Ending::Ok);
+        sleep(Duration::from_millis(200)).await;
+        if !matches!(case, "settled" | "pending") {
+            log.app_state(app.clone(), true, false);
+            match case {
+                "touch" => log.changed(true),
+                "switch" => log.record(&Front::App(BANK.into())),
+                "lock" => log.record(&Front::Locked),
+                "layout" => log.changed(false),
+                "changed" => phone.at().picture = labeled_canvas(24, "Pay $90"),
+                "departed" => {
+                    log.app_state(app.clone(), false, false);
+                    log.app_state(app.clone(), true, false);
+                }
+                "turn" => {
+                    phone.at().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                }
+                "animated" => {
+                    phone.at().picture = canvas(90, true);
+                    phone.at().next_picture = Some(canvas(180, true));
+                }
+                "during arm" => {
+                    let log = log.clone();
+                    phone.at().during_arm = Some(Box::new(move |_| log.changed(true)));
+                }
+                _ => {}
+            }
+        }
+        log.record(&app);
+        log.reconciled();
+        news.send_replace(heard(false));
+        sleep(Duration::from_millis(2557)).await;
+        if case == "expired" {
+            sleep(Duration::from_secs(58)).await;
+        } else if case == "slow" {
+            sleep(Duration::from_secs(10)).await;
+        }
+        let answer = ask(&mut session, image_dismiss()).await;
+        if matches!(case, "settled" | "pending" | "repeat" | "animated" | "slow") {
+            assert_eq!(answer.outcome, Ending::Sent, "{case} {answer:?}");
+            assert_eq!(phone.taps(), 1);
+        } else {
+            assert_eq!(answer.outcome, Ending::NotSent, "{case} {answer:?}");
+            assert!(phone.at().touches.is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn device27_first_list_on_reconnect_precedes_the_picture() {
     let (phone, folder, _) = on_canvas();
     let mut session = start(&phone, &folder);
@@ -487,6 +584,8 @@ async fn device27_unclear_timing_exposes_only_a_fixed_reason() {
         ),
         ("the app changed during the reading", "read_changed"),
         ("2 processes at once", "multi_app"),
+        ("multiple processes including a non-app", "multi_nonapp"),
+        ("multiple processes of unknown kind", "multi_unknown_kind"),
         ("private.value, which is not an app", "no_bundle"),
         (Asks::Something.as_str(), "prompt"),
     ] {
@@ -501,7 +600,7 @@ async fn device27_unclear_timing_exposes_only_a_fixed_reason() {
         let timing = serde_json::json!(answer.skips);
         assert_eq!(timing["unclear_kind"], code);
         assert!(!timing.to_string().contains(why));
-        if matches!(code, "prompt" | "multi_app") {
+        if code == "prompt" || code.starts_with("multi_") {
             assert_eq!(timing["front_unclear"], 1);
         }
     }

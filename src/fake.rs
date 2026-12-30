@@ -780,6 +780,10 @@ impl Device for Fake {
             if matches!(front, Front::App(_))
                 && let Some(sample) = state.launch_samples.pop_front()
             {
+                // Mirror the direct process service's history during a launch.
+                if state.pending_keypad_list && sample == Ok(Front::Home) {
+                    state.log.answered(Some(&Front::Home));
+                }
                 return sample;
             }
             #[cfg(test)]

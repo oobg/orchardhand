@@ -4,7 +4,7 @@
 //! Only a sanitized public snapshot may be delivered again.
 
 use super::*;
-use crate::control::{Heard, Refresh};
+use crate::control::{Heard, PictureWatch, Refresh};
 
 /// Let a burst drain and the screen settle. This is a one-shot deadline,
 /// never rearmed by a heartbeat or by completing the background read.
@@ -122,7 +122,7 @@ impl Image {
 pub(in crate::control) struct Images(Arc<std::sync::Mutex<std::sync::Weak<Image>>>);
 
 impl Images {
-    pub(in crate::control) fn watch(&self, id: ShotId) -> Option<(u64, u64)> {
+    pub(in crate::control) fn watch(&self, id: ShotId) -> Option<PictureWatch> {
         let current = self.0.lock().unwrap().upgrade()?;
         current.picture.watch.filter(|_| current.picture.id == id)
     }
@@ -186,7 +186,7 @@ impl Reader {
         asked: Instant,
         way: Option<Orientation>,
         aspect: Option<f64>,
-        watch: Option<(u64, u64)>,
+        watch: Option<PictureWatch>,
     ) -> Shot {
         self.state.checked_at = Some(asked);
         self.captures += 1;
@@ -372,9 +372,35 @@ impl<C: Connect> Worker<C> {
                 // caller's own scan. It is not a second app launch.
                 if plan.front.is_some() || plan.due.is_none() {
                     self.reader.state.ax = None;
-                    self.reader.state.image = None;
                     self.button = None;
-                    plan.due = Some(Instant::now() + DRAWN);
+                    // Moving and settled publications can describe the same
+                    // picture. Keep the original watch and deadline, even if
+                    // its matching process list has yet to arrive.
+                    let keep = plan.due.is_some()
+                        && plan
+                            .front
+                            .as_ref()
+                            .zip(now.as_ref())
+                            .is_some_and(|(old, new)| {
+                                old.front == new.front
+                                    && old.since == new.since
+                                    && matches!(new.front, Front::App(_))
+                            })
+                        && self
+                            .reader
+                            .state
+                            .image
+                            .as_ref()
+                            .and_then(|i| i.picture.watch)
+                            .zip(self.device.as_ref().and_then(Device::front_revision))
+                            .is_some_and(|(old, rev)| {
+                                let current = rev.picture_watch();
+                                current == old || current.repeats_only(old)
+                            });
+                    if !keep {
+                        self.reader.state.image = None;
+                        plan.due = Some(Instant::now() + DRAWN);
+                    }
                 }
                 plan.front = now;
             }
@@ -617,9 +643,8 @@ impl<C: Connect> Worker<C> {
         Some(rev)
     }
 
-    pub(super) fn picture_watch(&self) -> Option<(u64, u64)> {
-        let rev = self.picture_revision()?;
-        Some((rev.source, rev.changes))
+    pub(super) fn picture_watch(&self) -> Option<PictureWatch> {
+        Some(self.picture_revision()?.picture_watch())
     }
 
     fn picture_note(&mut self, stage: &'static str) {
@@ -638,6 +663,7 @@ impl<C: Connect> Worker<C> {
 
     async fn take_picture(&mut self, wait: Duration, retry: bool) -> Result<Shot, Reason> {
         self.may_show()?;
+        let until = Instant::now() + self.limits.settle.min(FIRST_NEWS);
         if self.reader.managed
             && let Some(device) = &mut self.device
         {
@@ -648,11 +674,47 @@ impl<C: Connect> Worker<C> {
                 // On reconnect the first process list can land during the
                 // final pre-down query and advance the dispatch epoch. Take
                 // the picture after reconciliation, never rebase a tap.
-                let budget = self.limits.settle.min(FIRST_NEWS);
-                if let Ok(Ok(first)) = timeout(budget, fronts.wait_for(Option::is_some)).await
+                if let Ok(Ok(first)) =
+                    tokio::time::timeout_at(until, fronts.wait_for(Option::is_some)).await
                     && let Some(heard) = first.as_ref()
                 {
                     self.may_be_shown(heard.front.clone())?;
+                }
+            }
+        }
+        // A moving publication can precede the replacement process list.
+        // Let it bind the watch before requesting pixels, never afterwards.
+        if retry
+            && let Some(mut fronts) = self.device.as_mut().and_then(Device::fronts)
+            && fronts
+                .borrow_and_update()
+                .as_ref()
+                .is_some_and(|h| h.moving_since.is_some())
+            && let Some(pending) = self.device.as_ref().and_then(Device::front_revision)
+            && pending.tracks_app
+            && pending.screen.is_none()
+            && !pending.unclear
+            && !pending.provisional
+            && matches!(pending.last.as_deref(), Some(Front::App(_)))
+        {
+            let original = pending.epoch();
+            while Instant::now() < until {
+                self.still_wanted()?;
+                match tokio::time::timeout_at(until, fronts.changed()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return Err(Reason::ScreenMoved),
+                    Err(_) => break,
+                }
+                let current = self
+                    .device
+                    .as_ref()
+                    .and_then(Device::front_revision)
+                    .ok_or(Reason::ScreenMoved)?;
+                if current.epoch() != original {
+                    return Err(Reason::ScreenMoved);
+                }
+                if current.screen.is_some() {
+                    break;
                 }
             }
         }

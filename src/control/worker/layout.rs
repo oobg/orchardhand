@@ -420,8 +420,8 @@ impl<C: Connect> Worker<C> {
                     break;
                 };
                 result = answer;
-                // An arrival notification can beat the process list. Only
-                // the original Home launch can explain that discrepancy.
+                // The launch notification can beat a direct list. Retry
+                // only while the original listener still covers the launch.
                 if !matches!(
                     result,
                     Err(Reason::WrongApp {

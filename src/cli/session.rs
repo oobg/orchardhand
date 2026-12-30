@@ -106,7 +106,7 @@ enum Query {
 struct Seen {
     name: String,
     shot: ShotId,
-    watch: Option<(u64, u64)>,
+    watch: Option<control::PictureWatch>,
     orientation: Option<control::tree::Orientation>,
     front: Front,
     png: Arc<[u8]>,
@@ -2282,15 +2282,25 @@ impl Session {
         let orientation = seen.orientation;
         let watch = seen.watch;
         let check = |shot: &Shot| {
-            if watch.is_some() && self.control.picture_watch(shot.id) != watch {
-                return Err(Why::from(&Reason::MayBeCovered));
+            self.still_permitted()?;
+            let current = self.control.picture_watch(shot.id);
+            if watch.is_none() || current == watch {
+                return Ok(false);
             }
-            self.still_permitted().map(|_| ())
+            if single
+                && !seen.is_used
+                && current
+                    .zip(watch)
+                    .is_some_and(|(new, old)| new.repeats_only(old))
+            {
+                return Ok(true);
+            }
+            Err(Why::from(&Reason::MayBeCovered))
         };
         let target = points.first().copied();
         let compared = async {
             let mut shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
-            check(&shot)?;
+            let repeated = check(&shot)?;
             tokio::task::spawn_blocking(move || {
                 let mut pair = None;
                 let alike = (orientation == shot.orientation).then(|| {
@@ -2307,7 +2317,7 @@ impl Session {
                         picture::is_alike(&before, &shot.png, &points)
                     }
                 });
-                (alike, shot, pair)
+                (alike, shot, pair, repeated)
             })
             .await
             .map_err(|e| {
@@ -2317,7 +2327,7 @@ impl Session {
                 )
             })
         };
-        let (alike, mut shot, pair) = timer.time("compare screen", compared).await?;
+        let (alike, mut shot, pair, repeated) = timer.time("compare screen", compared).await?;
         let Some(alike) = alike else {
             let reason = control::tree::Orientation::for_input(shot.orientation)
                 .err()
@@ -2351,6 +2361,9 @@ impl Session {
         self.is_fresh(seen)?;
         seen.shot = shot.id;
         self.still_permitted()?;
+        if alike && repeated {
+            return Ok(Some(seen.png.clone()));
+        }
         Ok(canvas_only.then(|| shot.png.into()))
     }
 

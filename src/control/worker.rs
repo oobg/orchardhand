@@ -4294,7 +4294,22 @@ impl<C: Connect> Worker<C> {
             let picture = self.named.as_mut().ok_or(Reason::MayBeCovered)?;
             picture.asked = picture.asked.min(decision.delivered_at);
         }
-        let canvas_only = decision.as_ref().is_some_and(|d| d.canvas.is_some());
+        let mut canvas_only = decision.as_ref().is_some_and(|d| d.canvas.is_some());
+        // Before selecting a single point, a reconciled repeat of this
+        // app can qualify for a fresh canvas proof against the original
+        // pixels. Never forgive a change during the proof or during input.
+        if decision.is_some()
+            && tap.press == Press::Once
+            && self.tracks.batch.is_none()
+            && matches!(tap.target, Target::Point(_))
+            && matches!(expect, Expect::App(_))
+            && let Some(current) = self.picture_watch()
+            && let Some(picture) = &mut self.named
+            && picture.watch.is_some_and(|old| current.repeats_only(old))
+        {
+            picture.watch = Some(current);
+            canvas_only = true;
+        }
         let (point, before) = match &tap.target {
             Target::Element(selector) => {
                 let (screen, mark) = match found {
