@@ -168,26 +168,35 @@ impl FrontState {
             // post-scan check, or a pre-contact sample to delivery.
             tokio::task::yield_now().await;
             let asked = Instant::now();
-            let answer = questions
+            let front = questions
                 .ask(move |q| {
                     dispatch.store(true, Ordering::Release);
                     Box::pin(async move { q.front(&sample).await })
                 })
-                .await;
+                .await
+                .inspect_err(|_| {
+                    // A failed question can invalidate its own revision. A
+                    // newer notification cannot turn a lost link into a retry.
+                    if epoch.check().is_ok()
+                        && let (Some(log), Some(start)) = (&epoch.log, revision)
+                    {
+                        log.answer_at(None, start);
+                    }
+                })?;
             // The service runs on a separate task. Check again when
             // publishing to callers and the listener after that handoff.
             epoch.check()?;
             if let (Some(log), Some(start)) = (&epoch.log, revision) {
                 let now = log
-                    .answer_at(answer.as_ref().ok(), start)
+                    .answer_at(Some(&front), start)
                     .ok_or(Fault::ForegroundChanged)?;
                 epoch.revision = Some(now.epoch());
-                if let Ok(front @ (Front::App(_) | Front::Home)) = &answer
+                if matches!(front, Front::App(_) | Front::Home)
                     && let Some(layout) = now.screen
                     && revision == Some((now.source, layout, now.foreground_events))
                     && !now.unclear
                     && !now.provisional
-                    && now.last.as_deref() == Some(front)
+                    && now.last.as_deref() == Some(&front)
                 {
                     *recent.lock().unwrap_or_else(PoisonError::into_inner) = Some(Verified {
                         asked,
@@ -197,10 +206,10 @@ impl FrontState {
                     });
                 }
             }
-            if let (Some(slot), Ok(front)) = (after_end, &answer) {
+            if let Some(slot) = after_end {
                 let _ = slot.set((asked, front.clone()));
             }
-            answer.map(|front| (front, epoch))
+            Ok((front, epoch))
         });
         let answer = query.shared();
         self.pending = answer.downgrade().map(|answer| Flight {

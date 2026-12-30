@@ -1368,6 +1368,14 @@ fn watched_launch() -> Shared {
 
 #[tokio::test(start_paused = true)]
 async fn a_warm_calculator_batch_and_home_outlast_a_burst_of_notifications() {
+    for launch in 2..=4 {
+        for home in 2..=4 {
+            warm_calculator_batch_and_home(launch, home).await;
+        }
+    }
+}
+
+async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) {
     use orchardhand::cli::calls::{Calls, Measured};
 
     let ms = Duration::from_millis;
@@ -1411,7 +1419,12 @@ async fn a_warm_calculator_batch_and_home_outlast_a_burst_of_notifications() {
     let transition = |front: Front| async {
         sleep(ms(300)).await;
         let began = Instant::now();
-        for _ in 0..4 {
+        let count = if front == Front::Home {
+            home_count
+        } else {
+            launch_count
+        };
+        for _ in 0..count {
             {
                 let p = at(&phone);
                 assert_eq!(p.front, front);

@@ -447,36 +447,79 @@ impl<C: Connect> Worker<C> {
     }
 }
 
+#[cfg(test)]
+use crate::control::iphone::synthetic::{CALC, Phone};
+
+#[cfg(test)]
+async fn monitored_input(mut phone: Phone) -> Worker<Phone> {
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    device.resume_screen_events();
+    device
+        .fronts()
+        .unwrap()
+        .wait_for(Option::is_some)
+        .await
+        .unwrap();
+    let mut worker = Worker::new(
+        phone,
+        Limits::default(),
+        watch::Sender::new(Link::Connecting),
+        watch::channel(false).1,
+        Arc::new(Mutex::new(true)),
+        Arc::new(Hub::new()),
+    );
+    worker.device = Some(device);
+    worker.deadline = Instant::now() + Duration::from_secs(10);
+    sleep(Duration::from_millis(1)).await;
+    worker.begin_input();
+    worker
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_foreground_notification_cannot_hide_a_lost_tunnel_on_retry() {
+    let ms = Duration::from_millis;
+    let phone = Phone::new(None);
+    let mut worker = monitored_input(phone.clone()).await;
+    // Losing the reused socket and its replacement yields Slow. The worker's
+    // retry then loses the entire tunnel just after the listener settles.
+    phone.drop_lists_after([ms(100), ms(100), ms(2054)]);
+    let began = Instant::now();
+    let cut = async {
+        sleep(ms(600)).await;
+        assert_eq!(phone.counts().asks, 2);
+        assert_eq!(phone.counts().lists, 4);
+        phone.answer_calculator();
+        phone.change(3, CALC, 8);
+        tokio::time::sleep_until(began + ms(2250)).await;
+        phone.disconnect();
+    };
+    let expect = Expect::App(CALC.into());
+    let (result, ()) = tokio::join!(worker.aftermath(&expect, None, After::Front), cut);
+    let report = worker.conclude(result);
+    assert_eq!(
+        report.outcome,
+        Outcome::Unknown,
+        "{:?} {report:?}",
+        began.elapsed()
+    );
+    assert!(
+        matches!(report.reason, Some(Reason::Phone(Fault::Lost(_)))),
+        "{report:?}"
+    );
+    assert_eq!(began.elapsed(), ms(2254));
+    assert_eq!(phone.counts().asks, 2);
+    assert!(worker.device.is_none());
+}
+
 #[tokio::test(start_paused = true)]
 async fn slow_questions_cross_successive_foreground_notifications() {
-    use crate::control::iphone::synthetic::{CALC, Phone};
-
     let ms = Duration::from_millis;
     for home in [false, true] {
         // The last case keeps moving past the settling deadline.
         for count in [2, 3, 4, 6] {
-            let mut phone = Phone::new(home.then_some(CALC));
-            let mut device = phone.connect(&|_| {}).await.unwrap();
-            device.resume_screen_events();
-            device
-                .fronts()
-                .unwrap()
-                .wait_for(Option::is_some)
-                .await
-                .unwrap();
+            let phone = Phone::new(home.then_some(CALC));
+            let mut worker = monitored_input(phone.clone()).await;
             phone.delay_lists(ms(1030));
-            let mut worker = Worker::new(
-                phone.clone(),
-                Limits::default(),
-                watch::Sender::new(Link::Connecting),
-                watch::channel(false).1,
-                Arc::new(Mutex::new(true)),
-                Arc::new(Hub::new()),
-            );
-            worker.device = Some(device);
-            worker.deadline = Instant::now() + ms(10000);
-            sleep(ms(1)).await;
-            worker.begin_input();
             let events = async {
                 sleep(ms(300)).await;
                 assert_eq!(phone.counts().asks, 1);

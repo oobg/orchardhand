@@ -65,6 +65,7 @@ struct State {
     locked: bool,
     refuse: bool,
     list_delay: Duration,
+    dropped_lists: std::collections::VecDeque<Duration>,
     release: Option<oneshot::Receiver<()>>,
     stop_gate: Option<StopGate>,
     display_gate: Option<oneshot::Receiver<()>>,
@@ -93,6 +94,7 @@ impl Phone {
                 locked: false,
                 refuse: false,
                 list_delay: Duration::ZERO,
+                dropped_lists: Default::default(),
                 release: None,
                 stop_gate: None,
                 display_gate: None,
@@ -124,6 +126,12 @@ impl Phone {
     }
     pub fn delay_lists(&self, delay: Duration) {
         self.0.state.lock().unwrap().list_delay = delay;
+    }
+    pub fn drop_lists_after(&self, delays: impl IntoIterator<Item = Duration>) {
+        self.0.state.lock().unwrap().dropped_lists.extend(delays);
+    }
+    pub fn disconnect(&self) {
+        self.0.state.lock().unwrap().tunnel.take();
     }
     pub fn answer_calculator(&self) {
         self.0.state.lock().unwrap().app = Some(CALC);
@@ -463,10 +471,14 @@ pub(super) fn processes(phone: Phone) -> Socket {
             }
             let body = if channel {
                 phone.count(|c| c.lists += 1);
-                let (app, delay) = {
-                    let state = phone.0.state.lock().unwrap();
-                    (state.app, state.list_delay)
+                let (app, delay, drop_after) = {
+                    let mut state = phone.0.state.lock().unwrap();
+                    (state.app, state.list_delay, state.dropped_lists.pop_front())
                 };
+                if let Some(after) = drop_after {
+                    tokio::time::sleep(after).await;
+                    break;
+                }
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
