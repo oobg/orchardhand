@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     cli::times::LayoutFile,
-    control::{FrontRevision, Step},
+    control::{Batch, FrontRevision, Step},
     elements::{self, CALCULATOR},
 };
 use serde::{Deserialize, Serialize};
@@ -223,9 +223,9 @@ impl Cache {
         scope: Option<u64>,
         file: Option<LayoutFile>,
         blocked: &[String],
-        sequence: bool,
+        sequence: Option<&Batch>,
     ) {
-        self.sequence = sequence;
+        self.sequence = sequence.is_some();
         if self.scope != scope || scope.is_none() || file.is_none() {
             self.known = None;
         }
@@ -238,6 +238,16 @@ impl Cache {
         if blocked.iter().any(|id| id.eq_ignore_ascii_case(CALCULATOR)) {
             self.invalidate();
             self.file = None;
+        } else if let Some(batch) = sequence {
+            // Only Calculator sequences can validate or discard its saved pad.
+            let calculator = match batch.steps.first() {
+                Some(Step::Open(app)) => app.app == CALCULATOR,
+                _ => matches!(&batch.expect, Some(Expect::App(id)) if id == CALCULATOR),
+            };
+            if !calculator {
+                self.known = None;
+                self.file = None;
+            }
         }
     }
 

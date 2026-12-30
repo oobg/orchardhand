@@ -493,6 +493,37 @@ fn open_sum() -> Batch {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn taps_in_another_app_preserve_the_saved_calculator_pad() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    run(&control, &calls, true).await;
+    let path = store.dir().join("fixed-layout.json");
+    let saved = fs::read(&path).unwrap();
+    phone.show(Front::Home);
+    sleep(60 * MS).await;
+    let mut tree = keyboard();
+    tree.app_name = Some("Orchard".into());
+    tree.elements.truncate(1);
+    tree.elements[0].name = Some("Apples".into());
+    phone.shows(tree);
+    let mut batch = open_sum();
+    batch.steps.truncate(1);
+    batch.steps.push(Step::TapRead {
+        pick: elements::picker_for_cli(Wanted::Named(Named::only("Apples".into(), None)))
+            .0
+            .for_reader("cli"),
+        press: Press::Once,
+    });
+    let Step::Open(app) = &mut batch.steps[0] else {
+        unreachable!()
+    };
+    app.app = "com.example.orchard".into();
+    let report = control.tap_sequence(batch).await;
+    assert_eq!(report.done.len(), 2, "{report:?}");
+    assert_eq!(fs::read(path).unwrap(), saved);
+}
+
 async fn run(control: &Control, calls: &Calls, cold: bool) {
     let began = Instant::now();
     calls.clear();

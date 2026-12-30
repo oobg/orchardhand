@@ -1329,7 +1329,10 @@ impl<C: Connect> Worker<C> {
                 job.learning,
                 job.layouts,
                 job.ask.protected_apps(&self.keep_out),
-                matches!(job.ask, Ask::Batch(_, _, true, _)),
+                match &job.ask {
+                    Ask::Batch(batch, _, true, _) => Some(batch),
+                    _ => None,
+                },
             );
         }
         let was_unsure = self.look_after.is_some();

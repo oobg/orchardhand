@@ -587,6 +587,54 @@ async fn foreground_callers_share_dispatch_but_not_a_previous_sample() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn unclear_heartbeats_allow_a_slow_direct_answer_but_not_a_switch() {
+    for target in [
+        Front::Home,
+        Front::App(CALC.into()),
+        Front::Locked,
+        Front::App(SECRET.into()),
+    ] {
+        let mut phone = Phone::new(Some(CALC));
+        let mut device = phone.connect(&|_| {}).await.unwrap();
+        device.protect_apps(&[SECRET.into()]);
+        device.resume_screen_events();
+        let mut heard = device.fronts().unwrap();
+        heard.wait_for(Option::is_some).await.unwrap();
+        phone.change(4, OTHER, 8);
+        heard
+            .wait_for(|h| {
+                h.as_ref()
+                    .is_some_and(|h| matches!(h.front, Front::Unclear(_)))
+            })
+            .await
+            .unwrap();
+        phone.delay_lists(Duration::from_millis(600));
+        if target == Front::Home {
+            phone.answer_home();
+        }
+        let began = Instant::now();
+        let answer = device.ask_front();
+        let interrupt = async {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            match &target {
+                Front::Locked => phone.locked(),
+                Front::App(id) if id == SECRET => phone.change(5, SECRET, 8),
+                _ => (),
+            }
+        };
+        let (result, ()) = tokio::join!(answer, interrupt);
+        if matches!(&target, Front::App(id) if id == SECRET) || target == Front::Locked {
+            assert_eq!(result, Err(Fault::ForegroundChanged));
+        } else {
+            assert_eq!(result, Ok(target));
+        }
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert_eq!(phone.counts().input, 0);
+        device.release().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn interrupted_shared_foreground_discards_both_waiters() {
     for delay in [30, 1030] {
         for case in ["protected", "locked", "touch", "unclear"] {

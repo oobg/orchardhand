@@ -889,6 +889,11 @@ impl FrontLog {
         revision.provisional = source == Publication::Provisional;
         let unclear = matches!(front, Front::Unclear(_));
         if unclear && source == Publication::Cached && front.asks().is_none() {
+            // Raw notifications already invalidate independently. A heartbeat
+            // repeating the same uncertainty must let a direct query finish.
+            if revision.unclear {
+                return;
+            }
             // Only a cached aggregate has already accounted for each raw
             // event. An unclear full list can hide an unannounced second app.
             revision.note(None);

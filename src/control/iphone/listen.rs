@@ -408,6 +408,8 @@ impl<A: Ask> Session<'_, A> {
         let mut listing: Option<Answer<Option<HashMap<i64, Shown>>>> = None;
         let mut changes_before = 0;
         let mut list_asked = KeyboardOrder::default();
+        let mut retry = BEAT;
+        let mut unresolved = None;
         let mut on_since = None;
         let mut beat_at = Instant::now();
         loop {
@@ -461,9 +463,20 @@ impl<A: Ask> Session<'_, A> {
                     ask.emoji_keyboard(list_asked, EmojiUpdate::listed(&list));
                     // Otherwise nobody knows which of the two is newer.
                     if self.changes == changes_before {
-                        self.shown = Some(list);
-                        self.tell(Publication::List);
-                        self.log.reconciled();
+                        let rev = self.log.revision();
+                        // Keep the epoch only for an identical unresolved list
+                        // with no intervening notification.
+                        if !rev.unclear || rev.screen.is_none() || self.shown.as_ref() != Some(&list) {
+                            self.shown = Some(list);
+                            self.tell(Publication::List);
+                            self.log.reconciled();
+                        }
+                        if self.log.revision().unclear {
+                            if unresolved.is_some() {
+                                retry = (retry * 2).min(COMPARE);
+                            }
+                            unresolved = Some(Instant::now());
+                        }
                     }
                 }
                 Some(request) = self.incoming.recv() => {
@@ -532,13 +545,21 @@ impl<A: Ask> Session<'_, A> {
                 };
                 // Trust an uninterrupted baseline until an event or gap.
                 // A silent switch can therefore outlive a healthy heartbeat.
-                let missing = !self.locked && self.log.revision().screen.is_none();
-                let is_due = missing && calm_from <= now;
+                let rev = self.log.revision();
+                if !rev.unclear || self.changes != changes_before {
+                    retry = BEAT;
+                    unresolved = None;
+                }
+                let missing = !self.locked && (rev.screen.is_none() || rev.unclear);
+                let is_due =
+                    missing && calm_from <= now && unresolved.is_none_or(|at| at + retry <= now);
                 // A list from an input is as good, and saves the next input a wait.
                 if listing.is_none()
                     && missing
                     && (is_due || self.arrival.is_some())
                     && let Some((asked, list)) = ask.last_list()
+                    && unresolved.is_none_or(|at| asked >= at)
+                    && (!rev.unclear || !matches!(ask.front(&list), Front::Unclear(_)))
                     && asked + COMPARE > now
                     && (asked >= calm_from
                         || (asked >= on_since
@@ -1801,6 +1822,29 @@ mod tests {
         sleep(AFTER_CHANGE + BEAT * 2).await;
         assert!(matches!(s.front(), Front::Unclear(_)));
         assert!(s.listener.revision().last_interruption > after.app_changes);
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unclear_lists_back_off_and_recover_without_an_app_event() {
+        let s = start(Answers {
+            list: HashMap::from([
+                (1, shown("SpringBoard", HOME_SCREEN)),
+                (3, shown("Notes", NOTES)),
+                (4, shown("Web", WEB)),
+            ]),
+            ..Answers::default()
+        });
+        sleep(BEAT).await;
+        assert!(matches!(s.front(), Front::Unclear(_)));
+        let epoch = s.listener.revision().epoch();
+        sleep(BEAT * 6).await;
+        assert_eq!(s.listener.revision().epoch(), epoch);
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 3);
+        s.phone.0.lock().unwrap().list.remove(&4);
+        sleep(BEAT * 6).await;
+        assert_eq!(s.front(), app(NOTES));
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 4);
         s.listener.stop().await;
     }
 
