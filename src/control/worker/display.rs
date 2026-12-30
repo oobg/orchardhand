@@ -4,8 +4,25 @@
 use super::*;
 use crate::elements::{CALCULATOR, calculator_key};
 
+// A learned row has no handle. Only for an explicit --read, overlap a
+// quick handle scan with the remaining taps. No result text from this scan
+// is returned. Dropping a stopped row also cancels the reading.
+pub(super) struct Pending {
+    view: snapshot::View,
+    began: Instant,
+    how: Read,
+    task: tokio::task::JoinHandle<Result<RawTree, Unread>>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 pub(super) struct Display {
     handle: Vec<u8>,
+    clear: Option<snapshot::Clear>,
     view: snapshot::View,
     how: Read,
     began: Instant,
@@ -16,12 +33,12 @@ pub(super) struct Display {
 
 impl Display {
     pub(super) fn from_pad(
-        shown: &Shown,
+        tree: &Tree,
+        began: Instant,
         keys: &[tree::Element],
         view: snapshot::View,
         how: &Read,
     ) -> Option<Self> {
-        let tree = &shown.tree;
         if !tree.is_known_screen()
             || tree.repeats_withheld
             || !matches!(&view.front, Front::App(id) if id == CALCULATOR)
@@ -33,15 +50,18 @@ impl Display {
         {
             return None;
         }
-        // Quick scans omit identifiers. Only nominate the unique plain,
-        // blank display above the keys. The reply must identify it afresh.
-        let mut blank = tree.elements.iter().filter(|e| {
+        // Some first dumps already include the identifier or a localized
+        // numeric value. Never use that value as the result.
+        let mut candidates = tree.elements.iter().filter(|e| {
             e.raw.bits == [33]
-                && e.name.as_deref().is_none_or(str::is_empty)
-                && e.value.is_none()
-                && e.identifier.is_none()
+                && [&e.name, &e.value]
+                    .into_iter()
+                    .all(|field| field.as_deref().is_none_or(|s| s.is_empty() || numeric(s)))
+                && e.identifier
+                    .as_deref()
+                    .is_none_or(|s| s.is_empty() || numeric_identifier(s))
         });
-        let display = blank.next()?;
+        let display = candidates.next()?;
         let frame = display.frame?;
         if !keys.iter().all(|key| calculator_key(tree, key))
             || frame.width <= 0.
@@ -53,14 +73,17 @@ impl Display {
             return None;
         }
         Some(Self {
+            clear: None,
             handle: display
                 .handle
                 .as_ref()
-                .filter(|h| h.len() <= 4096 && blank.next().is_none() && display.unique_focus(tree))
+                .filter(|h| {
+                    h.len() <= 4096 && candidates.next().is_none() && display.unique_focus(tree)
+                })
                 .cloned()?,
             view,
             how: how.clone(),
-            began: shown.began,
+            began,
             way: tree.screen.direction().ok()?,
             size: (tree.screen.width?, tree.screen.height?),
             name: match tree.app.name.as_deref()? {
@@ -78,6 +101,10 @@ fn numeric_identifier(id: &str) -> bool {
     let Some(value) = id.strip_prefix("StandardInputView;value:") else {
         return false;
     };
+    numeric(value)
+}
+
+fn numeric(value: &str) -> bool {
     let value = value.strip_prefix(['-', '−']).unwrap_or(value);
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let (integer, fraction) = value.split_once('.').unwrap_or((value, "0"));
@@ -91,6 +118,97 @@ fn numeric_identifier(id: &str) -> bool {
 }
 
 impl<C: Connect> Worker<C> {
+    pub(super) fn begin_display_scan(&mut self, reader: &str) -> Option<Box<Pending>> {
+        let view = self.monitored()?;
+        if self.prepared_view.as_ref() != Some(&view)
+            || self.screen_blocked()
+            || self.reader.verify_front
+            || self.may_show().is_err()
+        {
+            return None;
+        }
+        let began = Instant::now();
+        let reading = self.start_reading(true).ok()?;
+        let limit = self.limits.read;
+        Some(Box::new(Pending {
+            view,
+            began,
+            how: Read {
+                reader: reader.into(),
+                keep_out: self.keep_out.clone(),
+                quick: true,
+                ..Read::default()
+            },
+            task: tokio::spawn(async move {
+                timeout(limit, reading)
+                    .await
+                    .unwrap_or(Err(Unread::NoData(limit)))
+            }),
+        }))
+    }
+
+    pub(super) async fn finish_display_scan(
+        &mut self,
+        end: &mut SequenceEnd,
+        mut reading: Box<Pending>,
+    ) -> Result<Option<Box<Display>>, Unread> {
+        let raw = tokio::select! {
+            biased;
+            () = over(self.turn.clone(), self.closing.clone()) => return Err(Unread::Refused(Reason::Interrupted)),
+            answer = &mut reading.task => answer.map_err(|_| Unread::Refused(Reason::Interrupted))??,
+        };
+        if !raw.has_ended {
+            return Err(Unread::CleanupUnconfirmed);
+        }
+        self.check_sequence_end(end, true)?;
+        if end.view.as_ref() != Some(&reading.view)
+            || self.protected_root(&raw)
+            || raw.app_mark() != end.app_mark
+            || raw.orientation != end.way
+            || self
+                .trusted_root(&reading.view)
+                .is_some_and(|mark| mark != end.app_mark)
+        {
+            self.block_screen();
+            return Err(Unread::Refused(Reason::ScreenMoved));
+        }
+        let pad = Tree::new(raw, true, Some(&reading.view.front));
+        if !self.reader.state.layouts.matches_pad(&pad) {
+            self.reader.state.layouts.invalidate();
+            return Ok(None);
+        }
+        // The reconciled launch and the same listener cover this entire
+        // dump. The final identifier still needs an independent closing list.
+        let keys: Vec<_> = pad
+            .elements
+            .iter()
+            .filter(|e| calculator_key(&pad, e))
+            .cloned()
+            .collect();
+        let display = self.display_from_pad(
+            &pad,
+            reading.began,
+            &keys,
+            reading.view.clone(),
+            &reading.how,
+        );
+        self.app_label = Some((reading.view.source, reading.view.app_changes, end.app_mark));
+        Ok(display)
+    }
+
+    pub(super) fn display_from_pad(
+        &mut self,
+        tree: &Tree,
+        began: Instant,
+        keys: &[tree::Element],
+        view: snapshot::View,
+        how: &Read,
+    ) -> Option<Box<Display>> {
+        let mut display = Display::from_pad(tree, began, keys, view, how)?;
+        display.clear = self.clear_evidence(tree);
+        Some(Box::new(display))
+    }
+
     // Neither a display identifier nor a matching AX root identifies the bundle.
     // Ask once, independently of the listener. AX samples orientation at the
     // start of a dump, so check again alongside the closing process list.
@@ -202,6 +320,10 @@ impl<C: Connect> Worker<C> {
             self.block_screen();
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
-        Ok(Some((Tree::new(raw, false, Some(&front)), Some(front))))
+        let result = Tree::new(raw, false, Some(&front));
+        if let Some(clear) = display.clear {
+            self.offer_clear(clear, &result, how, display.view, began);
+        }
+        Ok(Some((result, Some(front))))
     }
 }

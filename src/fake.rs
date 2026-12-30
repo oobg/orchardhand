@@ -154,6 +154,8 @@ struct State {
     pending_keypad_list: bool,
     #[cfg(test)]
     frozen_frame: Option<tokio::time::Instant>,
+    #[cfg(test)]
+    dated_video: Option<tokio::time::Instant>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
     log: crate::control::FrontLog,
@@ -241,6 +243,8 @@ impl Default for Fake {
             pending_keypad_list: false,
             #[cfg(test)]
             frozen_frame: None,
+            #[cfg(test)]
+            dated_video: None,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -747,6 +751,18 @@ impl Device for Fake {
         })
     }
 
+    #[cfg(test)]
+    fn confirm_front(&mut self) -> Asking {
+        if self.state().dated_video.is_none() {
+            return self.ask_front();
+        }
+        let phone = self.clone();
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            Ok(phone.state().front.clone())
+        })
+    }
+
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
     }
@@ -765,6 +781,24 @@ impl Device for Fake {
                 .as_ref()
                 .map_or(Some(Orientation::Portrait), |tree| tree.orientation)
         })
+    }
+
+    #[cfg(test)]
+    async fn element_identifier(&mut self, handle: &[u8]) -> Option<String> {
+        let state = self.state();
+        state
+            .tree
+            .as_ref()?
+            .elements
+            .iter()
+            .find(|e| e.handle.as_deref() == Some(handle))?
+            .identifier
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn video_span(&self) -> Option<(tokio::time::Instant, tokio::time::Instant)> {
+        Some((self.state().dated_video?, tokio::time::Instant::now()))
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {

@@ -3,8 +3,19 @@
 
 use super::*;
 
+// The isolated reply is never a reusable screen. Only a previously
+// identified All Clear with unchanged keypad pixels can be offered once.
+pub(super) struct Clear {
+    pad: Tree,
+    top: f64,
+    pixels: seen::FrameMark,
+    reported: bool,
+}
+
 pub(super) struct Button {
     pub screen: Snapshot,
+    pub(super) clear_only: bool,
+    pub(super) stationary: bool,
     /// None before the first tap on a screen delivered to this reader.
     pub id: Option<String>,
     /// A frame from before selection cannot authorize the first contact
@@ -77,8 +88,8 @@ fn public_copy(tree: &Tree) -> Option<Tree> {
 
 impl Button {
     /// Only a delivered result can attest to AC after the last digit.
-    /// map_ready has checked a new portrait frame after selection. The
-    /// same picture, stream and listener are checked through dispatch.
+    /// Both the moving and stationary paths check the same picture,
+    /// stream and listener through dispatch.
     pub(super) fn result_clear(&self) -> Option<layout::Contact> {
         let tree = &self.screen.tree;
         let bounds = self.screen.result_bounds?;
@@ -94,8 +105,10 @@ impl Button {
             screen: tree.screen.clone(),
             frame: self.screen.frame?,
             after: self.selected_at?,
-            until: self.selected_at? + Duration::from_millis(60),
+            until: self.selected_at?
+                + Duration::from_millis(if self.stationary { 450 } else { 60 }),
             live: bounds == ResultBounds::Reported,
+            result: self.stationary.then_some(self.screen.began),
         })
     }
 }
@@ -134,6 +147,78 @@ pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
 }
 
 impl<C: Connect> Worker<C> {
+    pub(super) fn clear_evidence(&mut self, tree: &Tree) -> Option<Clear> {
+        if !self.reader.managed || tree.screen.direction() != Ok(Orientation::Portrait) {
+            return None;
+        }
+        let key = tree
+            .elements
+            .iter()
+            .find(|e| crate::elements::all_clear(tree, e))?;
+        tree.point_of(key).ok()?;
+        let top = key.frame?.y / tree.screen.height?;
+        let pixels = self.pad_pixels(top)?;
+        let mut pad = public_copy(tree)?;
+        pad.elements
+            .retain(|e| crate::elements::calculator_key(tree, e) || key.id == e.id);
+        for element in &mut pad.elements {
+            element.identifier = None;
+        }
+        let reported = match self.device.as_ref()?.input_surface() {
+            Some((front, size)) if Some(&front) == tree.front.as_ref() && size == tree.screen => {
+                true
+            }
+            Some(_) => return None,
+            None => false,
+        };
+        Some(Clear {
+            pad,
+            top,
+            pixels,
+            reported,
+        })
+    }
+
+    pub(super) fn offer_clear(
+        &mut self,
+        clear: Clear,
+        result: &Tree,
+        how: &Read,
+        view: View,
+        began: Instant,
+    ) {
+        let key = Read {
+            quick: true,
+            is_result: false,
+            ..how.clone()
+        };
+        let Some(frame) = self.result_frame() else {
+            return;
+        };
+        if self.pad_pixels(clear.top) != Some(clear.pixels) {
+            return;
+        }
+        let Some(mut screen) = self.remember_map(&key, &clear.pad, Some(view), began, Some(frame))
+        else {
+            return;
+        };
+        screen.result_bounds = Some(match self.device.as_ref().and_then(Device::input_surface) {
+            Some((front, size)) if front == screen.view.front && size == clear.pad.screen => {
+                ResultBounds::Reported
+            }
+            None if !clear.reported => ResultBounds::Monitored,
+            _ => return,
+        });
+        screen.tree.told = result.told.clone();
+        self.button = Some(Button {
+            screen,
+            clear_only: true,
+            stationary: false,
+            id: None,
+            selected_at: None,
+        });
+    }
+
     pub(super) fn remember_result(
         &mut self,
         how: &Read,
@@ -296,7 +381,7 @@ impl<C: Connect> Worker<C> {
             return None;
         }
         let frame = frame.filter(|_| tree.screen.orientation == Some(Orientation::Portrait));
-        if frame.is_some() && self.calculator_frame() != frame
+        if frame.is_some() && self.calculator_frame() != frame && self.result_frame() != frame
             || frame.is_none() && self.is_flickering()
         {
             return None;
@@ -348,7 +433,10 @@ impl<C: Connect> Worker<C> {
         // report. Across inputs always require the original dated span.
         if cached.frame.is_some() && self.last_input.is_none_or(|at| at < cached.began) {
             return cached.began.elapsed() <= self.limits.seen
-                && self.calculator_frame_after(selected_at) == cached.frame
+                && (self.calculator_frame_after(selected_at) == cached.frame
+                    || cached.result_bounds.is_some()
+                        && selected_at.is_none()
+                        && self.result_frame() == cached.frame)
                 && self.same_video(None, &cached.video)
                 && self.monitored_screen().as_ref() == Some(&cached.view);
         }
@@ -387,6 +475,11 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) fn can_repeat(&mut self, button: &Button) -> bool {
+        if button.stationary {
+            return button.result_clear().is_some()
+                && self.current_since(&button.screen, None)
+                && self.same_video(Some(button.screen.began), &button.screen.video);
+        }
         self.current_since(&button.screen, button.selected_at)
     }
 
@@ -398,6 +491,8 @@ impl<C: Connect> Worker<C> {
             .filter(Snapshot::delivered)
             .map(|screen| Button {
                 screen,
+                clear_only: false,
+                stationary: false,
                 id: None,
                 selected_at: None,
             })
@@ -431,8 +526,18 @@ impl<C: Connect> Worker<C> {
                 .await?;
             self.check_prepared_view()?;
         }
-        // The timer may resume late, with a picture already decoded.
-        Ok(Instant::now() < until && self.can_repeat(button))
+        // A stationary result still needs continuous dated coverage. A
+        // frozen decoder alone never qualifies.
+        if Instant::now() >= until {
+            if self.tracks.batch.is_some()
+                || button.result_clear().is_none()
+                || !matches!(self.device.as_ref().map(Device::tap_frame), Some(crate::control::TapFrame::Current { came, .. }) if came <= after)
+            {
+                return Ok(false);
+            }
+            button.stationary = true;
+        }
+        Ok(self.can_repeat(button))
     }
 
     /// The listener can still say Calculator at both ends of an AX scan
@@ -517,6 +622,9 @@ impl<C: Connect> Worker<C> {
                 .elements
                 .iter()
                 .any(|e| !e.withheld.is_empty() || e.value_status == tree::ValueStatus::Withheld);
+        if button.clear_only && (!clear || !crate::elements::all_clear(tree, &picked)) {
+            return None;
+        }
         if !clear && !reusable(tree, &picked) {
             return None;
         }

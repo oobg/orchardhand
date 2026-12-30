@@ -1,5 +1,5 @@
-//! A file is never authority to tap. The live connection must have seen
-//! the same keys on a complete AX reading, with matching video and version.
+//! Learn only complete Calculator pads. A private record can nominate keys
+//! after reconnecting, but the live launch and contact checks always run.
 use super::*;
 use crate::{
     cli::times::LayoutFile,
@@ -9,7 +9,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Layout {
     bundle_id: String,
@@ -17,6 +17,9 @@ struct Layout {
     width: f64,
     height: f64,
     keys: BTreeMap<String, [f64; 2]>,
+    korean: bool,
+    reported: bool,
+    check: String,
 }
 
 /// Spent by the first actual down. No screen text or coordinates are kept here.
@@ -26,6 +29,7 @@ pub(super) struct Contact {
     pub(super) after: Instant,
     pub(super) until: Instant,
     pub(super) live: bool,
+    pub(super) result: Option<Instant>,
 }
 
 impl Layout {
@@ -69,6 +73,36 @@ impl Layout {
             width: tree.screen.width?,
             height: tree.screen.height?,
             keys,
+            korean: tree.app.name.as_deref() == Some("계산기"),
+            reported: false,
+            check: String::new(),
+        })
+    }
+
+    // Bind the owner-only record to the build and video geometry without
+    // recording the version, any picture contents, or a device handle.
+    fn checksum(&self, version: &str, frame: seen::FrameMark) -> String {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(
+            &self.bundle_id,
+            self.orientation,
+            self.width,
+            self.height,
+            &self.keys,
+            self.korean,
+            self.reported,
+            version,
+            frame.geometry,
+        ))
+        .expect("finite AX coordinates");
+        format!("{:x}", Sha256::digest(data))
+    }
+
+    fn agrees(&self, tree: &Tree) -> bool {
+        Self::read(tree).is_some_and(|layout| {
+            layout.keys == self.keys
+                && layout.screen() == self.screen()
+                && layout.korean == self.korean
         })
     }
 
@@ -86,7 +120,7 @@ impl Layout {
                 // No arbitrary selectors, zones, ordinal matches or Clear in rows.
                 let name = pick.tap_name.as_deref()?;
                 if !pick.plain_cli_name
-                    || elements::is_clear_name(name)
+                    || !elements::fixed_name(name)
                     || crate::risk::asks(name) != crate::risk::Asks::Never
                 {
                     return None;
@@ -123,6 +157,8 @@ pub(super) struct Cache {
     sequence: bool,
     hit: bool,
     recheck: Option<Recheck>,
+    tried_disk: bool,
+    restore: bool,
 }
 
 fn calculator_version(apps: &[App]) -> Option<&str> {
@@ -132,6 +168,20 @@ fn calculator_version(apps: &[App]) -> Option<&str> {
 }
 
 impl Cache {
+    pub(super) fn enabled(&self) -> bool {
+        self.sequence && self.file.is_some()
+    }
+
+    pub(super) fn hit(&self) -> bool {
+        self.hit
+    }
+
+    pub(super) fn matches_pad(&self, tree: &Tree) -> bool {
+        self.known
+            .as_ref()
+            .is_some_and(|old| old.layout.agrees(tree))
+    }
+
     pub(super) fn accepts_reading(&self, tree: &Tree) -> bool {
         match &self.recheck {
             None => true,
@@ -152,7 +202,7 @@ impl Cache {
     // must still agree with the original reading.
     pub(super) fn result(&mut self, tree: &Tree, frame: seen::FrameMark) {
         if let Some(old) = &mut self.known {
-            if Layout::read(tree).as_ref() == Some(&old.layout) {
+            if old.layout.agrees(tree) && frame.geometry == old.frame.geometry {
                 old.frame = frame;
             } else {
                 self.invalidate();
@@ -192,6 +242,17 @@ impl Cache {
     }
 
     pub(super) fn before_launch(&mut self, rev: Option<&FrontRevision>, origin: &Front) {
+        self.restore = self.sequence
+            && self.file.is_some()
+            && !self.tried_disk
+            && origin == &Front::Home
+            && rev.is_some_and(|r| {
+                r.screen.is_some()
+                    && !r.unclear
+                    && !r.provisional
+                    && r.last.as_deref() == Some(origin)
+            });
+        self.tried_disk = true;
         // Only the expected journey from Calculator to Home can
         // separate uses. No file I/O between permission and dispatch.
         if let Some(old) = &mut self.known
@@ -225,8 +286,7 @@ impl<C: Connect> Worker<C> {
     // Ask for the current build during the animation. A slow listing stays
     // with the usual list owner and disables reuse for this launch.
     pub(super) fn start_layout_version(&mut self) {
-        if self.reader.state.layouts.sequence
-            && self.reader.state.layouts.file.is_some()
+        if self.reader.state.layouts.enabled()
             && self.reader.managed
             && self
                 .listing
@@ -275,9 +335,15 @@ impl<C: Connect> Worker<C> {
         if self.calculator_frame() != Some(frame) || tree.front.as_ref() != Some(&view.front) {
             return;
         }
-        let Some(layout) = Layout::read(tree) else {
+        let Some(mut layout) = Layout::read(tree) else {
             return;
         };
+        layout.reported = self
+            .device
+            .as_ref()
+            .and_then(Device::input_surface)
+            .is_some();
+        layout.check = layout.checksum(&version, frame);
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let history = batch::TapEvents::before_launch(rev.as_ref(), Some(view.front));
         self.reader.state.layouts.known = Some(Box::new(Verified {
@@ -321,12 +387,40 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
     ) -> Result<Option<(batch::Ground, Vec<Point>)>, Reason> {
         let version = self.layout_version().await;
+        let frame = self.still_frame_after(None);
         let cache = &mut self.reader.state.layouts;
         cache.version = version;
+        let candidate = cache.file.as_ref().and_then(LayoutFile::load::<Layout>);
+        if cache.restore
+            && cache.known.is_none()
+            && let (Some(layout), Some(version), Some(frame)) = (&candidate, &cache.version, frame)
+            && layout.bundle_id == CALCULATOR
+            && layout.orientation == Orientation::Portrait
+            && layout.width > 0.
+            && layout.height > layout.width
+            && layout.check == layout.checksum(version, frame)
+        {
+            let name = if layout.korean {
+                "계산기"
+            } else {
+                "Calculator"
+            };
+            let root = RawTree {
+                app_name: Some(name.into()),
+                ..Default::default()
+            };
+            cache.known = Some(Box::new(Verified {
+                layout: layout.clone(),
+                version: version.clone(),
+                app_mark: root.app_mark(),
+                frame,
+                history: batch::TapEvents::new(None, true),
+                surface: layout.reported,
+            }));
+        }
         let Some(mut old) = cache.known.take() else {
             return Ok(None);
         };
-        let candidate = cache.file.as_ref().and_then(LayoutFile::load::<Layout>);
         if cache.version.as_ref() != Some(&old.version)
             || candidate.as_ref() != Some(&old.layout)
             || !matches!(expect, Expect::App(id) if id == CALCULATOR)
@@ -340,7 +434,11 @@ impl<C: Connect> Worker<C> {
             cache.invalidate();
             return Ok(None);
         };
-        if !self.reader.managed || self.reached.is_some() || self.protected_seen {
+        if !self.reader.managed
+            || self.reached.is_some()
+            || self.protected_seen
+            || self.screen_blocked()
+        {
             return Ok(None);
         }
         self.is_settled()?;
@@ -361,7 +459,6 @@ impl<C: Connect> Worker<C> {
         // Native iPhones have no separate AX bounds feed. Bind the learned
         // points to the same portrait stream, crop and app pixels. If a
         // device did supply live bounds, never silently lose that check.
-        let frame = self.still_frame_after(None);
         let contradiction = view.is_none()
             || current
                 .as_ref()
@@ -428,6 +525,7 @@ impl<C: Connect> Worker<C> {
             after: selected,
             until,
             live: old.surface,
+            result: None,
         });
         let cache = &mut self.reader.state.layouts;
         cache.known = Some(old);
@@ -459,6 +557,7 @@ impl<C: Connect> Worker<C> {
         self.check_dispatch(before, latest.as_ref())?;
         let contact = self.keypad_contact.as_ref().ok_or(Reason::Interrupted)?;
         let (frame, live, expected) = (contact.frame, contact.live, contact.screen.clone());
+        let result = contact.result;
         let until = contact.until;
         self.check_prepared_view()?;
         if live {
@@ -481,7 +580,11 @@ impl<C: Connect> Worker<C> {
             if Instant::now() >= until {
                 return Err(Reason::Interrupted);
             }
-            if let Some(mark) = self.calculator_frame_after(Some(after)) {
+            if let Some(since) = result {
+                if self.dated_result(since, after) && self.result_frame() == Some(frame) {
+                    break;
+                }
+            } else if let Some(mark) = self.calculator_frame_after(Some(after)) {
                 if mark != frame || Instant::now() >= until {
                     return Err(Reason::ScreenMoved);
                 }
@@ -491,7 +594,7 @@ impl<C: Connect> Worker<C> {
                 .await?;
             self.check_prepared_view()?;
         }
-        if !live {
+        if !live || result.is_some() {
             // The native direction request overlaps the listener's next
             // lock heartbeat. Both must follow permission. If notifications
             // and video both lag, even a new beat can still name the old app.
@@ -517,6 +620,15 @@ impl<C: Connect> Worker<C> {
             .ok_or(Reason::Interrupted)?
             .after = after;
         self.check_layout()
+    }
+
+    fn dated_result(&self, began: Instant, after: Instant) -> bool {
+        self.device
+            .as_ref()
+            .and_then(Device::video_span)
+            .is_some_and(|(from, through)| {
+                from <= began && through > after && through.elapsed() <= PICTURE_AFTER
+            })
     }
 
     pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
@@ -545,8 +657,14 @@ impl<C: Connect> Worker<C> {
             }
         }
         if let Some(contact) = &self.keypad_contact {
-            let (after, frame) = (contact.after, contact.frame);
-            if self.calculator_frame_after(Some(after)) != Some(frame) {
+            let (after, frame, result) = (contact.after, contact.frame, contact.result);
+            let current = match result {
+                Some(began) => {
+                    self.dated_result(began, after) && self.result_frame() == Some(frame)
+                }
+                None => self.calculator_frame_after(Some(after)) == Some(frame),
+            };
+            if !current {
                 return Err(Reason::Interrupted);
             }
         }

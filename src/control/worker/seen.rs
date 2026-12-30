@@ -80,6 +80,7 @@ fn fresh(frame: TapFrame, scene: Scene) -> Option<TapFrame> {
 pub(super) struct FrameMark {
     generation: u64,
     pixels: u64,
+    pub(super) geometry: [usize; 6],
 }
 
 impl<C: Connect> Worker<C> {
@@ -95,6 +96,45 @@ impl<C: Connect> Worker<C> {
         self.still_frame_after(after)
     }
 
+    // Static HEVC can stop producing distinct decoded pictures. Require
+    // dated, continuous video as well as the still scene and a live decoder.
+    pub(super) fn result_frame(&mut self) -> Option<FrameMark> {
+        mark(self.result_picture()?)
+    }
+
+    fn result_picture(&mut self) -> Option<TapFrame> {
+        if !matches!(self.monitored()?.front, Front::App(app) if app == crate::elements::CALCULATOR)
+        {
+            return None;
+        }
+        let (scene, _) = self.watched_still()?;
+        let device = self.device.as_ref()?;
+        let frame = device.tap_frame();
+        let TapFrame::Current { came, .. } = &frame else {
+            return None;
+        };
+        if Some(*came) < scene.last_moved() || Some(*came) <= self.last_up || *came > Instant::now()
+        {
+            return None;
+        }
+        if came.elapsed() >= Duration::from_millis(150) {
+            let (from, through) = device.video_span()?;
+            if from > *came || through < *came || through.elapsed() > PICTURE_AFTER {
+                return None;
+            }
+        }
+        Some(frame)
+    }
+
+    pub(super) fn pad_pixels(&mut self, from: f64) -> Option<FrameMark> {
+        if !(crate::control::TOP_EDGE..1.).contains(&from) {
+            return None;
+        }
+        let (scene, _) = self.watched_still()?;
+        let frame = current(self.device.as_ref()?, scene).or_else(|| self.result_picture())?;
+        mark_from(frame, from)
+    }
+
     pub(super) fn still_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
         let (scene, _) = self.watched_still()?;
         let frame = current(self.device.as_ref()?, scene)?;
@@ -108,6 +148,10 @@ impl<C: Connect> Worker<C> {
 }
 
 fn mark(frame: TapFrame) -> Option<FrameMark> {
+    mark_from(frame, crate::control::TOP_EDGE)
+}
+
+fn mark_from(frame: TapFrame, from: f64) -> Option<FrameMark> {
     let TapFrame::Current {
         generation,
         picture,
@@ -137,7 +181,7 @@ fn mark(frame: TapFrame) -> Option<FrameMark> {
         .hash(&mut digest);
     // The sharing indicator pulses even on a still screen. No
     // coordinate in that strip is eligible for a cached tap.
-    let top = y + (height as f64 * crate::control::TOP_EDGE).floor() as usize;
+    let top = y + (height as f64 * from).floor() as usize;
     for (i, plane) in picture.planes.iter().enumerate() {
         let (dx, dy) = match (i, picture.chroma_format_idc) {
             (0, _) | (_, 3) => (1, 1),
@@ -158,6 +202,7 @@ fn mark(frame: TapFrame) -> Option<FrameMark> {
     Some(FrameMark {
         generation,
         pixels: digest.finish(),
+        geometry: [picture.width(), picture.height(), x, y, width, height],
     })
 }
 

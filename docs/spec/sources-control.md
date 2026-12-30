@@ -490,7 +490,7 @@ Waiting for that uncertainty to settle first avoids invalidating the scan and re
 direction check. An actual change, an ambiguous key or a stream that stays uncertain can still
 require a comparison. No key request bypasses the quiet period after an earlier input.
 
-The first contact on any delivered Calculator map, including a quick screen, requires a still frame
+Except for the stationary All Clear check below, the first contact on a delivered Calculator map requires a still frame
 that started arriving after the worker selected the button or the entire row. This applies to named
 taps, batch steps, fixed sequences and presets. The picture at selection must already be
 current. The worker gives the existing decoder one 60 ms interval from selection to show
@@ -504,7 +504,7 @@ Without fresh evidence, the worker checks the foreground directly and requires a
 new accessibility scan before selecting again. A changed layout stops the request.
 Subsequent contacts in a fixed row retain the existing event checks. The direction check normally uses
 the same SpringBoard service connection and asks for a fresh answer. The connection is discarded on reset.
-A delivered result must identify All Clear itself. A silent half turn can leave the listener counters
+The worker needs explicit All Clear evidence from the monitored keypad. A silent half turn can leave the listener counters
 and video dimensions untouched. The worker verifies the interface direction after permission, using
 a live device report or a fresh SpringBoard request. A disagreement stops the tap.
 
@@ -559,8 +559,13 @@ return through Home and a positive Calculator arrival from that reconciled origi
 The listener must have reconciled the foreground and stopped reporting motion. When the arrival
 invalidates its process list, the worker asks for the replacement during the launch animation.
 Only the listener can reconcile it on a later lock heartbeat. A matching app version, file and
-portrait picture are also required. The in-memory comparison includes decoder generation, encoded
-dimensions, visible crop and app pixels below the excluded strip.
+portrait picture are also required. On the first launch after reconnecting, the worker checks a
+checksum of the private layout, build, encoded dimensions and visible crop. The checksum detects
+changes to the saved data and depends on the owner-only file permissions for integrity. It does
+not contain pixels. The current decoder generation and app pixels below the excluded strip must
+match across selection and permission. Later launches on that connection also compare against
+the in-memory frame. A launch animation that outlasts the minimum hold gets up to one more
+second to settle before the worker pins the first AX layout.
 
 On iPhone, these checks bind the learned points to the same display without querying AX for the
 logical bounds. This assumes the point scale stays fixed at the same video size and direction.
@@ -568,12 +573,18 @@ A device offering separate live bounds must still report the learned size in poi
 feed forces a fresh scan. A conflicting height with identical video or a moving foreground stops
 the row even if a fresh reading finds the requested keys.
 
-For both a learned row and a delivered All Clear, a matching frame must start arriving after permission
+For a learned row or an active stream showing All Clear, a matching frame must start arriving after permission
 within the original 60 ms selection window. Renewing permission cannot extend that deadline. Without
 a local display report, the worker also requests the current interface orientation and waits for a
 lock heartbeat requested after permission. The worker compares the live listener epoch against
 the pre-permission epoch as soon as permission returns and again at dispatch. A matching current
 frame is still required. The direction check catches a silent half turn even when pixels match.
+
+If no new decoded frame arrives in 60 ms, only a standalone All Clear from a delivered result
+can use the stationary path. The last frame must match, the scene and listener must remain
+unchanged, and uninterrupted dated video must extend past permission. The worker requires
+a new orientation check and a post-permission lock heartbeat. A decoder or stream loss
+invalidates this check. The ordinary path retains its original frame deadline.
 
 All Clear remembers whether a separate bounds report was available when the result was delivered.
 If that report disappears before selection, a fresh AX comparison must confirm the same public map
@@ -586,8 +597,12 @@ the video lag by 250 ms, a tap can reach the new app, including a protected app,
 stream reveals the switch. The frame time measures packet arrival at the host, not capture on the phone.
 
 A verified full result can update the in-memory frame only if all learned keys still agree. An
-isolated display identifier cannot authorize a clear or supply a reusable screen. A learned row
-never reuses a previous launch's display handle. An app change, lock, local touch, layout event or
+isolated display identifier never supplies a reusable screen. A separate one-use All Clear
+candidate requires the explicit AC label from a complete monitored keypad, matching keypad
+pixels, and delivery to the same reader. No C location or old display text qualifies.
+A learned row with `--read` starts a quick handle scan after the first contact and joins it
+before returning the row. Its app root, orientation, layout, fixed keys and listener must agree.
+No handle is ever written to disk or used on a later launch. An app change, lock, local touch, layout event or
 gap invalidates the evidence. A failed dispatch never triggers automatic replay.
 
 The paused-clock tests in `fake::layout` simulate a 250 ms launch and a 1,597 ms AX request.

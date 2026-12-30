@@ -33,8 +33,10 @@ fn arithmetic_pad(tree: &Tree) -> bool {
             .all(|(_, names)| only(tree, names).is_some())
 }
 
-pub(crate) fn is_clear_name(name: &str) -> bool {
-    PAD.keys["clear"].iter().any(|item| item == name)
+pub(crate) fn fixed_name(name: &str) -> bool {
+    PAD.keys.iter().any(|(key, names)| {
+        key != "clear" && (key == name || names.iter().any(|item| item == name))
+    })
 }
 
 pub(crate) fn all_clear(tree: &Tree, element: &Element) -> bool {

@@ -309,6 +309,7 @@ struct Turns {
 
 /// What earlier steps leave for later ones.
 pub(super) struct Run {
+    pub(super) reading: Option<Box<display::Pending>>,
     pub expect: Option<Expect>,
     /// The number of the step, from 0.
     pub at: usize,
@@ -360,6 +361,7 @@ impl Run {
             typed: None,
             holds: None,
             turns: None,
+            reading: None,
             ground: None,
             points: Vec::new(),
             consecutive: None,
@@ -379,6 +381,7 @@ impl Run {
             typed: None,
             holds: None,
             turns: None,
+            reading: None,
             ground: Some(ground),
             points: Vec::new(),
             consecutive: None,
@@ -883,14 +886,22 @@ impl<C: Connect> Worker<C> {
             && !batch.show
             && let (Some(expect), Some(ground)) = (run.expect, run.ground)
         {
-            self.sequence_end = Some(SequenceEnd {
-                display,
+            let mut end = SequenceEnd {
+                display: Ok(display),
                 expect,
                 app_mark: ground.app_mark,
                 way: self.direction,
                 view: self.prepared_view.take(),
                 pending: self.pending_tap.take(),
-            });
+            };
+            // Finish the overlapping quick scan in the row that started
+            // it. Never carry a raw dump into another request.
+            if let Some(reading) = run.reading {
+                end.display = Box::pin(self.finish_display_scan(&mut end, reading))
+                    .await
+                    .map_err(Box::new);
+            }
+            self.sequence_end = Some(end);
         }
         let _ = tx.send(report);
     }

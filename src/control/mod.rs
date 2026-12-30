@@ -2505,6 +2505,7 @@ impl Ask {
 
 #[derive(Default)]
 struct Tracks {
+    read_result: bool,
     /// The batch itself, unless it only looks.
     batch: Option<Arc<Track>>,
     /// One for each step that is a tap.
@@ -3328,18 +3329,23 @@ impl Control {
 
     /// Several steps without coming back to the caller in between.
     pub async fn batch(&self, batch: Batch) -> BatchReport {
-        self.run_batch(batch, false).await
+        self.run_batch(batch, false, false).await
     }
 
     /// Resolve all names on one screen, then tap the planned points. The
     /// only other allowed step is an initial launch. Use `batch` instead
     /// when a step navigates to a different screen.
     pub async fn tap_sequence(&self, batch: Batch) -> BatchReport {
-        self.run_batch(batch, true).await
+        self.run_batch(batch, true, false).await
     }
 
-    async fn run_batch(&self, batch: Batch, sequence: bool) -> BatchReport {
-        let tracks = self.queue_batch(&batch);
+    pub(crate) async fn taps_with_result(&self, batch: Batch) -> BatchReport {
+        self.run_batch(batch, true, true).await
+    }
+
+    async fn run_batch(&self, batch: Batch, sequence: bool, read_result: bool) -> BatchReport {
+        let mut tracks = self.queue_batch(&batch);
+        tracks.read_result = read_result;
         let input = tracks.batch.as_ref().map(|track| track.input);
         self.ask(|tx| Ask::Batch(batch, tracks, sequence, tx))
             .await
