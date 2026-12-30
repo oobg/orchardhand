@@ -50,6 +50,10 @@ fn id(tree: &Tree, key: char) -> String {
 
 async fn clear_key() -> (Shared, Control, TapRead) {
     let (phone, control, how) = keypad().await;
+    with_clear_key(phone, control, how)
+}
+
+fn with_clear_key(phone: Shared, control: Control, how: Read) -> (Shared, Control, TapRead) {
     tree_of(&mut at(&phone)).elements.push(RawElement {
         name: Some("모두 지우기".into()),
         frame: Some([100., 100., 80., 80.]),
@@ -2670,7 +2674,14 @@ async fn delivered_clear(video: bool) -> (Shared, Control, TapRead) {
 }
 
 async fn delivered_map(video: bool, reader: &str) -> (Shared, Control, TapRead) {
-    let (phone, control, mut tap) = clear_key().await;
+    deliver_clear_map(clear_key().await, video, reader).await
+}
+
+async fn deliver_clear_map(
+    (phone, control, mut tap): (Shared, Control, TapRead),
+    video: bool,
+    reader: &str,
+) -> (Shared, Control, TapRead) {
     tap.how.reader = reader.into();
     tap.wait = Wait::Sent;
     let control = control.synchronizing(&tap.how.reader, || Some(vec![BANK.into()]));
@@ -3005,15 +3016,92 @@ async fn interrupted_clear_rejects_a_picture_already_in_flight_during_a_switch()
     assert!(sent.is_empty(), "{} of 54 sent: {sent:?}", sent.len());
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_quiet_result_can_wait_for_the_first_frame_after_selection() {
+// The process and AX services already see Pay. The listener still has a
+// healthy heartbeat and a matching frame from before the switch is decoding.
+async fn delayed_clear_switch(received: u64, switched: u64, decoded: u64) -> Option<Duration> {
     let ms = Duration::from_millis;
-    for delay in [95, 215] {
+    let phone = watched();
+    {
+        let mut p = at(&phone);
+        p.front = Front::App(CALC.into());
+        show_keys(&mut p);
+    }
+    telling_late(&phone, ms(140));
+    sleep(ms(1)).await;
+    at(&phone).heard.as_ref().unwrap().log.reconciled();
+    let how = Read {
+        quick: true,
+        ..keep_out(BANK)
+    };
+    let control = start(&phone);
+    let (phone, control, tap) =
+        deliver_clear_map(with_clear_key(phone, control, how), true, "cli").await;
+    let began = Instant::now();
+    {
+        let mut p = at(&phone);
+        p.video_until = Some(began - ms(50));
+        p.tap_frame = Some(old_picture);
+        // Allow the independent scan to span the transition, as on the phone.
+        p.read_delay = ms(300);
+    }
+    let switch = async {
+        sleep(ms(switched)).await;
+        {
+            let mut p = at(&phone);
+            p.front = Front::App(BANK.into());
+            let tree = tree_of(&mut p);
+            tree.app_name = Some("Bank".into());
+            tree.elements.last_mut().unwrap().name = Some("Pay".into());
+        }
+        sleep(ms(decoded - switched)).await;
+        at(&phone).video_until = Some(began + ms(received));
+    };
+    let (report, ()) = tokio::join!(control.tap_read(tap, clear_picker()), switch);
+    let p = at(&phone);
+    if p.downs.is_empty() {
+        assert_eq!(report.outcome, Outcome::NotSent, "{report:?}");
+        assert!(p.events.is_empty());
+    }
+    p.times.first().map(|at| *at - began)
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_clear_switch_in_the_second_and_fourth_windows() {
+    let early = delayed_clear_switch(65, 70, 95).await;
+    let late = delayed_clear_switch(185, 190, 215).await;
+    assert_eq!((early, late), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_clear_switch_cannot_restart_the_frame_deadline() {
+    let mut sent = Vec::new();
+    for received in [62, 68, 122, 128, 182, 188, 242, 248] {
+        for delay in [10, 20, 30, 40, 50, 60, 70, 80] {
+            let switched = received + 5;
+            let decoded = received + delay;
+            if let Some(down) = delayed_clear_switch(received, switched, decoded).await {
+                sent.push((received, switched, decoded, down));
+            }
+        }
+    }
+    assert!(sent.is_empty(), "{} of 64 sent: {sent:?}", sent.len());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_result_needs_a_current_picture_and_a_new_one_before_the_deadline() {
+    let ms = Duration::from_millis;
+    for (age, delay, extra) in [
+        (50, 10, 0),
+        (50, 60, 1),
+        (50, 95, 1),
+        (50, 215, 1),
+        (400, 10, 1),
+    ] {
         let (phone, control, tap) = delivered_clear(true).await;
         let began = Instant::now();
         let questions = {
             let mut p = at(&phone);
-            p.video_until = Some(began - ms(400));
+            p.video_until = Some(began - ms(age));
             p.tap_frame = Some(old_picture);
             p.questions
         };
@@ -3026,10 +3114,11 @@ async fn a_quiet_result_can_wait_for_the_first_frame_after_selection() {
         assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
         assert_eq!(
             (p.tree_requests, p.questions, p.orientation_requests),
-            (1, questions, 1)
+            (1 + extra, questions + extra, 1),
+            "initial age {age} ms, new frame at {delay} ms"
         );
         assert_eq!(p.downs.len(), 1);
-        assert!((ms(delay)..ms(1000)).contains(&(p.times[0] - began)));
+        assert!(p.times[0] - began < ms(1000));
     }
 }
 

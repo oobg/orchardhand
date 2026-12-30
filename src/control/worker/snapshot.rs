@@ -323,22 +323,6 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    // A delivered Calculator map is already public to this reader.
-    // Nominate it even between frames. This does not permit a contact:
-    // map_ready must obtain the exact same pixels *after* selection.
-    fn may_select(&mut self, cached: &Snapshot) -> bool {
-        self.view_is_current(cached)
-            || cached.delivered()
-                && cached.frame.is_some()
-                && self.look_after.is_none()
-                && self.last_input.is_none_or(|at| at < cached.began)
-                && cached.began.elapsed() <= self.limits.seen
-                && self.prepared_view.as_ref() == Some(&cached.view)
-                && self.monitored().as_ref() == Some(&cached.view)
-                && self.same_video(None, &cached.video)
-                && self.device.as_ref().and_then(|d| seen::mark(d.tap_frame())) == cached.frame
-    }
-
     pub(super) fn can_repeat(&mut self, button: &Button) -> bool {
         self.current_since(&button.screen, button.selected_at)
     }
@@ -370,40 +354,22 @@ impl<C: Connect> Worker<C> {
         if button.screen.frame.is_none() {
             return Ok(false);
         }
-        // A quiet stream can take 300 ms to start a new frame. Never give
-        // an in-flight picture that long to finish. Reset the lower bound
-        // every 60 ms even if the switch notification has not arrived.
-        const WINDOW: Duration = Duration::from_millis(60);
-        let selected = Instant::now();
-        let mut epoch = selected;
-        let until = selected + PICTURE_AFTER;
-        loop {
-            self.check_prepared_view()?;
-            let now = Instant::now();
-            if now >= until {
-                return Ok(false);
-            }
-            while epoch + WINDOW <= now {
-                epoch += WINDOW;
-            }
-            let Some(crate::control::TapFrame::Current { came, .. }) =
+        let after = Instant::now();
+        button.selected_at = Some(after);
+        // One deadline from selection. A later window could accept a frame
+        // that began before a switch whose notification is still in flight.
+        let until = after + Duration::from_millis(60);
+        while Instant::now() < until
+            && let Some(crate::control::TapFrame::Current { came, .. }) =
                 self.device.as_ref().map(Device::tap_frame)
-            else {
-                return Ok(false);
-            };
-            if came > epoch {
-                // Keep this exact receive boundary through permission and down.
-                button.selected_at = Some(epoch);
-                return Ok(self.can_repeat(button));
-            }
-            if came > selected {
-                // A newly decoded frame from an expired interval cannot
-                // be rescued by waiting for another one on this map.
-                return Ok(false);
-            }
-            let left = (epoch + WINDOW).min(until).saturating_duration_since(now);
-            self.hold(NOTICE.min(left)).await?;
+            && came <= after
+        {
+            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                .await?;
+            self.check_prepared_view()?;
         }
+        // The timer may resume late, with a picture already decoded.
+        Ok(Instant::now() < until && self.can_repeat(button))
     }
 
     /// The listener can still say Calculator at both ends of an AX scan
@@ -442,7 +408,7 @@ impl<C: Connect> Worker<C> {
         if self.prepared_view.is_none()
             || !cached.matches(how)
             || cached.began.elapsed() > self.limits.seen
-            || !self.may_select(cached)
+            || !self.view_is_current(cached)
             || cached
                 .tree
                 .elements
@@ -471,12 +437,7 @@ impl<C: Connect> Worker<C> {
         how: &Read,
         pick: &mut Pick,
     ) -> Option<(Point, tree::Place)> {
-        let eligible = if self.calculator_map(button, how) {
-            self.may_select(&button.screen)
-        } else {
-            button.screen.matches(how) && self.can_repeat(button)
-        };
-        if !eligible {
+        if !button.screen.matches(how) || !self.can_repeat(button) {
             return None;
         }
         // Always re-run the selector, risk and geometry checks. Only a

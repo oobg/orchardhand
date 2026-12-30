@@ -103,7 +103,7 @@ impl<C: Connect> Worker<C> {
     }
 }
 
-pub(super) fn mark(frame: TapFrame) -> Option<FrameMark> {
+fn mark(frame: TapFrame) -> Option<FrameMark> {
     let TapFrame::Current {
         generation,
         picture,

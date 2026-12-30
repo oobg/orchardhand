@@ -492,18 +492,16 @@ require a comparison. No key request bypasses the quiet period after an earlier 
 
 The first contact on any delivered Calculator map, including a quick screen, requires a still frame
 that started arriving after the worker selected the button or the entire row. This applies to named
-taps, batch steps, fixed sequences and presets. The worker waits up to 300 ms for the existing decoder
-to show exactly matching app pixels. Each 60 ms interval requires a frame that started arriving
-in that interval. The tap decoder carries the earliest RTP packet time through reassembly
-and decoding. Viewer timestamps still refer to the last packet. A frame that started
-arriving at 5 ms and finished decoding at 95 ms cannot cover
-a silent switch at 10 ms. An older picture may nominate the delivered map for selection.
-It cannot authorize contact. The new frame must still be under 150 ms old, and its receive
-time must remain after the qualifying interval began. The listener must still report Calculator.
-Both checks continue
-through permission and finger down. An older frame can predate a switch even when the listener still
-reports Calculator. Without fresh evidence, the worker checks the foreground directly and requires
-a matching new accessibility scan before selecting again. A changed layout stops the request.
+taps, batch steps, fixed sequences and presets. The picture at selection must already be
+current. The worker gives the existing decoder one 60 ms interval from selection to show
+exactly matching app pixels. The interval never restarts. A frame that starts at 65 ms
+can still show Calculator after a switch at 70 ms when decoding ends at 95 ms and
+the notification is 140 ms late. The same risk applies to every later interval.
+The tap decoder carries the earliest RTP packet time through reassembly and decoding.
+Viewer timestamps still refer to the last packet. The new frame must remain under 150 ms
+old and the listener must still report Calculator through permission and finger down.
+Without fresh evidence, the worker checks the foreground directly and requires a matching
+new accessibility scan before selecting again. A changed layout stops the request.
 Subsequent contacts in a fixed row retain the existing event checks. The direction check uses the
 same SpringBoard service connection but asks for a fresh answer.
 The connection is discarded on reset. A silent half turn can leave the listener counters untouched.
