@@ -572,6 +572,14 @@ impl Words {
             return true;
         }
         let end = at + part.len();
+        // The last two syllables of "이전달" (previous month) also spell "forward".
+        if part == "전달"
+            && let Some(before) = self.joined[..end].strip_suffix("이전달")
+            && self.starts.contains(&before.len())
+            && (end == self.joined.len() || self.starts.contains(&end))
+        {
+            return false;
+        }
         let is_ending = || {
             part == ENDS_LIKE
                 && self.joined[end..].starts_with(AFTER_ENDING)
@@ -1354,11 +1362,16 @@ mod tests {
                 assert_eq!(is_risky(&label), english == "Withdraw", "{label}");
             }
         }
-        // Joining adjacent words must not turn part of each into an action.
+        for label in ["메시지 전달", "메시지전달", "이전달 내역 전달하기"] {
+            assert_eq!(asks(label), Asks::Always, "{label}");
+        }
+        // Neither a date nor parts of adjacent words should count as an action.
         for label in [
             "칠판 매뉴얼",
             "개인 출석",
             "이전 달",
+            "이전달",
+            "이전달 보기",
             "작업 로드",
             "반복 원리",
             "Download",
