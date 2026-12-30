@@ -404,13 +404,16 @@ impl<A: Ask> Session<'_, A> {
         let mut on_since = None;
         let mut beat_at = Instant::now();
         loop {
+            // A timed-out caller drops its receiver. Keep decoding the same
+            // stream, including any late reply and intervening notifications.
+            query.take_if(|(_, pending)| pending.is_closed());
             let mut check = None;
             let silent_at = beat.as_ref().map_or(beat_at, |b| b.asked) + SILENT;
             let is_beating = beat.is_some();
             tokio::select! {
                 biased;
                 _ = &mut *stopped => return Ok(()),
-                message = inbox.next_checking(stream, query.as_ref().map(|(id, _)| *id)) => {
+                message = inbox.next(stream) => {
                     let message = message?.ok_or(io::ErrorKind::UnexpectedEof)?;
                     if message.wants_reply {
                         send(stream, &message.acknowledgement()).await?;
@@ -1012,7 +1015,18 @@ mod tests {
 
     enum Do {
         Say(Vec<u8>),
+        Next(IdentifierReply),
         Hush,
+    }
+
+    #[derive(Default)]
+    enum IdentifierReply {
+        #[default]
+        Value,
+        TouchFirst,
+        Silent,
+        Error,
+        WrongLength,
     }
 
     fn check_identifier_request(message: &Received) {
@@ -1070,6 +1084,7 @@ mod tests {
         }
         let mut inbox = Inbox::default();
         let mut is_hushed = false;
+        let mut next = IdentifierReply::Value;
         loop {
             tokio::select! {
                 message = inbox.next(&mut stream) => {
@@ -1082,12 +1097,24 @@ mod tests {
                     }
                     if method.root().and_then(Item::text) == Some("deviceElement:valueForAttribute:") {
                         check_identifier_request(&message);
-                        if !is_hushed {
+                        let response = std::mem::take(&mut next);
+                        if !is_hushed && !matches!(response, IdentifierReply::Silent) {
+                            if matches!(response, IdentifierReply::TouchFirst) {
+                                let touch = dtx::call(32, "hostInspectorMonitoredEventTypeChanged:", 1, false);
+                                stream.write_all(&touch).await.unwrap();
+                            }
                             let wrapped = super::super::focus::wrapped("passthrough", "StandardInputView;value:6,912");
                             let archive = dtx::call(1, "test", wrapped, false);
                             let body = Inbox::default().next(&mut &archive[..]).await.unwrap().unwrap();
-                            let reply = dtx::tests::answer_with(&message, &body.arguments[0]);
-                            stream.write_all(&reply).await.unwrap();
+                            let mut reply = dtx::tests::answer_with(&message, &body.arguments[0]);
+                            if matches!(response, IdentifierReply::Error) {
+                                reply[32..36].copy_from_slice(&4_u32.to_le_bytes());
+                            }
+                            let mut pieces = dtx::tests::in_pieces(&reply, 2);
+                            if matches!(response, IdentifierReply::WrongLength) {
+                                pieces[12] ^= 1;
+                            }
+                            stream.write_all(&pieces).await.unwrap();
                         }
                     } else if message.wants_reply && !is_hushed {
                         stream.write_all(&message.acknowledgement()).await.unwrap();
@@ -1095,6 +1122,7 @@ mod tests {
                 }
                 Some(order) = orders.recv() => match order {
                     Do::Say(bytes) => stream.write_all(&bytes).await.unwrap(),
+                    Do::Next(response) => next = response,
                     Do::Hush => is_hushed = true,
                 },
             }
@@ -1523,6 +1551,45 @@ mod tests {
         });
         assert_eq!(answer, None);
         assert_ne!(s.listener.revision().epoch(), before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn display_query_preserves_a_touch_before_the_reply() {
+        let s = setup().await;
+        s.hear(Do::Next(IdentifierReply::TouchFirst)).await;
+        assert_eq!(s.listener.identifier(&[60, 7]).await, None);
+        assert!(s.listener.revision().screen.is_none());
+        assert!(s.listener.check().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn display_query_timeout_does_not_hide_the_next_app() {
+        let s = setup().await;
+        s.hear(Do::Next(IdentifierReply::Silent)).await;
+        assert_eq!(s.listener.identifier(&[60, 7]).await, None);
+        {
+            let mut phone = s.phone.0.lock().unwrap();
+            phone.list.remove(&3);
+            phone.list.insert(4, shown("Web", WEB));
+        }
+        s.hear(change(4, WEB, 8)).await;
+        s.hear(change(3, NOTES, 4)).await;
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        assert_eq!(s.listener.check().unwrap().await, Some(app(WEB)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn display_query_fragmented_error_keeps_the_monitor_alive() {
+        let s = setup().await;
+        for response in [IdentifierReply::Error, IdentifierReply::WrongLength] {
+            s.hear(Do::Next(response)).await;
+            assert_eq!(s.listener.identifier(&[60, 7]).await, None);
+            assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+        }
+        assert_eq!(
+            s.listener.identifier(&[60, 7]).await.as_deref(),
+            Some("StandardInputView;value:6,912")
+        );
     }
 
     #[tokio::test(start_paused = true)]

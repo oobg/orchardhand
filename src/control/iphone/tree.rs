@@ -81,9 +81,7 @@ pub(super) fn identifier_question(id: u32, handle: &[u8]) -> Vec<u8> {
 pub(super) fn identifier_reply(message: &Received) -> Option<String> {
     if message.channel != 0
         || message.turn != 1
-        || !message.is_return()
-        || message.wants_reply
-        || !message.arguments.is_empty()
+        || !message.is_plain_return()
         || message.body.len() > 4096
     {
         return None;

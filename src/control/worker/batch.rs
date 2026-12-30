@@ -870,6 +870,7 @@ impl<C: Connect> Worker<C> {
                 display,
                 expect,
                 app_mark: ground.app_mark,
+                way: self.direction,
                 view: self.prepared_view.take(),
                 pending: self.pending_tap.take(),
             });

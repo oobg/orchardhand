@@ -5,9 +5,7 @@ use super::*;
 use crate::elements::{CALCULATOR, calculator_key};
 
 pub(super) struct Display {
-    // Even a missing or ambiguous handle calls for a direct check after
-    // the fallback scan, rather than closing on a lock answer alone.
-    handle: Option<Vec<u8>>,
+    handle: Vec<u8>,
     view: snapshot::View,
     how: Read,
     began: Instant,
@@ -59,7 +57,7 @@ impl Display {
                 .handle
                 .as_ref()
                 .filter(|h| h.len() <= 4096 && blank.next().is_none() && display.unique_focus(tree))
-                .cloned(),
+                .cloned()?,
             view,
             how: how.clone(),
             began: shown.began,
@@ -93,16 +91,52 @@ fn numeric_identifier(id: &str) -> bool {
 }
 
 impl<C: Connect> Worker<C> {
+    // Neither a display identifier nor a matching AX root identifies the bundle.
+    // Ask once, independently of the listener. AX samples orientation at the
+    // start of a dump, so check again alongside the closing process list.
+    pub(super) async fn close_result(
+        &mut self,
+        expected: &Front,
+        orientation: Option<Orientation>,
+    ) -> Result<Front, Unread> {
+        let asked = Instant::now();
+        let mut question = self.question().map_err(Unread::Refused)?;
+        let (send, ready) = oneshot::channel();
+        let turning = self
+            .device
+            .as_mut()
+            .ok_or(Unread::Refused(Reason::Interrupted))?
+            .ask_orientation(ready);
+        let _ = send.send(());
+        let limit = self.limits.call;
+        let (front, way) = tokio::join!(self.answer(&mut question, limit), timeout(limit, turning));
+        let front = front
+            .map_err(Unread::Refused)?
+            .unwrap_or(Err(Fault::Slow))
+            .map_err(|e| Unread::Refused(Reason::Phone(e)))?;
+        self.saw(front.clone(), asked);
+        if &front != expected {
+            self.block_screen();
+            if front == Front::Locked {
+                return Err(Unread::Locked);
+            }
+            self.allowed(&front).map_err(Unread::Refused)?;
+            return Err(Unread::Refused(Reason::ScreenMoved));
+        }
+        if orientation.is_none() || way.ok().flatten() != orientation {
+            return Err(Unread::Refused(Reason::ScreenMoved));
+        }
+        Ok(front)
+    }
+
     pub(super) async fn read_display(
         &mut self,
         how: &Read,
         end: &mut SequenceEnd,
         display: Display,
     ) -> Result<Option<(Tree, Option<Front>)>, Unread> {
-        let Some(handle) = display.handle else {
-            return Ok(None);
-        };
-        if end.view.as_ref() != Some(&display.view)
+        if end.way != Some(display.way)
+            || end.view.as_ref() != Some(&display.view)
             || self.trusted_root(&display.view) != Some(end.app_mark)
             || display.how.reader != how.reader
             || display.how.keep_out != how.keep_out
@@ -128,7 +162,7 @@ impl<C: Connect> Worker<C> {
         let answer = tokio::select! {
             biased;
             () = over(self.turn.clone(), self.closing.clone()) => return Err(Unread::Refused(Reason::Interrupted)),
-            answer = timeout(limit, device.element_identifier(&handle)) => answer.ok().flatten(),
+            answer = timeout(limit, device.element_identifier(&display.handle)) => answer.ok().flatten(),
         };
         let took = began.elapsed();
         self.last_call = Instant::now();
@@ -136,38 +170,11 @@ impl<C: Connect> Worker<C> {
         let Some(id) = answer.filter(|id| took < limit && numeric_identifier(id)) else {
             return Ok(None);
         };
-        // An identifier has no AX root. Even with no exclusions a heartbeat
-        // plus lock alone cannot detect a silent same-name bundle switch.
-        // The direct question samples lock and processes concurrently.
-        let asked = Instant::now();
-        let mut question = self.question().map_err(Unread::Refused)?;
-        let (send, ready) = oneshot::channel();
-        let turning = self
-            .device
-            .as_mut()
-            .ok_or(Unread::Refused(Reason::Interrupted))?
-            .ask_orientation(ready);
-        let _ = send.send(());
-        let limit = self.limits.call;
-        let (front, way) = tokio::join!(self.answer(&mut question, limit), timeout(limit, turning));
-        let front = front
-            .map_err(Unread::Refused)?
-            .unwrap_or(Err(Fault::Slow))
-            .map_err(|e| Unread::Refused(Reason::Phone(e)))?;
-        self.saw(front.clone(), asked);
-        if front != display.view.front {
-            self.block_screen();
-            if front == Front::Locked {
-                return Err(Unread::Locked);
-            }
-            self.allowed(&front).map_err(Unread::Refused)?;
-            return Err(Unread::Refused(Reason::ScreenMoved));
-        }
+        let front = self
+            .close_result(&display.view.front, Some(display.way))
+            .await?;
         self.check_sequence_end(end, true)?;
         self.still_wanted().map_err(Unread::Refused)?;
-        if way.ok().flatten() != Some(display.way) {
-            return Err(Unread::Refused(Reason::Landscape));
-        }
         let still = match (video, self.watched_still()) {
             (None, None) => self.scene().is_none(),
             (Some((old, stream)), Some((now, live))) => old == now && stream.same_channel(&live),

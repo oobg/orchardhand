@@ -606,10 +606,10 @@ If the listener reconciles only after the keypad scan, the result still needs it
 process list even without exclusions. Two bundles can share the same AX display name.
 
 For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
-opening app check. A direct question closes the scan under protection rules. Only with no excluded
-apps, a complete Calculator result with identifiers, the same trusted root and an unchanged reconciled
-listener can a separate lock query close the scan without another process list. With that listener the
-worker allows 300 ms from the last lift for feedback, including time spent confirming delivery.
+opening app check. Every result scan closes with an independent process list and lock check,
+even when no display handle was available and the exclusion list is empty. The direction at the
+start and end of the scan must match the row. With that listener the worker allows 300 ms from
+the last lift for feedback, including time spent confirming delivery.
 Overlapping highlights may still be moving then. The worker can use the complete result if the same
 monitor and foreground cover the row and scan, the AX root matches and the layout stays fixed during
 the scan. Missing identifiers or elements rule out a moving result even when the protected-app

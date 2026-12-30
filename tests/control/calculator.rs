@@ -2545,6 +2545,40 @@ async fn invalid_display_identifiers_fall_back_to_one_independently_checked_dump
 }
 
 #[tokio::test(start_paused = true)]
+async fn display_query_fallback_refuses_a_rotation() {
+    let (phone, control, how) = display_row(false).await;
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    at(&phone).identifier = None;
+    at(&phone).during_tree = Some(|p| tree_of(p).orientation = Some(Orientation::LandscapeLeft));
+    let result = control.read_tree(how).await;
+    assert_eq!(at(&phone).identifiers.len(), 1);
+    assert_eq!(at(&phone).tree_requests, 2);
+    assert!(matches!(result, Err(Unread::Refused(Reason::ScreenMoved))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn display_query_without_a_candidate_refuses_a_silent_same_name_switch() {
+    let (phone, control, mut how) = keypad().await;
+    how.keep_out.clear();
+    how.quick = false;
+    how.is_result = true;
+    at(&phone).after_touches = Some((SUM.len(), write_display));
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    at(&phone).during_tree = Some(|p| {
+        p.front = Front::App(APP.into());
+        let tree = tree_of(p);
+        assert_eq!(tree.app_name.as_deref(), Some("Calculator"));
+        tree.elements.last_mut().unwrap().identifier = Some("other app text".into());
+    });
+    let result = control.read_tree(how).await;
+    assert!(at(&phone).identifiers.is_empty());
+    assert_eq!(at(&phone).tree_requests, 2);
+    assert!(matches!(result, Err(Unread::Refused(Reason::ScreenMoved))));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_display_reply_cannot_overrule_an_interruption_or_silent_bundle_change() {
     for case in [
         "silent same name",
@@ -2697,7 +2731,7 @@ async fn the_last_highlight_can_outlive_the_start_of_the_identifier_scan() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_an_unrestricted_result_can_close_with_a_lock_check_alone() {
+async fn every_result_scan_closes_with_an_independent_process_list() {
     for case in ["clear", "locked", "excluded"] {
         let (phone, control, mut how) = keypad().await;
         if case != "excluded" {
@@ -2720,12 +2754,8 @@ async fn only_an_unrestricted_result_can_close_with_a_lock_check_alone() {
         let p = at(&phone);
         assert_eq!(answer.is_ok(), case != "locked", "{case}");
         assert_eq!(p.tree_requests, 2);
-        assert_eq!(
-            p.questions - before,
-            usize::from(case == "excluded"),
-            "{case}"
-        );
-        assert_eq!(p.lock_checks, usize::from(case != "excluded"), "{case}");
+        assert_eq!(p.questions - before, 1, "{case}");
+        assert_eq!(p.lock_checks, 0, "{case}");
     }
 }
 
@@ -3862,7 +3892,7 @@ async fn a_delivered_result_can_supply_a_quick_screen_and_one_clear() {
         if matches!(case, "direct" | "screen") {
             assert_eq!(
                 (p.tree_requests, p.questions, p.orientation_requests),
-                (2, 1, 2 + usize::from(case == "screen")),
+                (2, 1, 3 + usize::from(case == "screen")),
                 "{case}"
             );
             assert!(p.times.last().unwrap().duration_since(began) < Duration::from_millis(100));
