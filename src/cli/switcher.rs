@@ -600,6 +600,11 @@ impl<D: Device> Device for Watched<D> {
         self.front_call(true)
     }
 
+    fn confirm_release(&mut self) -> Asking {
+        // A reply proves connectivity only. It cannot establish which app arrived.
+        self.inner.confirm_release()
+    }
+
     fn ask_power(&mut self) -> Powering {
         self.inner.ask_power()
     }

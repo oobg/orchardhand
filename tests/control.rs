@@ -95,6 +95,8 @@ struct Phone {
     questions: usize,
     monitor_checks: usize,
     monitor_delay: Duration,
+    release_checks: Vec<usize>,
+    release_stalled: bool,
     /// The phone tells on its own what is in front.
     heard: Option<Publisher>,
     revision_delay: Option<Duration>,
@@ -676,6 +678,17 @@ impl Page {
 }
 
 impl Device for Line {
+    fn confirm_release(&mut self) -> Asking {
+        let mut p = at(&self.0);
+        let events = p.events.len();
+        p.release_checks.push(events);
+        if p.release_stalled {
+            return Box::pin(std::future::pending());
+        }
+        let front = p.front.clone();
+        Box::pin(async move { Ok(front) })
+    }
+
     fn confirm_front(&mut self) -> Asking {
         let phone = self.0.clone();
         if at(&phone).heard.is_none() {
@@ -1175,6 +1188,8 @@ fn phone() -> Shared {
         lags: None,
         questions: 0,
         monitor_checks: 0,
+        release_checks: Vec::new(),
+        release_stalled: false,
         monitor_delay: Duration::from_millis(50),
         heard: None,
         revision_delay: None,
@@ -5097,6 +5112,38 @@ async fn a_touch_without_an_answer_does_not_delay_stopping_or_leaving() {
         }
         assert_eq!(at(&phone).events, [Event::Up]);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_checks_for_a_reply_after_the_up_report() {
+    let phone = phone();
+    let control = start(&phone);
+    let task = running(&control, long_press()).await;
+    assert!(control.stop().await);
+    task.await.unwrap();
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    assert_eq!(at(&phone).release_checks, [2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_written_up_report_stays_unconfirmed_until_the_phone_answers() {
+    let phone = phone();
+    let control = start(&phone);
+    let task = running(&control, long_press()).await;
+    at(&phone).release_stalled = true;
+    let began = Instant::now();
+    assert!(!control.stop().await);
+    assert!(began.elapsed() < Duration::from_secs(2));
+    task.await.unwrap();
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    assert_eq!(at(&phone).release_checks, [2]);
+    sleep(Duration::from_millis(2500)).await;
+    assert!(!control.stop().await);
+    assert_eq!(at(&phone).release_checks, [2, 3]);
+    at(&phone).release_stalled = false;
+    sleep(Duration::from_secs(5)).await;
+    assert!(control.stop().await);
+    assert_eq!(at(&phone).release_checks, [2, 3, 4]);
 }
 
 #[tokio::test(start_paused = true)]

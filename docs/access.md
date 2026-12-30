@@ -168,11 +168,14 @@ turn off Tailscale on the iPhone.
 3. `ohand` tries to stop the running input and lift the finger or key. Part of the input may have arrived.
 4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
-The command then says whether the iPhone confirmed the lift. If it did not, restart the iPhone, or look at its screen:
-something may still be pressed. The same goes when `ohand` was killed during an input. `ohand take` keeps failing like this, also after a
+When a release is needed, `ohand` sends the release reports and waits up to one second for a fresh reply from the
+iPhone. The reply checks the connection. It cannot show which keys or touches iOS still sees.
+
+If a report failed to go out or the iPhone did not answer, restart the iPhone or look at its screen.
+Something may still be pressed. The same goes when `ohand` was killed during an input. `ohand take` keeps failing like this, also after a
 restart, until one of these happens:
 
-- The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.
+- The same process sends the release again and gets a reply. `ohand` tries that by itself.
 - You look at the iPhone itself and run `ohand take --checked`, which says that nothing is pressed. If it still fails, end
   the process with `ohand stop` or by stopping the server, and run it again.
 
@@ -209,7 +212,7 @@ Keep `ohand take` available on the host until you have confirmed the shortcut wo
 
 **Listen past “You have control.”** The reply is in English. Tailscale has to be on, and `ohand serve` has to run.
 
-- “Nothing is held down” confirms the release. The last action may still have arrived.
+- “Nothing is held down” means no [release check](#take-control) is pending. The last action may still have arrived.
 - If a finger or key may still be held down, or the last action may not have stopped, you have control but still need to
   [check the iPhone](#take-control). Do not run `ohand give` yet.
 - If the reply says you do not or may not have control, or you hear an error, silence or only part of the reply,

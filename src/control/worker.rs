@@ -937,6 +937,9 @@ impl<C: Connect> Worker<C> {
                 // What was held down may do something only now.
                 self.outdate_screens();
                 result = self.lift(event).await;
+                if result.is_ok() {
+                    result = self.check_release().await;
+                }
             }
             if result.is_err() {
                 let pause = self.pause_after(self.lift_failures);
@@ -956,6 +959,12 @@ impl<C: Connect> Worker<C> {
             Event::Key(k) => call!(self, self.limits.event, key(k, false)),
             Event::Button(b) => call!(self, self.limits.event, button(b, false)),
         }
+    }
+
+    async fn check_release(&mut self) -> Result<(), Fault> {
+        // An up report has no reply of its own. Keep checking even on Stop.
+        let limit = self.limits.event.min(Duration::from_secs(1));
+        call!(self, limit, confirm_release()).map(|_| ())
     }
 
     fn pause_after(&self, failures: u32) -> Duration {
@@ -3863,6 +3872,7 @@ impl<C: Connect> Worker<C> {
     /// and it is never given up because a caller left.
     async fn let_go(&mut self, event: impl Fn(usize) -> Event, count: usize) -> Result<(), Reason> {
         let mut result = Ok(());
+        let pending = self.held.len();
         for i in 0..count {
             let mut up = false;
             for _ in 0..2 {
@@ -3876,9 +3886,19 @@ impl<C: Connect> Worker<C> {
             }
             if !up {
                 self.held.push(event(i));
-                self.lift_failures = 0;
-                self.lift_at = Instant::now() + self.limits.retry_first;
             }
+        }
+        // Send all the ups before waiting, so a slow reply cannot prolong a chord.
+        if self.held.len() - pending < count
+            && let Err(fault) = self.check_release().await
+        {
+            self.held.truncate(pending);
+            self.held.extend((0..count).map(event));
+            result = Err(Reason::Phone(fault));
+        }
+        if self.held.len() > pending {
+            self.lift_failures = 0;
+            self.lift_at = Instant::now() + self.limits.retry_first;
         }
         // What changed while it was held is not yet what it did.
         self.input_at = self.input_at.map(|_| Instant::now());

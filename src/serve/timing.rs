@@ -255,6 +255,15 @@ impl<D: Device> Device for Timed<D> {
         self.front_call(true)
     }
 
+    fn confirm_release(&mut self) -> Asking {
+        let answer = self.inner.confirm_release();
+        let running = self.clock.begin(Phase::Other);
+        Box::pin(async move {
+            let _running = running;
+            answer.await
+        })
+    }
+
     /// Nobody waits for it, so it takes no time.
     fn ask_power(&mut self) -> Powering {
         self.inner.ask_power()

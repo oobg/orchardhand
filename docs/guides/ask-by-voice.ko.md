@@ -124,7 +124,8 @@ VoiceOver를 쓴다면 오른쪽으로 쓸어 다음 항목으로 이동하고 �
 **URL 콘텐츠 가져오기** 다음에 **텍스트 말하기**를 추가하고 응답 전체를 읽도록 하세요.
 `ohand status`에서 “아이폰의 단축어로 에이전트를 멈출 수 있습니다.”가 나오는지 확인하세요.
 
-- “You have control. Nothing is held down.”이면 아이폰을 되찾았고 눌린 키나 손가락도 없어요.
+- “You have control. Nothing is held down.”이면 아이폰을 되찾았고 확인이 남은 해제 요청이 없어요.
+  해제가 필요했다면 신호를 보낸 뒤 아이폰의 응답을 받았다는 뜻이에요. 실제로 어떤 키나 터치가 눌려 있는지는 알 수 없어요.
 - “You have control, but”으로 시작하면 마지막 동작이 끝났는지 아이폰에서 확인하세요.
 - “You do NOT have control”이나 “You may NOT have control”이 들리거나 답이 끊기면 컴퓨터에서 `ohand take`를 실행하세요.
 

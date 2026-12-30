@@ -258,6 +258,11 @@ pub trait Device: Send + 'static {
     fn confirm_front(&mut self) -> Asking {
         self.ask_front()
     }
+    /// Wait for a fresh reply after sending the last up report. This checks
+    /// connectivity, not the physical state of a finger or key.
+    fn confirm_release(&mut self) -> Asking {
+        self.confirm_front()
+    }
     /// Start asking for the battery. It never fails, because nothing depends on it,
     /// and what the phone does not say stays unknown.
     fn ask_power(&mut self) -> Powering {
@@ -2565,7 +2570,7 @@ impl Drop for Leave {
 /// How far [`Control::hand_over`] got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandOver {
-    /// The iPhone confirmed that no finger or key is held down.
+    /// No release is pending. The iPhone answered after any required up reports.
     pub lifted: bool,
     /// The screen stream and the keyboard of this connection are closed. While
     /// they are open, the iPhone may not show its own keyboard. If false, closing
