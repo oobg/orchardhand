@@ -77,18 +77,21 @@ would count for the other.
 
 With history and statistics enabled, `ohand taps --open Calculator` can learn one complete
 portrait keypad. The owner-only file `fixed-layout.json` holds the bundle ID, orientation, screen
-width and height, and allowlisted button names and coordinates. It contains no display text,
+width and height, allowlisted button names and coordinates, flags for the localized root and
+bounds feed, the top edge of the fixed keys, and a checksum bound to the app build, video
+geometry and keypad pixels. The number above the keys is excluded. It contains no display text,
 device identifier, network address, app version or image. The worker excludes fields, ambiguous
 or covered keys, disabled controls, labels that require confirmation and the top 8% of the screen.
 It does not learn protected apps. `ohand forget`, `ohand stats off`, `ohand history clear` and
 `ohand history off` remove the file.
 
-The same live connection must independently verify the file against a complete keypad reading.
-After a restart the first launch needs that reading again. An app version check runs during the
-animation. A missing or late answer, an edited file, a different screen or a break in monitoring
-prevents reuse. C and AC can replace each other silently. Every spelling of both keys stays out of
+The first monitored launch from Home on a new connection can use the record. The app version
+check runs during the animation. A missing or late answer, a checksum mismatch, a change of
+video geometry or keypad pixels, or a break in monitoring prevents reuse. Older records without
+these checks need one complete keypad reading before reuse. C and AC can replace each other
+silently. Every spelling of both keys stays out of
 the file. On iPhone the worker ties the learned size in points to the same app version, portrait
-direction, decoder, video dimensions and app pixels. It checks the settled foreground and requires
+direction and video dimensions. The decoder and app pixels must stay the same during selection. It checks the settled foreground and requires
 a new lock heartbeat, direction response and matching video after permission. An independent report
 of logical bounds, when available, must also agree. See the
 [launch checks](../spec/sources-control.md#opening-an-app-and-tapping-its-buttons).

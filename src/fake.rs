@@ -147,6 +147,8 @@ struct State {
     #[cfg(test)]
     keypad: Option<u16>,
     #[cfg(test)]
+    display_pixel: u16,
+    #[cfg(test)]
     moving_keypad: bool,
     #[cfg(test)]
     no_surface: bool,
@@ -154,6 +156,10 @@ struct State {
     pending_keypad_list: bool,
     #[cfg(test)]
     frozen_frame: Option<tokio::time::Instant>,
+    #[cfg(test)]
+    dated_video: Option<tokio::time::Instant>,
+    #[cfg(test)]
+    listener_front: Option<Front>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
     log: crate::control::FrontLog,
@@ -234,6 +240,8 @@ impl Default for Fake {
             #[cfg(test)]
             keypad: None,
             #[cfg(test)]
+            display_pixel: 0,
+            #[cfg(test)]
             moving_keypad: false,
             #[cfg(test)]
             no_surface: false,
@@ -241,6 +249,10 @@ impl Default for Fake {
             pending_keypad_list: false,
             #[cfg(test)]
             frozen_frame: None,
+            #[cfg(test)]
+            dated_video: None,
+            #[cfg(test)]
+            listener_front: None,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -459,6 +471,8 @@ impl Fake {
             return;
         };
         let (now, front) = (tokio::time::Instant::now(), state.front.clone());
+        #[cfg(test)]
+        let front = state.listener_front.clone().unwrap_or(front);
         let last = heard.borrow().clone().filter(|last| last.front == front);
         heard.send_modify(|slot| {
             state.log.record(&front);
@@ -747,6 +761,18 @@ impl Device for Fake {
         })
     }
 
+    #[cfg(test)]
+    fn confirm_front(&mut self) -> Asking {
+        if self.state().dated_video.is_none() {
+            return self.ask_front();
+        }
+        let phone = self.clone();
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            Ok(phone.state().front.clone())
+        })
+    }
+
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
     }
@@ -765,6 +791,24 @@ impl Device for Fake {
                 .as_ref()
                 .map_or(Some(Orientation::Portrait), |tree| tree.orientation)
         })
+    }
+
+    #[cfg(test)]
+    async fn element_identifier(&mut self, handle: &[u8]) -> Option<String> {
+        let state = self.state();
+        state
+            .tree
+            .as_ref()?
+            .elements
+            .iter()
+            .find(|e| e.handle.as_deref() == Some(handle))?
+            .identifier
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn video_span(&self) -> Option<(tokio::time::Instant, tokio::time::Instant)> {
+        Some((self.state().dated_video?, tokio::time::Instant::now()))
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
@@ -982,6 +1026,7 @@ impl Device for Fake {
             _ => 40,
         };
         let mut picture = rusty_h265::Picture::new(width, 64, 1, 8, 8);
+        picture.planes[0].row_mut(6)[8] = state.display_pixel;
         picture.planes[0].row_mut(48)[8] = pixel;
         crate::control::TapFrame::Current {
             came: state.frozen_frame.unwrap_or_else(tokio::time::Instant::now),

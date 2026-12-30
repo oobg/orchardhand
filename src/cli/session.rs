@@ -581,7 +581,9 @@ impl Session {
                     Request::Batch { capture, .. } => (capture.as_deref(), false),
                     _ => (None, true),
                 };
-                let mut answer = self.batch(steps, capture, *show, sequence, timer).await?;
+                let mut answer = self
+                    .batch(steps, capture, *show, sequence, *read, timer)
+                    .await?;
                 if *read && answer.outcome == Ending::Sent && answer.reason.is_none() {
                     let how = Read {
                         is_result: sequence,
@@ -2082,7 +2084,7 @@ impl Session {
         if to == Go::Back {
             // It is known which app is next, but not whether it is protected.
             return self
-                .batch(&[Move::Go { to }], None, show, false, timer)
+                .batch(&[Move::Go { to }], None, show, false, false, timer)
                 .await;
         }
         self.switcher.watch.home_rested().await;
@@ -2571,6 +2573,7 @@ impl Session {
         capture: Option<&str>,
         show: bool,
         sequence: bool,
+        read: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         // Before the first step goes out.
@@ -2592,7 +2595,9 @@ impl Session {
         let control = self.asking();
         self.seen = None;
         let send = async {
-            if sequence {
+            if sequence && read {
+                control.taps_with_result(batch).await
+            } else if sequence {
                 control.tap_sequence(batch).await
             } else {
                 control.batch(batch).await

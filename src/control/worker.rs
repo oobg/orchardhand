@@ -429,10 +429,9 @@ struct Sample {
     at: Instant,
 }
 
-/// Only for the next request. Keep the AX identity and the evidence
-/// from before the last down, never a point or the text of a screen.
+/// One result request can consume the row's display evidence.
 struct SequenceEnd {
-    display: Option<Box<display::Display>>,
+    display: Result<Option<Box<display::Display>>, Box<Unread>>,
     way: Option<Orientation>,
     expect: Expect,
     app_mark: u64,
@@ -1932,13 +1931,13 @@ impl<C: Connect> Worker<C> {
             }
         }
         self.check_sequence_end(&mut end, false)?;
-        if let Some(display) = end.display.take()
+        if let Some(display) = std::mem::replace(&mut end.display, Ok(None)).map_err(|e| *e)?
             && let Some(result) = Box::pin(self.read_display(&how, &mut end, *display)).await?
         {
             return Ok(result);
         }
         let began = Instant::now();
-        let frame = self.calculator_frame();
+        let frame = self.result_frame().or_else(|| self.calculator_frame());
         let read = self.read_watched(&how, end.view.as_ref()).await?;
         if !read.tree.has_ended() {
             return Err(Unread::CleanupUnconfirmed);
@@ -4139,9 +4138,11 @@ impl<C: Connect> Worker<C> {
             {
                 let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
                 let way = self.pin_direction(button.screen.tree.screen.orientation)?;
-                let clear = (from_map && tap.wait == Wait::Sent && self.tracks.batch.is_none())
-                    .then(|| button.result_clear())
-                    .flatten();
+                let clear = (from_map
+                    && matches!(tap.wait, Wait::Sent | Wait::Seen)
+                    && self.tracks.batch.is_none())
+                .then(|| button.result_clear())
+                .flatten();
                 self.button = previous.take();
                 // Requesting a key frame breaks the continuous coverage
                 // that authorizes this repeat, even if it arrives at once.
@@ -4209,7 +4210,7 @@ impl<C: Connect> Worker<C> {
             && matches!(&view, Some(v) if matches!(&v.front, Front::App(id) if id == crate::elements::CALCULATOR))
             && Box::pin(self.prime_clear()).await?;
         let mut shown = match check_map {
-            Some(button) => Box::pin(self.recheck_map(&button.screen, &how, &mut expect)).await?,
+            Some(button) => Box::pin(self.recheck_map(&button, &how, &mut expect)).await?,
             None => self.read_to_tap(&how, &mut expect).await?,
         };
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
@@ -4373,6 +4374,8 @@ impl<C: Connect> Worker<C> {
                         self.remember_view(&how, &shown.tree, Some(view), shown.began)
                 {
                     Some(snapshot::Button {
+                        clear_only: false,
+                        stationary: false,
                         screen,
                         id: Some(picked.id.clone()),
                         selected_at: None,
@@ -5986,7 +5989,28 @@ impl<C: Connect> Worker<C> {
         // Otherwise a lock in that short time is not noticed here, and the phone is
         // asked to open the app.
         let scene = self.scene();
-        let recent = self.recent_observation();
+        // An unchanged Home has no new "since" timestamp. A reconciled
+        // Home heartbeat after our press can cover the launch origin.
+        // Calculator still has to arrive and pass its own lock checks.
+        let recent = self.recent_observation().or_else(|| {
+            let up = self.home_up?;
+            (app.ready
+                && app.app == crate::elements::CALCULATOR
+                && !app.restarts()
+                && app.link.is_none()
+                && self.reader.state.layouts.enabled()
+                && !self.reader.verify_front
+                && !self.screen_blocked()
+                && up.elapsed() <= self.limits.news
+                && self.last_input.is_some_and(|at| at <= up)
+                && self
+                    .front
+                    .as_ref()
+                    .is_some_and(|(f, at)| *f == Front::Home && *at >= up)
+                && self.monitored_screen()?.front == Front::Home
+                && self.news()?.asked >= self.last_input?)
+                .then_some(Front::Home)
+        });
         let told = self.told.take().filter(|(front, asked)| {
             (!self.requires_direct() || recent.as_ref() == Some(front))
                 && matches!(front, Front::App(_) | Front::Home)

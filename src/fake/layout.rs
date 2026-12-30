@@ -12,6 +12,399 @@ use crate::{
 use std::{fs, path::Path};
 use tokio::time::{Instant, sleep};
 
+fn korean_pad(phone: &Fake) {
+    let mut tree = keyboard();
+    tree.app_name = Some("계산기".into());
+    let display = tree.elements.last_mut().unwrap();
+    display.handle = Some(vec![60, 7]);
+    display.identifier = Some("StandardInputView;value:0".into());
+    phone.shows(tree);
+    let mut state = phone.state();
+    state.no_surface = true;
+    state.pace.as_mut().unwrap().launch = 62 * MS;
+    state.pace.as_mut().unwrap().front = 627 * MS;
+    state.dated_video = Some(Instant::now());
+}
+
+async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, single: bool) {
+    let how = Read {
+        reader: "cli".into(),
+        ..Read::default()
+    };
+    calls.clear();
+    phone
+        .state()
+        .tree
+        .as_mut()
+        .unwrap()
+        .elements
+        .last_mut()
+        .unwrap()
+        .identifier = Some("StandardInputView;value:6,912".into());
+    if single {
+        // The last picture may already be old by the closing process query.
+        sleep(300 * MS).await;
+        phone.state().frozen_frame = Some(Instant::now());
+    }
+    let start = Instant::now();
+    let result = control
+        .read_tree(Read {
+            is_result: true,
+            ..how.clone()
+        })
+        .await
+        .unwrap();
+    result.told.set();
+    let read = calls.since(start);
+    if single {
+        assert_eq!(
+            read.iter()
+                .filter(|c| c.call == "read element identifier")
+                .count(),
+            1,
+            "{read:?}"
+        );
+        assert!(!read.iter().any(|c| c.call == "read elements"), "{read:?}");
+        assert_eq!(result.elements.len(), 1);
+        assert_eq!(
+            result.elements[0].identifier.as_deref(),
+            Some("StandardInputView;value:6,912")
+        );
+    }
+    let began = Instant::now();
+    // Static decoded picture, live dated packets and lock heartbeats.
+    phone.state().frozen_frame.get_or_insert(began);
+    assert_eq!(
+        control.front().await.unwrap(),
+        Front::App(CALCULATOR.into())
+    );
+    let tap = TapRead {
+        how: Read { quick: true, ..how },
+        expect: Some(Expect::App(CALCULATOR.into())),
+        press: Press::Once,
+        wait: Wait::Seen,
+        seen: None,
+    };
+    let pick = elements::picker(Wanted::Named(Named::only(
+        CLEAR.into(),
+        Some(elements::Kind::Key),
+    )))
+    .0;
+    let done = control.tap_read(tap, pick).await;
+    let clear = calls.since(began);
+    assert_eq!(done.outcome, Outcome::Sent, "{done:?} {clear:?}");
+    assert!(
+        !clear.iter().any(|c| c.call == "read elements"),
+        "{clear:?}"
+    );
+    assert!(clear.iter().any(|c| c.call == "ask orientation"));
+    let direct = single && phone.state().no_surface;
+    assert_eq!(
+        clear.iter().filter(|c| c.call == "app in front").count(),
+        usize::from(direct),
+        "{clear:?}"
+    );
+    if !direct {
+        assert!(began.elapsed() <= 310 * MS, "{clear:?}");
+    }
+    assert!(began.elapsed() < 1000 * MS, "{clear:?}");
+    eprintln!("AC --wait seen {:?}, {clear:?}", began.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ssh_open_waits_for_the_last_animation_notice_before_scanning() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    // The layout notice belongs to the still moving launch animation.
+    // A scan submitted at 300 ms would have to be compared.
+    phone.state().pace.as_mut().unwrap().settle = 350 * MS;
+    let log = phone.state().log.clone();
+    tokio::spawn(async move {
+        sleep(610 * MS).await;
+        log.changed(false);
+    });
+    run(&control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ssh_reconnect_reads_the_learned_file_before_first_contact() {
+    let store = temporary();
+    {
+        let (phone, control, calls) = setup(store.dir());
+        korean_pad(&phone);
+        run(&control, &calls, true).await;
+    }
+    assert!(store.dir().join("fixed-layout.json").is_file());
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    // Only the number above the keypad changed between connections.
+    phone.state().display_pixel = 200;
+    let home = control.go(crate::control::Go::Home, vec![]).await;
+    assert_eq!(home.outcome, Outcome::Sent, "{home:?}");
+    calls.clear();
+    let began = Instant::now();
+    let report = control.taps_with_result(open_sum()).await;
+    let measured = calls.since(began);
+    assert_eq!(report.done.len(), 11, "{report:?} {measured:?}");
+    let first = measured.iter().find(|c| c.call == "touch").unwrap();
+    assert!(first.at_ms < 1000, "{measured:?}");
+    let scans: Vec<_> = measured
+        .iter()
+        .filter(|c| c.call == "read elements")
+        .collect();
+    assert_eq!(scans.len(), 1, "{measured:?}");
+    assert!(scans[0].at_ms > first.at_ms, "{measured:?}");
+    eprintln!(
+        "reconnected first touch {} ms, first AX {} ms",
+        first.at_ms, scans[0].at_ms
+    );
+    result_and_seen_clear(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn regression_reconnect_rejects_a_replaced_key() {
+    let store = temporary();
+    {
+        let (phone, control, calls) = setup(store.dir());
+        korean_pad(&phone);
+        run(&control, &calls, true).await;
+    }
+    assert!(store.dir().join("fixed-layout.json").is_file());
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    {
+        let mut state = phone.state();
+        state.keypad = Some(200);
+        state.tree.as_mut().unwrap().elements[1].name = Some("Send payment".into());
+    }
+    let began = Instant::now();
+    let report = control.tap_sequence(open_sum()).await;
+    let log = calls.since(began);
+    assert_eq!(report.done.len(), 1, "{log:?}");
+    assert!(!log.iter().any(|c| c.call == "touch"));
+    assert!(log.iter().any(|c| c.call == "read elements"));
+}
+
+async fn clear_after_isolated_result(lost: bool, at_permission: bool, stationary: bool) {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    phone.state().no_surface = !lost;
+    run(&control, &calls, true).await;
+    let how = Read {
+        reader: "cli".into(),
+        ..Read::default()
+    };
+    phone
+        .state()
+        .tree
+        .as_mut()
+        .unwrap()
+        .elements
+        .last_mut()
+        .unwrap()
+        .identifier = Some("StandardInputView;value:6,912".into());
+    let result = control
+        .read_tree(Read {
+            is_result: true,
+            ..how.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.elements.len(), 1);
+    assert_eq!(
+        result.elements[0].identifier.as_deref(),
+        Some("StandardInputView;value:6,912")
+    );
+    result.told.set();
+    let began = Instant::now();
+    phone.state().actions.clear();
+    if stationary {
+        phone.state().frozen_frame = Some(began);
+    }
+    let change = move |phone: &Fake| {
+        let mut state = phone.state();
+        if lost {
+            state.no_surface = true;
+            state.tree.as_mut().unwrap().size = Some((428., 866.));
+        } else {
+            // Same name, same pixels, no listener event.
+            state.listener_front = Some(state.front.clone());
+            state.front = Front::App("other.calculator".into());
+        }
+    };
+    if !at_permission {
+        change(&phone);
+    }
+    let device = phone.clone();
+    let control = control.asking_first(move || {
+        if at_permission {
+            change(&device);
+        }
+        Ok(())
+    });
+    let tap = TapRead {
+        how: Read { quick: true, ..how },
+        expect: Some(Expect::App(CALCULATOR.into())),
+        press: Press::Once,
+        wait: Wait::Seen,
+        seen: None,
+    };
+    let pick = elements::picker(Wanted::Named(Named::only(
+        CLEAR.into(),
+        Some(elements::Kind::Key),
+    )))
+    .0;
+    let report = control.tap_read(tap, pick).await;
+    let log = calls.since(began);
+    assert!(
+        !phone.actions().iter().any(|a| a.starts_with("down")),
+        "{report:?} {log:?}"
+    );
+    assert_eq!(report.outcome, Outcome::NotSent, "{log:?}");
+    if lost && !at_permission {
+        assert!(log.iter().any(|c| c.call == "read elements"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn regression_single_result_cannot_clear_after_losing_bounds() {
+    for stationary in [false, true] {
+        clear_after_isolated_result(true, false, stationary).await;
+        clear_after_isolated_result(true, true, stationary).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn regression_single_result_cannot_clear_an_unannounced_namesake() {
+    for stationary in [false, true] {
+        clear_after_isolated_result(false, false, stationary).await;
+        clear_after_isolated_result(false, true, stationary).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn isolated_clear_uses_independent_display_state_when_available() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    phone.state().no_surface = false;
+    run(&control, &calls, true).await;
+    result_and_seen_clear(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ssh_open_reads_one_korean_display_then_clears() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    run(&control, &calls, true).await;
+    result_and_seen_clear(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ssh_seen_clear_on_a_static_result() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    phone
+        .state()
+        .tree
+        .as_mut()
+        .unwrap()
+        .elements
+        .last_mut()
+        .unwrap()
+        .handle = None;
+    run(&control, &calls, true).await;
+    result_and_seen_clear(&phone, &control, &calls, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_static_clear_rechecks_the_live_epoch_video_and_direction_at_permission() {
+    for case in ["lock", "switch", "touch", "rotation", "video", "disconnect"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        korean_pad(&phone);
+        run(&control, &calls, true).await;
+        let how = Read {
+            reader: "cli".into(),
+            ..Read::default()
+        };
+        let result = control
+            .read_tree(Read {
+                is_result: true,
+                ..how.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.elements.len(), 1);
+        result.told.set();
+        phone.state().frozen_frame = Some(Instant::now());
+        phone.state().actions.clear();
+        let device = phone.clone();
+        let control = control.asking_first(move || {
+            let mut state = device.state();
+            match case {
+                "lock" => state.log.record(&Front::Locked),
+                "switch" => state.log.record(&Front::App("other.app".into())),
+                "touch" => state.log.changed(true),
+                "rotation" => {
+                    state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                }
+                "video" => state.dated_video = None,
+                "disconnect" => state.without_changes = true,
+                _ => unreachable!(),
+            }
+            state.log.record(&Front::App(CALCULATOR.into()));
+            state.log.reconciled();
+            Ok(())
+        });
+        let tap = TapRead {
+            how: Read { quick: true, ..how },
+            expect: Some(Expect::App(CALCULATOR.into())),
+            press: Press::Once,
+            wait: Wait::Seen,
+            seen: None,
+        };
+        let pick = elements::picker(Wanted::Named(Named::only(
+            CLEAR.into(),
+            Some(elements::Kind::Key),
+        )))
+        .0;
+        let report = control.tap_read(tap, pick).await;
+        assert_eq!(report.outcome, Outcome::NotSent, "{case}: {report:?}");
+        assert!(
+            !phone.actions().iter().any(|s| s.starts_with("down")),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_rejects_changed_coordinates_build_and_video_size() {
+    for case in ["edit", "version", "size"] {
+        let store = temporary();
+        let (_, first, calls) = setup(store.dir());
+        run(&first, &calls, true).await;
+        drop(first);
+        let (phone, control, calls) = setup(store.dir());
+        match case {
+            "edit" => {
+                let path = store.dir().join("fixed-layout.json");
+                let mut file: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                file["keys"]["1"] = serde_json::json!([140, 360]);
+                fs::write(path, file.to_string()).unwrap();
+            }
+            "version" => phone.has_apps_of_version("other"),
+            "size" => phone.state().tree.as_mut().unwrap().size = Some((480., 926.)),
+            _ => unreachable!(),
+        }
+        run(&control, &calls, true).await;
+    }
+}
+
 const MS: Duration = Duration::from_millis(1);
 const SUM: &str = "1234+5678=";
 const CLEAR: &str = "모두 지우기";
@@ -112,7 +505,8 @@ async fn run(control: &Control, calls: &Calls, cold: bool) {
     eprintln!("cold={cold}, launch to first down {first} ms, AX {ax}");
     assert_eq!(ax, usize::from(cold), "{calls:?}");
     if cold {
-        assert!(at("read elements") >= at("launch") + 250 + 300);
+        let launch = calls.iter().find(|c| c.call == "launch").unwrap();
+        assert!(at("read elements") >= launch.at_ms + launch.ms + 300);
     } else {
         assert!(first < 1000, "{calls:?}");
     }
@@ -130,7 +524,9 @@ async fn learn_open_and_clear() {
         "{data}"
     );
     let json: serde_json::Value = serde_json::from_str(&data).unwrap();
-    assert_eq!(json.as_object().unwrap().len(), 5);
+    assert_eq!(json.as_object().unwrap().len(), 9);
+    assert_eq!(json["keypad_y"].as_f64(), Some(220.));
+    assert_eq!(json["check"].as_str().unwrap().len(), 64);
     assert_eq!(json["keys"].as_object().unwrap().len(), 17);
     assert_eq!(json["orientation"], "portrait");
     assert_eq!(

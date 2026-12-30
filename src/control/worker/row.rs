@@ -113,6 +113,11 @@ impl<C: Connect> Worker<C> {
             // early notification alone does not end the launch animation.
             self.hold(PICTURE_AFTER.saturating_sub(replied.elapsed()))
                 .await?;
+            if self.reader.state.layouts.collecting() {
+                // The launch animation can outlast the minimum hold. Let
+                // its layout notifications arrive before pinning AX.
+                self.wait_until_still().await?;
+            }
             if let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect)).await? {
                 // Display handles belong only to the scan that produced them.
                 return Ok((ground, points, None));
@@ -268,13 +273,13 @@ impl<C: Connect> Worker<C> {
         } else {
             None
         };
-        let before = if sequence { self.monitored() } else { None };
+
         let (mut shown, mut layout_changed, keys) = loop {
             let reuse = cached.is_some();
             let shown = if let Some(shown) = cached.take() {
                 shown
             } else if from_map && let Some(button) = &delivered {
-                Box::pin(self.recheck_map(&button.screen, &row.how, &mut expect)).await?
+                Box::pin(self.recheck_map(button, &row.how, &mut expect)).await?
             } else {
                 self.read_for_tap(&row.how, &mut expect, opening.as_mut())
                     .await?
@@ -366,10 +371,19 @@ impl<C: Connect> Worker<C> {
                     self.learn_layout(&shown.tree, before).await;
                 }
                 let read = shown.began;
-                let display = before
-                    .filter(|view| shown.monitored && Some(view) == self.prepared_view.as_ref())
+                // Bind to the scan that actually authorized the row. A
+                // replacement may have a different layout or handle.
+                let display = self
+                    .reading_view
+                    .clone()
+                    .filter(|view| {
+                        sequence
+                            && !from_map
+                            && shown.monitored
+                            && Some(view) == self.prepared_view.as_ref()
+                    })
                     .and_then(|view| {
-                        display::Display::from_pad(&shown, &keys, view, &row.how).map(Box::new)
+                        self.display_from_pad(&shown.tree, read, &keys, view, &row.how)
                     });
                 let keys = keys.into_iter().zip(points).collect();
                 return Ok(Row {

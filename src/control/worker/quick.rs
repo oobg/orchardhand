@@ -88,6 +88,15 @@ impl<C: Connect> Worker<C> {
             result = self
                 .quick_tap(batch, (step, end), run, &mut watch, &mut before, report)
                 .await;
+            if step == first
+                && result.is_ok()
+                && self.tracks.read_result
+                && self.reader.state.layouts.hit()
+                && !batch.show
+                && let Step::TapRead { pick, .. } = &batch.steps[first]
+            {
+                run.reading = self.begin_display_scan(pick.reader);
+            }
             if self.touched {
                 run.sent = true;
             }

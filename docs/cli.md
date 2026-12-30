@@ -369,11 +369,13 @@ ohand taps 7 + 2 = --read
   There is no implicit clear. Use `ohand do calc 1234+5678` to clear first and enter a calculation.
 - After `--open`, the first keypad reading waits at least 300 ms from the launch reply. This includes
   time spent confirming the foreground and preparing input. Reopening Apple Calculator from Home can
-  use a [learned keypad](reference/learned-times.md#fixed-keypad) on the same connection. The settled
-  app monitor, app version, portrait direction, video dimensions and keypad picture must agree.
+  use a [learned keypad](reference/learned-times.md#fixed-keypad) after reconnecting. The settled
+  app monitor, app version, portrait direction, video dimensions and keypad pixels must agree. The first tap
+  still requires matching fresh pictures across selection and permission.
   The worker checks any separate report of the screen bounds against the learned size in points.
 - During input, each tap still needs permission. A reported touch, lock, app or layout change or loss of the
-  active listener stops the sequence. The command does not inspect video or read the screen between taps.
+  active listener stops the sequence. A learned row with `--read` starts a quick scan after the first tap
+  to obtain a current display handle. The scan never supplies new tap positions.
   If iOS reports an app switch late, taps sent in the meantime can reach the new app, even a protected one.
   If the switch stops the sequence, unconfirmed taps are `unknown` and do not count toward `done`.
   Keep the phone still. An unreported turn can send the remaining taps to old positions.
@@ -407,8 +409,12 @@ there is no field or dangerous prompt. The clear key can change its name from C 
 layout event, so each tap needs a fresh reading even when the app has another display name.
 The result just delivered by `taps --read` can supply that reading once. For example, if the result
 shows `모두 지우기`, an immediate `ohand tap --name "모두 지우기"` can avoid another accessibility
-reading. It requires a matching frame that started arriving after permission. On a native iPhone
-it also waits for a new lock heartbeat and asks for the interface direction. If a separate screen
+reading, including with `--wait seen`. A numeric result alone cannot identify AC. The worker must
+also have seen AC on the same keypad and verified its pixels. On a stationary result with no new
+picture in 60 ms, continuous dated video, a fresh lock heartbeat and a new orientation check
+can confirm the same screen after permission. After a single-element result, the worker
+also verifies the bundle independently after permission. Without a local display report,
+this requires a foreground query alongside the direction check. If a separate screen
 size report disappears after delivery, the worker reads the screen again before reusing the key.
 It never infers AC from the last key pressed. A simultaneous delay in video and app notifications
 can let a tap reach another app before the switch is detected.
