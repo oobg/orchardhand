@@ -32,7 +32,7 @@ impl Archive {
     pub fn open(bytes: &[u8]) -> Option<Self> {
         let mut list = bounded::read(bytes, LARGEST)?.into_dictionary()?;
         let objects = list.remove("$objects")?.into_array()?;
-        let root = list.get("$top")?.as_dictionary()?.get("root")?.clone();
+        let root = list.remove("$top")?.into_dictionary()?.remove("root")?;
         Some(Self { objects, root })
     }
 
@@ -100,25 +100,21 @@ impl<'a> Item<'a> {
     }
 
     /// The members of a list. A missing one stays out.
-    pub fn members(self) -> Option<Vec<Self>> {
+    pub fn members(self) -> Option<impl Iterator<Item = Self>> {
         let members = self.object()?.get("NS.objects")?.as_array()?;
-        Some(
-            members
-                .iter()
-                .filter_map(|m| follow(self.objects, m))
-                .collect(),
-        )
+        Some(members.iter().filter_map(move |m| follow(self.objects, m)))
     }
 
-    /// Keys and values. A value is `None` when the phone sent nothing there.
-    pub fn entries(self) -> Option<Vec<(Self, Option<Self>)>> {
+    // Require the caller to consume even trailing keys. A broken reference
+    // invalidates the entire table, including a match earlier in the list.
+    pub fn visit(self, mut visit: impl FnMut(Self, Option<Self>) -> Option<()>) -> Option<()> {
         let object = self.object()?;
         let keys = object.get("NS.keys")?.as_array()?;
         let values = object.get("NS.objects")?.as_array()?;
-        keys.iter()
-            .zip(values)
-            .map(|(k, v)| Some((follow(self.objects, k)?, follow(self.objects, v))))
-            .collect()
+        for (key, value) in keys.iter().zip(values) {
+            visit(follow(self.objects, key)?, follow(self.objects, value))?;
+        }
+        Some(())
     }
 
     /// A list with at most `most` members, all of which must be present.
@@ -139,7 +135,12 @@ impl<'a> Item<'a> {
         if many > most || many != self.object()?.get("NS.objects")?.as_array()?.len() {
             return None;
         }
-        self.entries().map(Some)
+        let mut entries = Vec::with_capacity(many);
+        self.visit(|k, v| {
+            entries.push((k, v));
+            Some(())
+        })?;
+        Some(Some(entries))
     }
 
     /// A list has members and no keys.
@@ -163,8 +164,14 @@ impl<'a> Item<'a> {
 
     /// The value for a key that is a text.
     pub fn entry(self, key: &str) -> Option<Self> {
-        let mut entries = self.entries()?.into_iter();
-        entries.find(|(k, _)| k.text() == Some(key))?.1
+        let mut found = None;
+        self.visit(|k, v| {
+            if found.is_none() && k.text() == Some(key) {
+                found = Some(v);
+            }
+            Some(())
+        })?;
+        found.flatten()
     }
 
     pub fn shape(self) -> String {
@@ -209,5 +216,24 @@ mod tests {
         };
         assert!(archive(8));
         assert!(!archive(1000));
+    }
+
+    #[test]
+    fn a_late_broken_key_invalidates_an_earlier_match() {
+        let table = |keys: Vec<Value>| {
+            Value::Dictionary(Dictionary::from_iter([
+                ("NS.keys", Value::Array(keys)),
+                ("NS.objects", Value::Array(vec![1.into(), 2.into()])),
+            ]))
+        };
+        for key in [Value::Uid(plist::Uid::new(42)), "$null".into()] {
+            let value = table(vec!["a".into(), key]);
+            assert!(follow(&[], &value).unwrap().entry("a").is_none());
+        }
+        let value = table(vec!["a".into(), "a".into()]);
+        assert_eq!(
+            follow(&[], &value).unwrap().entry("a").unwrap().number(),
+            Some(1)
+        );
     }
 }

@@ -45,7 +45,7 @@ use crate::{
     aloud::warn,
     app_link::{self, Checked, Given},
     cli::{
-        calls::{Calls, Measured},
+        calls::Calls,
         cause::Cause,
         logins::screens::CLOSED,
         names, picture,
@@ -57,7 +57,7 @@ use crate::{
         setup::words::Line,
         status::with_side,
         steps::{Kept, Steps},
-        switcher::{Memory, Watched},
+        switcher::{Memory, Watch},
         times,
         uses::Version,
         way::{self, Way},
@@ -1569,6 +1569,15 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
     }
 }
 
+pub(crate) fn measured(
+    connect: impl Connect,
+    clock: Clock,
+    watch: Watch,
+    calls: Calls,
+) -> impl Connect {
+    crate::cli::session::measured(Timed::new(connect, clock), watch, calls)
+}
+
 impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     async fn next(&mut self) -> Option<Turn> {
         if let Ok(turn) = self.locks.try_recv() {
@@ -1956,10 +1965,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     /// The control module, which connects as soon as it is started.
     fn control(&mut self) -> Control {
         if let Some(phone) = self.phone.take() {
-            let phone = Timed::new(phone(), self.clock.clone());
-            let phone = Watched::new(phone, self.switcher.memory.watch.clone());
             let calls = Calls::default();
-            let phone = Measured::new(phone, calls.clone());
+            let phone = measured(
+                phone(),
+                self.clock.clone(),
+                self.switcher.memory.watch.clone(),
+                calls.clone(),
+            );
             let control = Control::start(phone, self.limits.clone());
             self._hearing = Some(self.guiding.follow(&self.switcher.memory));
             self.session = self.home.take().map(|(folder, address)| {

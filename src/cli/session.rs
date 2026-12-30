@@ -32,7 +32,7 @@ use super::{
     saved::Address,
     status::{self, Health},
     steps::{Steps, Trail},
-    switcher::{Apart, Memory, Watched},
+    switcher::{Apart, Memory, Watch, Watched},
     times::Observer,
     zones::{self, Zone},
 };
@@ -250,14 +250,18 @@ impl Timer {
     }
 }
 
+pub(crate) fn measured(connect: impl Connect, watch: Watch, calls: Calls) -> impl Connect {
+    Measured::new(Watched::new(connect, watch), calls)
+}
+
 impl Session {
     /// Starts connecting at once.
     pub fn start(connect: impl Connect, limits: Limits, rules: Rules) -> Self {
         let calls = Calls::default();
         let (fresh, last_letter) = (limits.seen, limits.last_letter);
         let switcher = Memory::new(Some(rules.folder().to_owned()));
-        let connect = Watched::new(connect, switcher.watch.clone());
-        let control = Control::start(Measured::new(connect, calls.clone()), limits);
+        let connect = measured(connect, switcher.watch.clone(), calls.clone());
+        let control = Control::start(connect, limits);
         let guiding = Guiding::default();
         Self {
             _hearing: Some(guiding.follow(&switcher)),
