@@ -234,6 +234,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 mod batch;
 mod by_reading;
 mod checking;
+mod display;
 mod password;
 mod practice;
 mod quick;
@@ -430,6 +431,7 @@ struct Sample {
 /// Only for the next request. Keep the AX identity and the evidence
 /// from before the last down, never a point or the text of a screen.
 struct SequenceEnd {
+    display: Option<Box<display::Display>>,
     expect: Expect,
     app_mark: u64,
     view: Option<snapshot::View>,
@@ -1451,7 +1453,10 @@ impl<C: Connect> Worker<C> {
                     {
                         self.look_after = None;
                     }
-                    self.keep(&tree, front, &read, began);
+                    // An isolated result cannot authorize input on a screen.
+                    if !read.is_result || tree.has_all_elements() {
+                        self.keep(&tree, front, &read, began);
+                    }
                     tree
                 });
                 read_screen = tree.as_ref().is_ok_and(Tree::has_ended);
@@ -1907,6 +1912,13 @@ impl<C: Connect> Worker<C> {
             }
         }
         self.check_sequence_end(&mut end, false)?;
+        if let Some(display) = end.display.take() {
+            if let Some(result) = Box::pin(self.read_display(&how, &mut end, *display)).await? {
+                return Ok(result);
+            }
+            // Even an unrestricted fallback needs a direct closing list.
+            self.reader.verify_front = true;
+        }
         let began = Instant::now();
         let frame = self.calculator_frame();
         let read = self.read_watched(&how, end.view.as_ref()).await?;

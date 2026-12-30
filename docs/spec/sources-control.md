@@ -652,11 +652,20 @@ The AX decoder processes one element at a time and borrows the nested archive by
 checks the entire tree. Filtering the dump down to the requested keys would miss overlapping
 controls and secure fields. The observed protocol has no key-only query.
 
-The AX service sends one start request. A quick read accepts the first usable dump. The result scan
+The AX service sends one start request. A quick read accepts the first usable dump. A full result scan
 waits for identifiers on that same connection because the displayed number can occur only in an
 identifier. The service must confirm cleanup. With a 2,377 ms identifier scan and a 1,100 ms independent
 closing check, these two calls alone take 3,477 ms. Reusing the resulting map saves the next scan.
 It cannot make a fresh protected result available within a second at these device timings.
+
+When a reconciled listener covers the keypad scan and the whole row, the worker can instead
+ask for the display's `Identifier` on that listener using [the attribute query](screen-reading-protocol.md#54-reading-attributes).
+Only a numeric `StandardInputView;value:` reply qualifies. The response contains just that element.
+A new process list checks the bundle even without exclusions because an identifier has no AX root
+and a heartbeat can miss a switch. Lock and orientation checks run alongside the list.
+In `one_display_question_replaces_the_result_dump`, a simulated 240 ms query and a 150 ms
+closing check take 390 ms with no video. With a 1,011 ms closing check the same calls would
+take 1,251 ms. The display query and its timing still need verification on a phone.
 
 For the iOS 27 trace at `94c7d0a0`, the 231 ms launch, 1,597 ms initial dump and 145 ms
 direction check alone total 1,973 ms. With a one-second independent process query, the

@@ -56,6 +56,47 @@ const ID: [i64; 1] = [25];
 const TRAITS: [i64; 1] = [77];
 const HANDLE: [i64; 1] = [60];
 
+/// The inspector shares the listener's DTX connection. A tree dump uses
+/// another service and must always finish its stop exchange.
+pub(super) fn identifier_question(id: u32, handle: &[u8]) -> Vec<u8> {
+    use super::focus::{element, wrapped};
+    use idevice::dvt::message::AuxValue;
+    let mut fields = Dictionary::new();
+    fields.insert(
+        "AttributeNameValue_v1".into(),
+        wrapped("passthrough", "Identifier"),
+    );
+    let attribute = wrapped("AXAuditElementAttribute_v1", wrapped("passthrough", fields));
+    dtx::question_on(
+        0,
+        id,
+        "deviceElement:valueForAttribute:",
+        Some(vec![
+            AuxValue::archived_value(element(handle)),
+            AuxValue::archived_value(attribute),
+        ]),
+    )
+}
+
+pub(super) fn identifier_reply(message: &Received) -> Option<String> {
+    if message.channel != 0
+        || message.turn != 1
+        || !message.is_return()
+        || message.wants_reply
+        || !message.arguments.is_empty()
+        || message.body.len() > 4096
+    {
+        return None;
+    }
+    let archive = Archive::open(&message.body)?;
+    let root = archive.root()?;
+    if root.entries_up_to(2)??.len() != 2 || root.entry("ObjectType")?.text()? != "passthrough" {
+        return None;
+    }
+    let text = root.entry("Value")?.text()?;
+    (!text.is_empty() && text.len() <= 128).then(|| text.to_owned())
+}
+
 /// Serialize readings, including socket shutdown, across connections to one iPhone.
 #[derive(Clone, Default)]
 pub struct Turns(Arc<Mutex<State>>);
