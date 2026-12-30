@@ -4,6 +4,7 @@
 //! up to whoever presses.
 
 use std::{
+    collections::HashMap,
     fmt,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -25,7 +26,7 @@ const MOST_CHOICES: usize = 20;
 
 /// The same kinds as in a reading.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, JsonSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, clap::ValueEnum, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 #[value(rename_all = "snake_case")]
@@ -78,17 +79,89 @@ impl Named {
     /// What finds this element on this screen.
     pub(super) fn of(tree: &Tree, element: &Element) -> Self {
         let mut named = Self {
-            name: element.name.clone().unwrap_or_default(),
+            name: choices::name_of(element).into(),
             kind: Some(element.kind.into()),
             number: None,
             screen: Some(tree.screen_id.clone()),
         };
-        let same: Vec<_> = tree.elements.iter().filter(|e| named.fits(e)).collect();
-        if same.len() > 1 {
-            let place = same.iter().position(|e| e.id == element.id);
-            named.number = place.map(|i| i + 1);
+        let mut total = 0;
+        let mut position = None;
+        for e in tree.elements.iter().filter(|e| named.fits(e)) {
+            total += 1;
+            if position.is_none() && e.id == element.id {
+                position = Some(total);
+            }
+        }
+        if total > 1 {
+            named.number = position;
         }
         named
+    }
+
+    /// Count only the requested names, but count them over the entire reading.
+    /// An escaped label can match both its literal and its written spelling.
+    pub(super) fn for_choices(tree: &Tree, selected: &[&Element]) -> Vec<Self> {
+        if selected.is_empty() {
+            return Vec::new();
+        }
+        let mut groups = HashMap::new();
+        let mut escaped = false;
+        for e in selected {
+            let name = choices::name_of(e);
+            escaped |= name.contains('\\');
+            let (_, ids) = groups
+                .entry(Kind::from(e.kind))
+                .or_insert_with(HashMap::new)
+                .entry(name)
+                .or_insert_with(|| (0, HashMap::new()));
+            ids.insert(e.id.as_str(), 0);
+        }
+        for e in &tree.elements {
+            let kind = Kind::from(e.kind);
+            let Some(names) = groups.get_mut(&kind) else {
+                continue;
+            };
+            let mut count = |name: &str| {
+                if let Some((total, ids)) = names.get_mut(name) {
+                    *total += 1;
+                    if let Some(position) = ids.get_mut(e.id.as_str())
+                        && *position == 0
+                    {
+                        *position = *total;
+                    }
+                }
+            };
+            let field = matches!(kind, Kind::TextField | Kind::SearchField);
+            if field {
+                count("");
+            }
+            if let Some(name) = e.name.as_deref() {
+                if !field || !name.is_empty() {
+                    count(name);
+                }
+                if escaped {
+                    let shown = written(name);
+                    if shown != name {
+                        count(&shown);
+                    }
+                }
+            }
+        }
+        selected
+            .iter()
+            .map(|e| {
+                let kind = Kind::from(e.kind);
+                let name = choices::name_of(e);
+                let (total, ids) = &groups[&kind][name];
+                let position = ids[e.id.as_str()];
+                Self {
+                    name: name.into(),
+                    kind: Some(kind),
+                    number: (*total > 1 && position != 0).then_some(position),
+                    screen: Some(tree.screen_id.clone()),
+                }
+            })
+            .collect()
     }
 
     /// The only field of this type on the screen, whatever it is called. Some iPhones give a
@@ -120,7 +193,9 @@ impl Named {
             return self.kind == Some(element.kind.into());
         }
         // Someone could copy it from the text of the screen.
-        let is_called = |name: &str| name == self.name || written(name) == self.name;
+        let is_called = |name: &str| {
+            name == self.name || self.name.contains('\\') && written(name) == self.name
+        };
         element.name.as_deref().is_some_and(is_called)
             && self.kind.is_none_or(|kind| kind == element.kind.into())
     }
@@ -722,26 +797,43 @@ fn only<'a>(
     }
     check(tree)?;
     let fits = |e: &&Element| wanted.fits(e) && counts(e);
-    let found: Vec<&Element> = tree.elements.iter().filter(fits).collect();
-    let element = match (found.as_slice(), wanted.number) {
-        ([], _) if by_type => return Err(Unclear::NoField),
-        ([], _) => return Err(Unclear::NotFound),
-        ([one], None) => *one,
-        (_, None) if by_type => return Err(Unclear::SeveralFields),
-        (several, None) => {
-            let choices = several.iter().zip(1..).map(|(e, number)| Choice {
-                number,
-                kind: e.kind.into(),
-                at: e.tap.map(|p| (p.x, p.y)),
-            });
-            return Err(Unclear::Ambiguous(choices.collect()));
-        }
-        (several, Some(number)) => {
-            let chosen = number.checked_sub(1).and_then(|i| several.get(i));
-            chosen.ok_or(Unclear::NoSuchNumber(several.len()))?
-        }
+    let mut found = tree.elements.iter().filter(fits);
+    let Some(first) = found.next() else {
+        return Err(if by_type {
+            Unclear::NoField
+        } else {
+            Unclear::NotFound
+        });
     };
-    Ok(element)
+    if let Some(number) = wanted.number {
+        if number == 1 {
+            return Ok(first);
+        }
+        let mut total = 1;
+        for e in found {
+            total += 1;
+            if total == number {
+                return Ok(e);
+            }
+        }
+        return Err(Unclear::NoSuchNumber(total));
+    }
+    let Some(second) = found.next() else {
+        return Ok(first);
+    };
+    if by_type {
+        return Err(Unclear::SeveralFields);
+    }
+    let choices = [first, second]
+        .into_iter()
+        .chain(found)
+        .zip(1..)
+        .map(|(e, number)| Choice {
+            number,
+            kind: e.kind.into(),
+            at: e.tap.map(|p| (p.x, p.y)),
+        });
+    Err(Unclear::Ambiguous(choices.collect()))
 }
 
 /// What an element says, only as far as anybody may see it.
@@ -814,6 +906,34 @@ mod tests {
     const BUTTON: u64 = 1;
     const TEXT: u64 = 1 << 6;
     const DISABLED: u64 = 1 << 8;
+
+    #[tokio::test]
+    async fn perf_t1_written_and_literal_ordinals() {
+        let screen = tree(
+            vec![
+                element("Pay\u{200b}", BUTTON, 100.),
+                element(r"Pay\u200b", TEXT, 150.),
+                element(r"Pay\u200b", BUTTON, 200.),
+                element(r"Pay\u200b", BUTTON, 250.),
+                element("", 1 << 18, 300.),
+                element("Field", 1 << 18, 350.),
+            ],
+            false,
+        )
+        .await;
+        let all: Vec<_> = screen.elements.iter().collect();
+        let names = Named::for_choices(&screen, &all);
+        for (e, mut name) in all.iter().zip(names) {
+            let actual = name.number.take();
+            let matches: Vec<_> = all.iter().filter(|other| name.fits(other)).collect();
+            let expected = matches
+                .iter()
+                .position(|other| other.id == e.id)
+                .filter(|_| matches.len() > 1)
+                .map(|i| i + 1);
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[tokio::test]
     async fn a_name_can_be_copied_from_the_text_of_the_screen() {

@@ -726,24 +726,40 @@ impl RawTree {
         }
         let kind = |e: &RawElement| Kind::of(e.traits.unwrap_or_default());
         let keyboard = self.places_of_keyboard();
-        let is_beside = |i: &usize| !keyboard.contains(i);
-        let beside: Vec<_> = (0..self.elements.len()).filter(is_beside).collect();
-        let beside = beside.into_iter().map(|i| &self.elements[i]);
+        let mut on_keyboard = vec![false; self.elements.len()];
+        for &i in &keyboard {
+            on_keyboard[i] = true;
+        }
+        let beside = self
+            .elements
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (!on_keyboard[i]).then_some(e));
         let is_focused =
             |e: &RawElement| e.traits.unwrap_or_default() & FOCUSED != 0 && kind(e).is_field();
         let mut focused = beside.clone().enumerate().filter(|(_, e)| is_focused(e));
         let (Some((cursor, _)), None) = (focused.next(), focused.next()) else {
             return Err("not exactly one field had the cursor");
         };
-        let says = |e: &RawElement| sealed(kind(e), e.name.as_deref(), e.value.as_deref());
-        let frames: Vec<_> = beside.clone().map(|e| e.frame).collect();
+        let count = self.elements.len() - keyboard.len();
+        let mut says = Vec::with_capacity(count);
+        let mut kinds = Vec::with_capacity(count);
+        let mut frames = Vec::with_capacity(count);
+        let mut answers = Vec::with_capacity(count);
+        for e in beside {
+            let kind = kind(e);
+            says.push(sealed(kind, e.name.as_deref(), e.value.as_deref()));
+            kinds.push(kind);
+            frames.push(e.frame);
+            answers.push(is_an_answer(e.name.as_deref()));
+        }
         Ok(Rest {
             app: self.app_name.clone(),
-            says: beside.clone().map(says).collect(),
-            kinds: beside.clone().map(kind).collect(),
+            says,
+            kinds,
             covered_from: self.covered_from(&keyboard, frames[cursor]),
             frames,
-            answers: beside.map(|e| is_an_answer(e.name.as_deref())).collect(),
+            answers,
             cursor,
         })
     }
@@ -755,13 +771,11 @@ impl RawTree {
         const BETWEEN: f64 = 44.0;
         /// The most that one line is high.
         const LINE: f64 = 60.0;
-        let tops = keyboard
+        let mut tops = keyboard
             .iter()
             .map(|&i| self.elements[i].frame.map(|f| f[1]));
-        let top = tops
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .reduce(f64::min)?;
+        let top = tops.next()??;
+        let top = tops.try_fold(top, |top, y| Some(top.min(y?)))?;
         let [_, y, _, h] = field?;
         let is_attached = h <= LINE && y < top && (y + h - top).abs() <= BETWEEN;
         Some(if is_attached { y } else { top })
@@ -779,17 +793,22 @@ impl RawTree {
             return Vec::new();
         };
         let all = 0..self.elements.len();
-        let keys_in = |[x, y, w, h]: [f64; 4]| -> Vec<usize> {
+        let mut candidates = None;
+        let mut keys_in = |[x, y, w, h]: [f64; 4]| -> Vec<usize> {
             let is_in = |&i: &usize| {
-                kind(i) == Kind::Key
-                    && self.elements[i].frame.is_some_and(|[kx, ky, kw, kh]| {
-                        kx >= x - ABOUT
-                            && ky >= y - ABOUT
-                            && kx + kw <= x + w + ABOUT
-                            && ky + kh <= y + h + ABOUT
-                    })
+                self.elements[i].frame.is_some_and(|[kx, ky, kw, kh]| {
+                    kx >= x - ABOUT
+                        && ky >= y - ABOUT
+                        && kx + kw <= x + w + ABOUT
+                        && ky + kh <= y + h + ABOUT
+                })
             };
-            all.clone().filter(is_in).collect()
+            let keys = candidates.get_or_insert_with(|| {
+                all.clone()
+                    .filter(|&i| kind(i) == Kind::Key)
+                    .collect::<Vec<_>>()
+            });
+            keys.iter().copied().filter(is_in).collect()
         };
         let mut boards = all.clone().filter_map(|i| {
             let e = &self.elements[i];
@@ -799,8 +818,11 @@ impl RawTree {
                 && is_empty(&e.value)
                 && w >= width - ABOUT
                 && y + h >= height - ABOUT;
+            if !is_one {
+                return None;
+            }
             let keys = keys_in(frame);
-            (is_one && !keys.is_empty()).then_some((i, y, keys))
+            (!keys.is_empty()).then_some((i, y, keys))
         });
         let (Some((board, top, keys)), None) = (boards.next(), boards.next()) else {
             return Vec::new();
@@ -2024,7 +2046,13 @@ impl Tree {
     /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
     /// screen, wherever its elements are.
     pub fn says_the_same(&self, other: &Self) -> bool {
-        self.says() == other.says()
+        self.screen.orientation == other.screen.orientation
+            && self.elements.len() == other.elements.len()
+            && self
+                .elements
+                .iter()
+                .map(|e| e.says)
+                .eq(other.elements.iter().map(|e| e.says))
     }
 
     /// Two readings that say the same are equal, also when a clock, a timer or a
@@ -2100,6 +2128,49 @@ impl Tree {
         self.not_requested.contains(&"identifier")
     }
 
+    /// Bucket frames in reading order. Clamping both ends and the tap to the
+    /// same cells keeps the index conservative even for off-screen frames.
+    pub(crate) fn batch_points(&self) -> impl Fn(&Element) -> Result<Point, Reason> {
+        let side = self.elements.len().isqrt().clamp(1, 64);
+        let cell = move |x: f64, extent: Option<f64>| {
+            ((x / extent.unwrap_or(1.) * side as f64) as usize).min(side - 1)
+        };
+        let column = move |x| cell(x, self.screen.width);
+        let row = move |y| cell(y, self.screen.height);
+        let mut cells = vec![Vec::new(); side * side];
+        // Bound memory on screens full of large overlapping containers.
+        // In that case the ordinary ordered scan is cheaper than replication.
+        let mut budget = 16 * self.elements.len();
+        for (i, e) in self.elements.iter().enumerate() {
+            let Some(f) = e.frame else { continue };
+            let columns = column(f.x)..=column(f.x + f.width);
+            let rows = row(f.y)..=row(f.y + f.height);
+            let size = columns.clone().count() * rows.clone().count();
+            if size > budget {
+                cells.clear();
+                break;
+            }
+            budget -= size;
+            for y in rows {
+                for x in columns.clone() {
+                    cells[y * side + x].push(i);
+                }
+            }
+        }
+        move |e| {
+            if e.enabled == Some(false) {
+                return Err(Reason::Disabled);
+            }
+            if cells.is_empty() {
+                return self.place_of(e, true);
+            }
+            self.place_among(e, true, |tap| {
+                let bucket = &cells[row(tap.y) * side + column(tap.x)];
+                bucket.iter().map(|&i| &self.elements[i])
+            })
+        }
+    }
+
     /// Where to tap this element: the point that the iPhone gives for it, or the middle. The
     /// list does not say what is on top, so nothing else may be at that point, but for what is
     /// [`Self::is_under`] it and for its [`hint`](Element::is_hint_in). No other point is tried instead.
@@ -2112,19 +2183,33 @@ impl Tree {
 
     /// Focus needs the same screen coordinates, but nothing is pressed through an overlay.
     pub(crate) fn place_of(&self, element: &Element, touching: bool) -> Result<Point, Reason> {
+        self.place_among(element, touching, |_| self.elements.iter())
+    }
+
+    fn place_among<'a, I: Iterator<Item = &'a Element>>(
+        &'a self,
+        element: &Element,
+        touching: bool,
+        candidates: impl FnOnce(Place) -> I,
+    ) -> Result<Point, Reason> {
         let tap = element.tap.ok_or(Reason::OffScreen)?;
         let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
             return Err(Reason::OffScreen);
         };
         self.screen.direction()?;
         if touching {
-            self.check_overlap(element, tap)?;
+            self.check_overlap(element, tap, candidates(tap))?;
         }
         Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
     }
 
-    fn check_overlap(&self, element: &Element, tap: Place) -> Result<(), Reason> {
-        let over = self.elements.iter().find(|e| {
+    fn check_overlap<'a>(
+        &self,
+        element: &Element,
+        tap: Place,
+        mut candidates: impl Iterator<Item = &'a Element>,
+    ) -> Result<(), Reason> {
+        let over = candidates.find(|e| {
             let is_there = e.id != element.id && e.frame.is_some_and(|frame| frame.has(tap));
             is_there && !self.is_under(e, element) && !e.is_hint_in(element)
         });
@@ -2154,7 +2239,7 @@ impl Tree {
         if is_in_safari && other.is_web() && !tapped.is_web() {
             return true;
         }
-        if self.is_list_in_maps(other) && self.is_in_search_bar(tapped) {
+        if self.is_over_maps_list(other, tapped) {
             return true;
         }
         let is_control = matches!(tapped.kind, Kind::Button | Kind::Key);
@@ -2217,27 +2302,26 @@ impl Tree {
     /// The search field of Maps lies over the list of what was found. That list is one
     /// element, from a little above the field to the bottom of the screen. Elsewhere the
     /// same may be a dialog, so this is only for Maps.
-    fn is_list_in_maps(&self, list: &Element) -> bool {
-        let field = self.search_field().and_then(|field| field.frame);
-        let (Some(frame), Some(field), Some(height)) = (list.frame, field, self.screen.height)
-        else {
+    fn is_over_maps_list(&self, list: &Element, tapped: &Element) -> bool {
+        if self.app.bundle_id.as_deref() != Some(MAPS)
+            || list.kind != Kind::Unknown
+            || !list.raw.bits.iter().all(|bit| *bit == PLAIN)
+        {
             return false;
-        };
-        let is_plain = list.kind == Kind::Unknown && list.raw.bits.iter().all(|bit| *bit == PLAIN);
-        let begins = field.y - frame.y;
-        let ends = height - (frame.y + frame.height);
-        self.app.bundle_id.as_deref() == Some(MAPS)
-            && is_plain
-            && frame.holds(field)
-            && begins <= AROUND_SEARCH
-            && ends <= AROUND_SEARCH
-    }
-
-    /// The search field, or a button in it or beside it.
-    fn is_in_search_bar(&self, tapped: &Element) -> bool {
+        }
         let Some(field) = self.search_field() else {
             return false;
         };
+        let (Some(frame), Some(bar), Some(height)) = (list.frame, field.frame, self.screen.height)
+        else {
+            return false;
+        };
+        let begins = bar.y - frame.y;
+        let ends = height - (frame.y + frame.height);
+        if !(frame.holds(bar) && begins <= AROUND_SEARCH && ends <= AROUND_SEARCH) {
+            return false;
+        }
+        // The search field itself, or a button in it or beside it.
         let is_beside = |button: Frame, field: Frame| {
             button.y + ROUNDING >= field.y
                 && button.y + button.height <= field.y + field.height + ROUNDING
@@ -3289,6 +3373,174 @@ mod tests {
     const BUTTON: u32 = 0;
     const KEY: u32 = 5;
     const FIELD: u32 = 18;
+
+    fn perf_t1_raw(n: usize, dense: bool, boards: usize) -> RawTree {
+        let mut seed = 42u32;
+        let mut nodes = Vec::with_capacity(n);
+        for i in 0..n {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let label = [
+                "Open",
+                "열기",
+                "Delete",
+                "결제",
+                "Continue?",
+                "취소",
+                "Open",
+                "삭제할까요?",
+            ][(seed >> 29) as usize];
+            let mut e = element(&[if i % 4 == 0 { 6 } else { BUTTON }], Some(label), None);
+            let j = if dense { i % 8 } else { i };
+            e.frame = Some([
+                10. + (j % 50) as f64 * 40.,
+                400. + (j / 50) as f64 * 40.,
+                30.,
+                30.,
+            ]);
+            nodes.push(e);
+        }
+        nodes[0] = element(&[FIELD, 21], Some("Search"), None);
+        nodes[1] = element(&[BUTTON], Some("PIN ９８７６"), None);
+        nodes[2] = element(&[BUTTON], Some("7"), None);
+        nodes[3] = element(&[BUTTON], Some("suggest"), None);
+        nodes[3].frame = Some([0., 2950., 100., 50.]);
+        for e in &mut nodes[4..4 + boards] {
+            *e = element(&[], None, None);
+            e.frame = Some([0., 3000., 1999., 199.]);
+        }
+        for (i, e) in nodes[6..36].iter_mut().enumerate() {
+            *e = element(&[KEY], Some("a"), None);
+            e.frame = Some([i as f64 * 40., 2999., 30., 30.]);
+        }
+        nodes[n - 1] = element(&[24], Some("PIN"), Some("9876"));
+        RawTree {
+            size: Some((2000., 3200.)),
+            orientation: Some(Orientation::Portrait),
+            ..raw(nodes)
+        }
+    }
+
+    #[test]
+    fn perf_t1_order_and_secrets() {
+        for boards in 0..=2 {
+            let raw = perf_t1_raw(500, false, boards);
+            let keys = raw.places_of_keyboard();
+            if boards == 1 {
+                assert_eq!(keys, [3, 4].into_iter().chain(6..36).collect::<Vec<_>>());
+            } else {
+                assert!(keys.is_empty());
+            }
+            assert!(raw.whole_rest().is_ok());
+        }
+        let overflow = Tree::new(perf_t1_raw(3001, false, 1), false, None);
+        assert!(!overflow.complete);
+        assert!(overflow.elements[1].name.is_none());
+        for dense in [true, false] {
+            let mut raw = perf_t1_raw(500, dense, 1);
+            for wide in [0, 2, 100] {
+                for e in &mut raw.elements[36..36 + wide] {
+                    e.frame = Some([-1., -1., 2001., 3201.]);
+                }
+                let tree = Tree::new(raw.clone(), false, None);
+                let indexed = tree.batch_points();
+                for e in &tree.elements {
+                    assert_eq!(
+                        format!("{:?}", indexed(e)),
+                        format!("{:?}", tree.point_of(e))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release timings, one test thread"]
+    fn perf_t1_suite() {
+        use crate::elements::{Named, choices, find};
+        use std::{hint::black_box, time::Instant};
+        fn measure<A, B>(name: &str, setup: impl Fn() -> A, run: impl Fn(A) -> B) {
+            let mut samples = Vec::new();
+            for i in 0..110 {
+                let input = black_box(setup());
+                let start = Instant::now();
+                let result = black_box(run(input));
+                let elapsed = start.elapsed().as_secs_f64() * 1e6;
+                drop(result);
+                if i >= 10 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_by(f64::total_cmp);
+            println!("{name} {:.3} {:.3}", samples[49], samples[94]);
+        }
+        for (n, boards) in [(500, 0), (1000, 2), (2000, 1), (3001, 1)] {
+            for dense in [false, true] {
+                let raw = perf_t1_raw(n, dense, boards);
+                let mut tree = Tree::new(raw.clone(), false, None);
+                tree.screen_id = "fixed".into();
+                tree.captured_at.clear();
+                let other = tree.clone();
+                let queries = [
+                    Named::only("Open".into(), None),
+                    Named {
+                        number: Some(2),
+                        ..Named::only("열기".into(), None)
+                    },
+                    Named::only("Search".into(), None),
+                    Named {
+                        number: Some(n),
+                        ..Named::only("Open".into(), None)
+                    },
+                ];
+                let lookup =
+                    |t: &Tree| queries.each_ref().map(|q| find(t, q).map(|e| e.id.clone()));
+                let points = |t: &Tree| {
+                    let point = t.batch_points();
+                    t.elements.iter().map(point).collect::<Vec<_>>()
+                };
+                let rank = |t: &Tree| choices(t, "Open 열기");
+                let snapshot = format!(
+                    "{} {:?} {:?} {:?} {:?} {:?}",
+                    tree.json(),
+                    raw.places_of_keyboard(),
+                    points(&tree),
+                    lookup(&tree),
+                    rank(&tree),
+                    tree.says_the_same(&other)
+                );
+                let hash = snapshot
+                    .bytes()
+                    .fold(42u64, |h, b| h.wrapping_mul(1099511628211) ^ u64::from(b));
+                println!("case {n} {dense} {boards} {hash:016x}");
+                if let Some(dir) = std::env::var_os("T1_SNAPSHOTS") {
+                    let file = std::path::PathBuf::from(dir).join(format!("{n}-{dense}.txt"));
+                    if file.exists() {
+                        assert!(std::fs::read(file).unwrap() == snapshot.as_bytes());
+                    } else {
+                        std::fs::write(file, snapshot).unwrap();
+                    }
+                }
+                measure("places_of_keyboard", || &raw, RawTree::places_of_keyboard);
+                measure("choices_overlap", || &tree, points);
+                measure("find_elements", || &tree, lookup);
+                measure("risk_and_ranking", || &tree, rank);
+                measure(
+                    "tree_says_eq",
+                    || &tree,
+                    |t| t.says_the_same(black_box(&other)),
+                );
+                measure(
+                    "pipeline",
+                    || raw.clone(),
+                    |r| {
+                        let k = r.places_of_keyboard();
+                        let t = Tree::new(r, false, None);
+                        (k, lookup(&t), rank(&t), t.says_the_same(&other))
+                    },
+                );
+            }
+        }
+    }
 
     #[test]
     fn only_explicit_system_signs_name_a_cover() {

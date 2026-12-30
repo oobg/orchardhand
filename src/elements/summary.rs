@@ -90,7 +90,8 @@ pub fn summary(tree: &Tree, language: Language) -> String {
         lines.push(title(tree, language));
     }
 
-    let (questions, more) = choices::questions(tree, &choices::dangers(tree).1);
+    let (plain, dangerous) = choices::dangers(tree);
+    let (questions, more) = choices::questions(tree, &dangerous);
     for text in questions {
         lines.push(say(
             format!("This text asks something or needs care: \"{text}\"."),
@@ -123,7 +124,7 @@ pub fn summary(tree: &Tree, language: Language) -> String {
     let elements = tree.elements.iter().enumerate();
     let controls = elements.filter(|(i, e)| !keyboard.contains(i) && is_control(e));
     let controls: Vec<_> = controls.map(|(_, e)| e).collect();
-    lines.extend(controls_of(tree, &controls, language));
+    lines.extend(controls_of(tree, &controls, language, &plain, &dangerous));
     let count = tree.elements.len();
     let id = &tree.screen_id;
     lines.push(match is_part {
@@ -159,7 +160,13 @@ fn title(tree: &Tree, language: Language) -> String {
 
 /// The names of what it has to tap or to fill in, and then one sentence with the counts.
 /// Somebody who listens hears first what is there.
-fn controls_of(tree: &Tree, controls: &[&Element], language: Language) -> Vec<String> {
+fn controls_of(
+    tree: &Tree,
+    controls: &[&Element],
+    language: Language,
+    plain: &[&str],
+    dangerous: &[&str],
+) -> Vec<String> {
     if controls.is_empty() {
         let none = language.say(
             "No button, link, switch or field was found.",
@@ -168,14 +175,15 @@ fn controls_of(tree: &Tree, controls: &[&Element], language: Language) -> Vec<St
         return vec![none];
     }
     let is_clear = find::check(tree).is_ok();
+    let point = tree.batch_points();
     let can_tap = |e: &Element| {
         let is_chosen = choices::takes_taps(e) || choices::is_nameless_field(tree, e);
-        is_clear && is_chosen && tree.point_of(e).is_ok()
+        is_clear && is_chosen && point(e).is_ok()
     };
     let can_be_tapped = controls.iter().filter(|e| can_tap(e)).count();
 
     let mut lines = Vec::new();
-    let care = choices::care(tree);
+    let care = choices::care(tree, plain, dangerous);
     let is_named =
         |e: &&&Element| !name_of(e).trim().is_empty() || choices::is_nameless_field(tree, e);
     let named: Vec<_> = controls.iter().filter(is_named).collect();
