@@ -211,9 +211,24 @@ impl Reel {
             timestamp: packet.timestamp,
             made,
             came: now,
-            payload: packet.payload.to_vec(),
+            payload: packet.payload,
         };
-        self.order.put(number, piece, now);
+        if number == *self.order.next.get_or_insert(number) {
+            self.order.advance(number, now);
+            self.add(piece);
+        } else {
+            self.order.missing.get_or_insert(now);
+            self.order.early.insert(
+                number,
+                Piece {
+                    payload: piece.payload.to_vec(),
+                    marker: piece.marker,
+                    timestamp: piece.timestamp,
+                    made: piece.made,
+                    came: piece.came,
+                },
+            );
+        }
         // Only new sequence numbers get here. RTCP excludes RTP headers
         // and padding, as does the parser's payload slice.
         self.received.packets = self.received.packets.wrapping_add(1);
@@ -258,14 +273,14 @@ impl Reel {
         self.wants_key = true;
     }
 
-    fn add(&mut self, piece: Piece) {
+    fn add(&mut self, piece: Piece<impl AsRef<[u8]>>) {
         let is_new = |frame: &Frame| frame.timestamp != piece.timestamp;
         if self.frame.as_ref().is_none_or(is_new) {
             // The first packet saved at stream startup can itself begin
             // the sequence with a delimiter or video parameter set.
             let is_whole = self.frame.is_some()
                 || self.marked.take().is_some()
-                || self.decoder.is_some() && begins_sequence(&piece.payload);
+                || self.decoder.is_some() && begins_sequence(piece.payload.as_ref());
             if let Some(frame) = self.frame.take() {
                 self.finish(frame, false);
             }
@@ -275,7 +290,9 @@ impl Reel {
                 began: piece.came,
                 came: piece.came,
                 is_whole,
-                units: Vec::new(),
+                data: Vec::new(),
+                parameters: Vec::new(),
+                key: false,
                 open: None,
                 bytes: 0,
             });
@@ -285,7 +302,7 @@ impl Reel {
             // RTP packets may be reordered before assembly.
             frame.began = frame.began.min(piece.came);
             frame.came = frame.came.max(piece.came);
-            frame.is_whole &= frame.add(&piece.payload).is_some();
+            frame.is_whole &= frame.add(piece.payload.as_ref()).is_some();
         }
         // A still display may never send a following timestamp. Deliver
         // the last complete access unit without waiting for another one.
@@ -306,36 +323,27 @@ impl Reel {
             self.breaks();
             return;
         }
-        for unit in &frame.units {
-            self.parameters.keep(unit);
+        for range in &frame.parameters {
+            self.parameters.keep(&frame.data[range.clone()]);
         }
-        let is_key = frame.is_key();
+        let is_key = frame.key;
         if self.is_broken && !is_key {
             self.wants_key = true;
             return;
         }
-        let mut data = Vec::with_capacity(frame.bytes + 256);
-        if is_key {
+        let data = if is_key {
             let Some(sets) = self.parameters.all() else {
                 self.breaks();
                 return;
             };
-            for set in sets {
-                data.extend(START);
-                data.extend(set);
-            }
             (self.is_broken, self.wants_key, self.asked) = (false, false, None);
-        }
-        for unit in &frame.units {
-            // The key frame has them in front already.
-            if !(is_key && Parameters::place(unit).is_some()) {
-                data.extend(START);
-                data.extend(unit);
-            }
-        }
+            frame.with_parameters(sets)
+        } else {
+            frame.data.into()
+        };
         let video = VideoFrame {
             is_key,
-            data: data.into(),
+            data,
             made: frame.made,
             came: frame.came,
         };
@@ -537,7 +545,9 @@ impl Parameters {
     }
 
     fn keep(&mut self, unit: &[u8]) {
-        if let Some(place) = Self::place(unit) {
+        if let Some(place) = Self::place(unit)
+            && self.0[place].as_deref() != Some(unit)
+        {
             self.0[place] = Some(unit.to_vec());
         }
     }
@@ -582,23 +592,73 @@ struct Frame {
     /// When its last packet came.
     came: Instant,
     is_whole: bool,
-    units: Vec<Vec<u8>>,
+    // Build Annex B directly, retaining offsets only for parameter sets.
+    data: Vec<u8>,
+    parameters: Vec<std::ops::Range<usize>>,
+    key: bool,
     /// A unit that came in pieces so far.
-    open: Option<Vec<u8>>,
+    open: Option<usize>,
     bytes: usize,
 }
 
 impl Frame {
-    fn is_key(&self) -> bool {
-        let kinds = self.units.iter().filter_map(|unit| unit.first());
-        kinds.into_iter().any(|b| (16..=23).contains(&kind_of(*b)))
+    fn unit(&mut self, unit: &[u8]) {
+        self.data.extend(START);
+        let start = self.data.len();
+        self.data.extend_from_slice(unit);
+        self.completed(start);
+    }
+
+    fn completed(&mut self, start: usize) {
+        let unit = &self.data[start..];
+        if Parameters::place(unit).is_some() {
+            self.parameters.push(start..self.data.len());
+        } else if let Some(&first) = unit.first() {
+            self.key |= (16..=23).contains(&kind_of(first));
+        }
+    }
+
+    fn with_parameters(&self, sets: [&[u8]; 3]) -> std::sync::Arc<[u8]> {
+        // A run of repeated sets can be trimmed to its canonical suffix.
+        // Copy the remaining contiguous bytes directly into the shared frame.
+        if let [prefix @ .., vps, sps, pps] = self.parameters.as_slice() {
+            let mut offset = 0;
+            let contiguous = prefix.iter().chain([vps, sps, pps]).all(|range| {
+                let adjacent = range.start == offset + START.len();
+                offset = range.end;
+                adjacent
+            });
+            if contiguous
+                && [vps, sps, pps]
+                    .into_iter()
+                    .zip(sets)
+                    .all(|(range, set)| &self.data[range.clone()] == set)
+            {
+                return self.data[vps.start - START.len()..].into();
+            }
+        }
+        let mut data = Vec::with_capacity(
+            self.data.len() + sets.iter().map(|s| START.len() + s.len()).sum::<usize>(),
+        );
+        for set in sets {
+            data.extend(START);
+            data.extend_from_slice(set);
+        }
+        let mut pos = 0;
+        for range in &self.parameters {
+            data.extend_from_slice(&self.data[pos..range.start - START.len()]);
+            pos = range.end;
+        }
+        data.extend_from_slice(&self.data[pos..]);
+        data.into()
     }
 
     /// `None` when something is missing or makes no sense.
     fn add(&mut self, payload: &[u8]) -> Option<()> {
         self.bytes += payload.len();
         if self.bytes > MOST_BYTES {
-            self.units = Vec::new();
+            self.data = Vec::new();
+            self.parameters = Vec::new();
             self.open = None;
             return None;
         }
@@ -609,7 +669,9 @@ impl Frame {
         match kind {
             SEVERAL => {
                 let units = several(payload)?;
-                self.units.extend(units.into_iter().map(<[u8]>::to_vec));
+                for unit in units {
+                    self.unit(unit);
+                }
             }
             PIECE => {
                 let (&[first, second, about], data) = payload.split_first_chunk()?;
@@ -618,27 +680,32 @@ impl Frame {
                         return None;
                     }
                     // The header of the whole unit, with its own type.
-                    self.open = Some(vec![first & 0x81 | (about & 0x3f) << 1, second]);
+                    self.data.extend(START);
+                    self.open = Some(self.data.len());
+                    self.data
+                        .extend([first & 0x81 | (about & 0x3f) << 1, second]);
                 }
-                self.open.as_mut()?.extend(data);
+                let start = self.open?;
+                self.data.extend_from_slice(data);
                 if about & 0x40 != 0 {
-                    self.units.extend(self.open.take());
+                    self.open = None;
+                    self.completed(start);
                 }
             }
             // Only marks where a frame begins, or nothing that a decoder knows.
             35 | 50.. => {}
-            _ => self.units.push(payload.to_vec()),
+            _ => self.unit(payload),
         }
         Some(())
     }
 }
 
-struct Piece {
+struct Piece<T = Vec<u8>> {
     marker: bool,
     timestamp: u32,
     made: Option<Instant>,
     came: Instant,
-    payload: Vec<u8>,
+    payload: T,
 }
 
 enum Next {
@@ -676,19 +743,17 @@ impl Order {
         }
     }
 
-    fn put(&mut self, index: i64, piece: Piece, now: Instant) {
-        if index > *self.next.get_or_insert(index) {
-            self.missing.get_or_insert(now);
-        }
-        self.early.insert(index, piece);
+    fn advance(&mut self, number: i64, now: Instant) {
+        self.next = Some(number + 1);
+        // Another one may be missing, for less time than this one was.
+        self.missing = (!self.early.is_empty()).then_some(now);
     }
 
     fn next(&mut self, now: Instant) -> Option<Next> {
         let next = self.next.as_mut()?;
         if let Some(piece) = self.early.remove(next) {
-            *next += 1;
-            // Another one may be missing, for less time than this one was.
-            self.missing = (!self.early.is_empty()).then_some(now);
+            let number = *next;
+            self.advance(number, now);
             return Some(Next::Piece(piece));
         }
         if now < self.missing? + OVERTAKEN {
@@ -1349,5 +1414,85 @@ mod tests {
         assert!(clock.through(start, 23_999).is_none());
         let through = clock.through(start, 24_000).unwrap();
         assert!(through > start && through <= now);
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_t2_suite_rtp_hevc_reassembly() {
+        for mode in ["ordered", "reverse", "loss"] {
+            let (mut source, _) = Phone::new();
+            let mut packets = vec![source.packet(&[70, 1])];
+            source.next_frame();
+            for _ in 0..8 {
+                for unit in SETS {
+                    packets.push(source.packet(&unit));
+                }
+            }
+            for i in 0..128 {
+                let mut payload = [42; 1200];
+                payload[..3].copy_from_slice(&[
+                    PIECE << 1,
+                    1,
+                    KEY | if i == 0 {
+                        128
+                    } else if i == 127 {
+                        64
+                    } else {
+                        0
+                    },
+                ]);
+                packets.push(source.packet(&payload));
+            }
+            packets.last_mut().unwrap()[1] |= 128;
+            if mode == "reverse" {
+                packets[1..].reverse();
+            }
+            if mode == "loss" {
+                packets.remove(40);
+            }
+            let mut expected = joined(&[&SETS[0], &SETS[1], &SETS[2], &[KEY << 1, 1]]);
+            expected.extend(std::iter::repeat_n(42, 128 * 1197));
+            crate::control::picture::bench_t2(mode, || {
+                let (mut phone, film) = Phone::new();
+                let mut viewer = film.watch();
+                for packet in &packets {
+                    phone.arrives(std::hint::black_box(packet));
+                }
+                let got = viewer.frames.try_recv().ok();
+                if mode == "loss" {
+                    assert!(got.is_none());
+                } else {
+                    assert_eq!(&*got.unwrap().data, expected);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn repeated_sets_and_fragmented_parameters_keep_the_last_complete_value() {
+        let (mut phone, film) = Phone::new();
+        let mut viewer = film.watch();
+        phone.plain(0);
+        for unit in SETS {
+            phone.sends(&unit);
+        }
+        let allocated = phone.reel.parameters.0[0].as_deref().unwrap().as_ptr();
+        phone.sends(&SETS[0]);
+        assert_eq!(
+            allocated,
+            phone.reel.parameters.0[0].as_deref().unwrap().as_ptr()
+        );
+        phone.sends(&[PIECE << 1, 1, 128 | 32, 42]);
+        phone.sends(&[PIECE << 1, 1, 64 | 32, 43]);
+        let mut packet = phone.packet(&[KEY << 1, 1, 99]);
+        packet[1] |= 128;
+        phone.arrives(&packet);
+        assert_eq!(
+            frames(&mut viewer),
+            vec![(
+                true,
+                joined(&[&[64, 1, 42, 43], &SETS[1], &SETS[2], &[KEY << 1, 1, 99]])
+            )]
+        );
     }
 }

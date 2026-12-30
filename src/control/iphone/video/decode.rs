@@ -69,8 +69,37 @@ impl Decode {
     }
 }
 
+// One completed slice per finished picture rules out a picture still in
+// flight. Counting every output since decoder creation also rules out any
+// picture waiting in the reorder buffer. Multi-slice or ambiguous streams
+// conservatively use the separate replay decoder.
+#[derive(Default)]
+struct Output {
+    count: u64,
+    last: Option<i64>,
+    reordered: bool,
+}
+
+impl Output {
+    fn record(&mut self, pts: i64) {
+        self.count += 1;
+        self.reordered |= self.last.is_some_and(|previous| previous >= pts);
+        self.last = Some(pts);
+    }
+
+    fn complete(&self, live: &Decoder, pts: i64) -> bool {
+        !self.reordered
+            && self.last == Some(pts)
+            && live.stats.skipped_rasl == 0
+            && live.stats.pictures == self.count
+            && live.stats.slices == self.count
+    }
+}
+
 fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, generation: u64) {
     let mut decoder = Decoder::new();
+    let mut output = Output::default();
+    let mut max_pts = None;
     decoder.max_luma_samples = 4096 * 2160;
     let mut start = None;
     let mut group = Vec::new();
@@ -88,6 +117,9 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
             return;
         };
         let pts = age.as_nanos() as i64;
+        let unique = max_pts.is_none_or(|last| pts > last);
+        max_pts = Some(max_pts.map_or(pts, |last: i64| last.max(pts)));
+        let prior = output.count;
         if decoder.push_annexb(&frame.data, Some(pts)).is_err()
             || decoder.stats.errors != 0
             || decoder.stats.generated_refs != 0
@@ -96,6 +128,7 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
         }
         while let Ok(decoded) = decoder.next_frame() {
             let Some(pts) = decoded.pts else { return };
+            output.record(pts);
             latest.send_replace(TapFrame::Current {
                 came: origin + std::time::Duration::from_nanos(pts as u64),
                 generation,
@@ -122,8 +155,11 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
                 next = received;
                 continue;
             }
-            if let Some(picture) = drain_stationary(&group, &frames)
-                && let Some(last) = group.last()
+            if let Some(picture) = drain_stationary(
+                &group,
+                &frames,
+                unique && output.count > prior && output.complete(&decoder, pts),
+            ) && let Some(last) = group.last()
                 && frames.is_empty()
                 && !frames.is_closed()
             {
@@ -143,7 +179,11 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
 fn drain_stationary(
     group: &[Sample],
     frames: &mpsc::Receiver<Sample>,
+    complete: bool,
 ) -> Option<Arc<rusty_h265::Picture>> {
+    if complete {
+        return None;
+    }
     let mut tail = Decoder::new();
     tail.max_luma_samples = 4096 * 2160;
     for (i, sample) in group.iter().enumerate() {
@@ -159,4 +199,94 @@ fn drain_stationary(
     tail.flush();
     let last = std::iter::from_fn(|| tail.next_frame().ok()).last()?;
     (last.pts == Some(group.len() as i64 - 1)).then_some(last.picture)
+}
+
+#[test]
+#[ignore]
+fn perf_t2_suite_decode_still_gop() {
+    // A gray 32x32 IDR followed by low-delay P pictures with consecutive POC.
+    let key = &[
+        0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 30, 186,
+        2, 64, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 30, 160, 66, 8,
+        89, 110, 174, 76, 175, 1, 104, 8, 0, 0, 3, 0, 8, 0, 0, 3, 0, 240, 64, 0, 0, 0, 1, 68, 1,
+        193, 115, 208, 137, 0, 0, 0, 1, 40, 1, 175, 8, 96, 241, 36, 205, 242, 248,
+    ];
+    let (_send, queue) = mpsc::channel(8);
+    for (length, closed) in [(1, true), (30, true), (240, true), (30, false)] {
+        let mut group = Vec::new();
+        let mut live = Decoder::new();
+        let mut emitted = 0;
+        let mut output = Output::default();
+        for i in 0..length {
+            let mut data = match i {
+                0 => key.to_vec(),
+                1 => vec![0, 0, 0, 1, 2, 1, 208, 9, 126, 16, 198, 16, 192, 251, 140],
+                _ => vec![
+                    0,
+                    0,
+                    0,
+                    1,
+                    2,
+                    1,
+                    208 + (i >> 5) as u8,
+                    ((i << 3) | 1) as u8,
+                    255,
+                    132,
+                    49,
+                    132,
+                    16,
+                    251,
+                    140,
+                ],
+            };
+            if closed && i + 1 == length {
+                data.extend([0, 0, 0, 1, 72, 1, 128]);
+            }
+            live.push_annexb(&data, Some(i)).unwrap();
+            while let Ok(out) = live.next_frame() {
+                assert_eq!(out.pts, Some(emitted));
+                output.record(emitted);
+                emitted += 1;
+            }
+            group.push(Sample {
+                data: data.into(),
+                began: Instant::now(),
+                key: i == 0,
+                marked: true,
+            });
+        }
+        assert_eq!(emitted, length - i64::from(!closed));
+        assert_eq!(live.stats.pictures, emitted as u64);
+        assert_eq!(live.stats.generated_refs, 0);
+        assert_eq!(output.complete(&live, length - 1), closed);
+        crate::control::picture::bench_t2(&format!("gop{length}-{closed}"), || {
+            assert_eq!(
+                drain_stationary(
+                    std::hint::black_box(&group),
+                    &queue,
+                    std::hint::black_box(&output).complete(&live, length - 1)
+                )
+                .is_none(),
+                closed
+            );
+        });
+    }
+}
+
+#[test]
+fn only_ordered_and_fully_emitted_pictures_can_skip_replay() {
+    let mut live = Decoder::new();
+    let mut output = Output::default();
+    live.stats.slices = 1;
+    assert!(!output.complete(&live, 42));
+    live.stats.pictures = 1;
+    assert!(!output.complete(&live, 42));
+    output.record(42);
+    assert!(output.complete(&live, 42));
+    assert!(!output.complete(&live, 43));
+    live.stats.slices = 2;
+    assert!(!output.complete(&live, 42));
+    live.stats.pictures = 2;
+    output.record(41);
+    assert!(!output.complete(&live, 41));
 }

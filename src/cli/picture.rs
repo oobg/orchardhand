@@ -28,31 +28,67 @@ pub fn is_alike(before: &[u8], now: &[u8], points: &[Point]) -> bool {
     }
     let (width, height) = (before.width as f64, before.height as f64);
     let near = NEAR * width + SQUARE as f64 / 2.0;
-    let (mut all, mut changed) = (0_u32, 0_u32);
-    for top in (0..before.height).step_by(SQUARE) {
-        for left in (0..before.width).step_by(SQUARE) {
-            let (x, y) = ((left + SQUARE / 2) as f64, (top + SQUARE / 2) as f64);
-            let is_near = points.iter().any(|point| {
-                (point.x() * width - x).abs() <= near && (point.y() * height - y).abs() <= near
-            });
-            if !is_near && y < STATUS_BAR * height {
-                continue;
-            }
-            let differs = difference(&before, &now, left, top) >= VISIBLE;
-            if is_near && differs {
-                return false;
-            }
-            all += 1;
-            changed += u32::from(differs);
+    let cols = before.width.div_ceil(SQUARE);
+    let rows = before.height.div_ceil(SQUARE);
+    let center = |i: usize| (i * SQUARE + SQUARE / 2) as f64;
+    let mut targets = vec![false; cols * rows];
+    let mut all = 0;
+    for row in 0..rows {
+        if center(row) >= STATUS_BAR * height {
+            all += cols;
         }
     }
-    f64::from(changed) <= MOST * f64::from(all)
+    // Compute the exact inclusive bounds with the original distance test.
+    // Only the few rows and columns around a point enter the mask.
+    let bounds = |at: f64, count: usize| {
+        let mid = (at / SQUARE as f64) as usize;
+        let reach = (near / SQUARE as f64).ceil() as usize + 1;
+        (mid.saturating_sub(reach)..(mid + reach + 1).min(count))
+            .filter(move |&i| (at - center(i)).abs() <= near)
+    };
+    for point in points {
+        for row in bounds(point.y() * height, rows) {
+            for col in bounds(point.x() * width, cols) {
+                let seen = &mut targets[row * cols + col];
+                if *seen {
+                    continue;
+                }
+                *seen = true;
+                if difference(&before, &now, col * SQUARE, row * SQUARE) >= VISIBLE {
+                    return false;
+                }
+                if center(row) < STATUS_BAR * height {
+                    all += 1;
+                }
+            }
+        }
+    }
+    let mut changed = 0;
+    for row in 0..rows {
+        if center(row) < STATUS_BAR * height {
+            continue;
+        }
+        for col in 0..cols {
+            if !targets[row * cols + col]
+                && difference(&before, &now, col * SQUARE, row * SQUARE) >= VISIBLE
+            {
+                changed += 1;
+                if changed as f64 > MOST * all as f64 {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The same picture with half the width and height, or a third and so on, so that
 /// neither is longer than `longest`. `None` when it is small enough already or cannot
 /// be read.
 pub fn shrink(png: &[u8], longest: usize) -> Option<Vec<u8>> {
+    if crate::control::picture::size(png).is_some_and(|(w, h)| w.max(h) as usize <= longest) {
+        return None;
+    }
     let from = decode(png)?;
     let by = from.width.max(from.height).div_ceil(longest);
     if by < 2 {
@@ -88,6 +124,69 @@ pub fn shrink(png: &[u8], longest: usize) -> Option<Vec<u8>> {
     };
     // It is sent far, so size matters more than a few milliseconds.
     encode(&small, png::Compression::Balanced)
+}
+
+#[test]
+#[ignore]
+fn perf_t2_suite_picture_diff_3frame() {
+    use crate::control::picture::bench_t2;
+    use std::hint::black_box;
+    let point = Point::new(0.5, 0.5).unwrap();
+    for pixel in [3, 4] {
+        let mut pic = Picture {
+            width: 1284,
+            height: 2778,
+            pixel,
+            line: 1284 * pixel,
+            data: vec![42; 1284 * 2778 * pixel],
+        };
+        for row in pic.data.chunks_exact_mut(pic.line) {
+            row[..642 * pixel].fill(210);
+        }
+        let png = |p: &Picture| encode(p, png::Compression::Fast).unwrap();
+        let first = png(&pic);
+        let mut meta = first.clone();
+        // Insert a valid tEXt chunk before IEND.
+        meta.splice(
+            meta.len() - 12..meta.len() - 12,
+            [
+                0, 0, 0, 7, 116, 69, 88, 116, 115, 101, 101, 100, 0, 52, 50, 175, 173, 78, 60,
+            ],
+        );
+        let target = 1389 * pic.line + 642 * pixel;
+        pic.data[target] += 1;
+        let near = png(&pic);
+        pic.data[target] -= 1;
+        pic.data[0] += 1;
+        let far = png(&pic);
+        pic.data[0] += 1;
+        let last = png(&pic);
+        let measure = |case: &str, run: &mut dyn FnMut() -> bool, want: bool| {
+            bench_t2(&format!("png{pixel}-{case}"), || {
+                assert_eq!(black_box(run()), want)
+            });
+        };
+        measure("same", &mut || same_pixels(&first, black_box(&first)), true);
+        measure("meta", &mut || same_pixels(&first, &meta), true);
+        measure("pixel", &mut || same_pixels(&first, &near), false);
+        measure(
+            "near",
+            &mut || animated_background(&first, &near, &last, point),
+            false,
+        );
+        measure(
+            "far",
+            &mut || animated_background(&first, &far, &last, point),
+            true,
+        );
+        measure(
+            "shrink",
+            &mut || shrink(black_box(&first), 2778).is_none(),
+            true,
+        );
+        let points = vec![point; 100];
+        measure("points", &mut || is_alike(&first, &near, &points), true);
+    }
 }
 
 #[cfg(test)]

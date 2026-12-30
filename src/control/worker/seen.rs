@@ -173,7 +173,6 @@ impl<C: Connect> Worker<C> {
     // Unlike the per-process FrameMark, this evidence has to survive
     // reconnection. Bind it to the exact frame used to authorize the map.
     pub(super) fn keypad_digest(&mut self, from: f64, expected: FrameMark) -> Option<[u8; 32]> {
-        use sha2::{Digest, Sha256};
         if !(crate::control::TOP_EDGE..1.).contains(&from) {
             return None;
         }
@@ -181,22 +180,7 @@ impl<C: Connect> Worker<C> {
         if mark(frame.clone())? != expected {
             return None;
         }
-        let TapFrame::Current { picture, .. } = frame else {
-            return None;
-        };
-        let mut digest = Sha256::new();
-        digest.update([
-            picture.chroma_format_idc,
-            picture.bit_depth_luma,
-            picture.bit_depth_chroma,
-        ]);
-        let mut bytes = Vec::new();
-        visit_rows(&picture, from, |row| {
-            bytes.clear();
-            bytes.extend(row.iter().flat_map(|sample| sample.to_le_bytes()));
-            digest.update(&bytes);
-        })?;
-        Some(digest.finalize().into())
+        fingerprint(frame, from)
     }
 
     pub(super) fn still_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
@@ -218,6 +202,82 @@ impl<C: Connect> Worker<C> {
     }
 }
 
+// Bind only pure pixel computations to the immutable allocation. A Weak
+// prevents address reuse without retaining the decoded planes. Keep the
+// common full-frame and keypad cuts across worker thread migrations.
+#[derive(Default)]
+struct Evidence {
+    mark: std::sync::OnceLock<Option<FrameMark>>,
+    sha: std::sync::OnceLock<Option<[u8; 32]>>,
+}
+
+struct Entry {
+    picture: std::sync::Weak<Picture>,
+    generation: u64,
+    from: u64,
+    evidence: std::sync::Arc<Evidence>,
+}
+
+fn evidence(
+    picture: &std::sync::Arc<Picture>,
+    generation: u64,
+    from: f64,
+) -> std::sync::Arc<Evidence> {
+    use std::sync::{Arc, Mutex};
+    static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+    let mut entries = CACHE.lock().unwrap_or_else(|err| err.into_inner());
+    let from = from.to_bits();
+    // Allocation identity also fixes crop, plane layout and both depths.
+    if let Some(hit) = entries.iter().find(|e| {
+        e.generation == generation && e.from == from && e.picture.as_ptr() == Arc::as_ptr(picture)
+    }) {
+        return hit.evidence.clone();
+    }
+    entries.retain(|e| e.picture.strong_count() != 0);
+    if entries.len() >= 16 {
+        entries.remove(0);
+    }
+    let evidence = Arc::new(Evidence::default());
+    entries.push(Entry {
+        picture: Arc::downgrade(picture),
+        generation,
+        from,
+        evidence: evidence.clone(),
+    });
+    evidence
+}
+
+fn fingerprint(frame: TapFrame, from: f64) -> Option<[u8; 32]> {
+    let TapFrame::Current {
+        picture,
+        generation,
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    *evidence(&picture, generation, from)
+        .sha
+        .get_or_init(|| hash_rows(&picture, from))
+}
+
+fn hash_rows(picture: &Picture, from: f64) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update([
+        picture.chroma_format_idc,
+        picture.bit_depth_luma,
+        picture.bit_depth_chroma,
+    ]);
+    let mut bytes = Vec::new();
+    visit_rows(picture, from, |row| {
+        bytes.clear();
+        bytes.extend(row.iter().flat_map(|sample| sample.to_le_bytes()));
+        digest.update(&bytes);
+    })?;
+    Some(digest.finalize().into())
+}
+
 fn mark(frame: TapFrame) -> Option<FrameMark> {
     mark_from(frame, crate::control::TOP_EDGE)
 }
@@ -231,6 +291,12 @@ fn mark_from(frame: TapFrame, from: f64) -> Option<FrameMark> {
     else {
         return None;
     };
+    *evidence(&picture, generation, from)
+        .mark
+        .get_or_init(|| hash_mark(&picture, generation, from))
+}
+
+fn hash_mark(picture: &Picture, generation: u64, from: f64) -> Option<FrameMark> {
     let (x, y, width, height) = picture.crop;
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let mut digest = KEY.build_hasher();
@@ -243,7 +309,7 @@ fn mark_from(frame: TapFrame, from: f64) -> Option<FrameMark> {
         picture.bit_depth_chroma,
     )
         .hash(&mut digest);
-    visit_rows(&picture, from, |row| row.hash(&mut digest))?;
+    visit_rows(picture, from, |row| row.hash(&mut digest))?;
     Some(FrameMark {
         generation,
         pixels: digest.finish(),
@@ -726,5 +792,74 @@ impl<C: Connect> Worker<C> {
             )
         };
         tokio::time::timeout_at(until, compare).await.ok().flatten() == Some(true)
+    }
+}
+
+#[test]
+#[ignore]
+fn perf_t2_suite_seen_mark_and_keypad_sha() {
+    use std::{hint::black_box, sync::Arc};
+    for depth in [8, 10, 12] {
+        let mut pic = Picture::new(1284, 2778, 1, depth, depth);
+        let mut seed = 42u32;
+        for plane in &mut pic.planes {
+            for y in 0..plane.height {
+                for value in plane.row_mut(y) {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    *value = (seed >> (32 - depth)) as u16;
+                }
+            }
+        }
+        pic.crop = (1, 3, 1282, 2774);
+        let frame = TapFrame::Current {
+            picture: Arc::new(pic),
+            generation: 42,
+            came: Instant::now(),
+        };
+        let query = || {
+            (
+                mark(black_box(frame.clone())).unwrap(),
+                fingerprint(black_box(frame.clone()), 0.55).unwrap(),
+            )
+        };
+        let expected = query();
+        println!("T2 sha{depth} {:02x?}", expected.1);
+        for repeats in [20, 100] {
+            crate::control::picture::bench_t2(&format!("seen{depth}x{repeats}"), || {
+                for _ in 0..repeats {
+                    assert!(black_box(query()) == expected);
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn evidence_tracks_allocation_generation_and_cut() {
+    use std::sync::Arc;
+    for depth in [8, 10, 12] {
+        let mut pic = Arc::new(Picture::new(32, 64, 1, depth, depth));
+        let frame = |pic: &Arc<Picture>, generation| TapFrame::Current {
+            picture: pic.clone(),
+            generation,
+            came: Instant::now(),
+        };
+        let weak = Arc::downgrade(&pic);
+        for from in [0.07, 0.55, 0.07] {
+            for generation in [1, 2] {
+                assert!(
+                    mark_from(frame(&pic, generation), from) == hash_mark(&pic, generation, from)
+                );
+                assert_eq!(
+                    fingerprint(frame(&pic, generation), from),
+                    hash_rows(&pic, from)
+                );
+            }
+        }
+        let before = fingerprint(frame(&pic, 1), 0.55);
+        Arc::make_mut(&mut pic).planes[2].row_mut(30)[0] = 1;
+        assert!(weak.upgrade().is_none());
+        assert_ne!(fingerprint(frame(&pic, 1), 0.55), before);
+        assert_eq!(Arc::strong_count(&pic), 1);
     }
 }
