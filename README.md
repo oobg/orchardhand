@@ -6,7 +6,7 @@
 
 <p align="center">Control your iPhone from a terminal or an AI agent over Tailscale.</p>
 
-<p align="center"><a href="README.ko.md">한국어</a></p>
+English / [한국어](README.ko.md)
 
 ## Features
 
@@ -64,6 +64,8 @@ ohand screen --image result.png    # Save the result
 
 ## For AI agents
 
+CLI access gives an agent the same permissions as the owner. Give untrusted agents only an MCP connection.
+
 - Ask the user to run [`ohand invite`](docs/access.md#invite-an-agent) on the host. Use the one-time invitation
   to connect to the [MCP server](docs/serve.md).
 - Read the screen with `iphone_read_screen` over MCP or `ohand screen --json` in the [CLI](docs/reference/commands.md).
@@ -74,8 +76,12 @@ ohand screen --image result.png    # Save the result
 
 ## Documentation
 
-[All guides](docs/README.md) · [First commands](docs/start/first-commands.md) ·
-[Agent access](docs/access.md) · [Safety](docs/safety.md) · [VoiceOver](docs/start/without-looking.md) · [Voice shortcuts](docs/guides/ask-by-voice.md)
+- [All guides](docs/README.md)
+- [First commands](docs/start/first-commands.md)
+- [Agent access](docs/access.md)
+- [Safety](docs/safety.md)
+- [VoiceOver](docs/start/without-looking.md)
+- [Voice shortcuts](docs/guides/ask-by-voice.md)
 
 ## License
 

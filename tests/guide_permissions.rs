@@ -43,14 +43,11 @@ async fn investigate(case: &str) {
     if case == "policy_upgrade_tagged" {
         folder.protect(false, &[SETTINGS, "org.example.Existing"]);
         old(&folder, &["list"]);
-        let out = tokio::process::Command::from(ohand(&folder))
+        let mut command = ohand(&folder);
+        command
             .env("PATH", &folder.0)
-            .args(["protected", "guide", SETTINGS])
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .unwrap();
-        assert!(out.status.success());
+            .args(["protected", "guide", SETTINGS]);
+        assert!(common::answer(command, "y\n").0);
         original_grant = Some(grant(&folder));
     }
     if case == "policy_repeat" {
@@ -259,14 +256,11 @@ exit 0
                     "policy_managed" | "policy_upgrade" | "policy_upgrade_tagged"
                 ) {
                     for action in ["add", "guide"] {
-                        let out = tokio::process::Command::from(ohand(&folder))
+                        let mut command = ohand(&folder);
+                        command
                             .env("PATH", &bin)
-                            .args(["protected", action, SETTINGS])
-                            .stdin(Stdio::null())
-                            .output()
-                            .await
-                            .unwrap();
-                        assert!(out.status.success());
+                            .args(["protected", action, SETTINGS]);
+                        assert!(common::answer(command, "y\n").0);
                         assert_eq!(rules.read().unwrap().may_open(SETTINGS), action == "guide");
                         if case.starts_with("policy_upgrade") {
                             if action == "add" {

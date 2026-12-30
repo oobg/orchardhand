@@ -6,7 +6,7 @@
 
 <p align="center">Tailscale로 아이폰을 연결해 터미널이나 AI 에이전트로 조작하세요.</p>
 
-<p align="center"><a href="README.md">English</a></p>
+[English](README.md) / 한국어
 
 ## 주요 기능
 
@@ -63,6 +63,8 @@ ohand screen --image result.png    # 결과를 이미지로 저장
 
 ## AI 에이전트를 위한 가이드
 
+CLI를 쓸 수 있는 에이전트는 아이폰 주인과 같은 권한을 가집니다. 신뢰하지 않는 에이전트는 MCP로만 연결하세요.
+
 - 사용자에게 호스트에서 [`ohand invite`](docs/access.md#invite-an-agent)를 실행해 달라고 요청하세요.
   받은 일회용 초대로 [MCP 서버](docs/serve.md)에 연결하세요.
 - MCP에서는 `iphone_read_screen`으로, [CLI](docs/reference/commands.md)에서는 `ohand screen --json`으로 화면을 읽으세요.
@@ -73,8 +75,12 @@ ohand screen --image result.png    # 결과를 이미지로 저장
 
 ## 문서
 
-[전체 문서](docs/README.md) · [첫 명령어](docs/start/first-commands.md) · [에이전트 관리](docs/access.md) ·
-[안전 안내](docs/safety.md) · [VoiceOver 설정](docs/start/without-looking.md) · [말로 부탁하기](docs/guides/ask-by-voice.ko.md)
+- [전체 문서](docs/README.md)
+- [첫 명령어](docs/start/first-commands.md)
+- [에이전트 관리](docs/access.md)
+- [안전 안내](docs/safety.md)
+- [VoiceOver 설정](docs/start/without-looking.md)
+- [말로 부탁하기](docs/guides/ask-by-voice.ko.md)
 
 ## 라이선스
 

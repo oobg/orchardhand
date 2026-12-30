@@ -4,7 +4,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufRead, IsTerminal, Write},
+    io::{IsTerminal, Write},
     path::PathBuf,
     time::Duration,
 };
@@ -13,9 +13,9 @@ use clap::{Subcommand, ValueEnum};
 use orchardhand::{
     app_link::{self, Allowed},
     cli::{
-        own, question, saved,
+        own, saved,
         setup::words::{Language, Line, Words},
-        terminal::{Terminal, is_yes},
+        terminal::Terminal,
         way::{self, Device},
         why,
     },
@@ -38,7 +38,7 @@ mod heard;
 
 #[derive(Subcommand)]
 pub enum Manage {
-    /// Allow or refuse the AI agent whose page shows this number
+    /// At a terminal, allow or refuse the AI agent whose page shows this number
     Approve {
         /// The 6 digits on the page
         number: String,
@@ -87,7 +87,7 @@ pub enum Manage {
         #[arg(long)]
         checked: bool,
     },
-    /// Return control to the agents. Nothing that was dropped is sent
+    /// Confirm at a terminal to return control to the agents. Nothing that was dropped is sent
     #[command(alias = "resume")]
     Give,
     /// Let a shortcut on the iPhone take control. `on` prints a new key for it,
@@ -189,12 +189,12 @@ pub enum Protected {
         /// From `ohand apps`
         bundle_id: String,
     },
-    /// Let agents open the Settings app for you and read a part of it. Before you change something there yourself, run `ohand take`
+    /// Confirm at a terminal to let agents open Settings and read part of it. Before changing anything there yourself, run `ohand take`
     Guide {
         /// Only com.apple.Preferences
         bundle_id: String,
     },
-    /// Let agents use an app again
+    /// Confirm at a terminal to let agents use an app again
     Remove {
         /// From `ohand protected list`
         bundle_id: String,
@@ -246,7 +246,7 @@ pub async fn run(command: Manage) -> Result<()> {
         return take(checked);
     }
     if let Manage::Give = command {
-        return give();
+        return give().await;
     }
     let store = Store::open_default()?;
     let now = store.now();
@@ -340,7 +340,7 @@ pub async fn run(command: Manage) -> Result<()> {
             }
         }
         Manage::Take { checked } => take(checked)?,
-        Manage::Give => give()?,
+        Manage::Give => give().await?,
         Manage::Shortcut { setting } => {
             if setting == Setting::On {
                 let key = shortcut::turn_on(&store)?;
@@ -371,7 +371,7 @@ pub async fn run(command: Manage) -> Result<()> {
             eprintln!("{}", heard::view(language()));
             println!("{address}");
         }
-        Manage::Protected(command) => protected(&store, command)?,
+        Manage::Protected(command) => protected(&store, command).await?,
         Manage::Links(command) => links(store.dir(), command).await?,
         Manage::Hook(command) => hook(&store, command)?,
         Manage::Activity { limit } => {
@@ -397,9 +397,23 @@ pub async fn run(command: Manage) -> Result<()> {
     Ok(())
 }
 
-fn give() -> Result<()> {
+fn owner() -> Result<own::Person> {
+    own::person().ok_or_else(|| why::OWNER_AT_TERMINAL.error(&[]))
+}
+
+async fn confirm(question: impl FnOnce(Language) -> String) -> Result<()> {
+    let person = owner()?;
+    if !own::agrees(&person, question(person.language())).await {
+        return Err(why::NOT_AGREED.error(&[]));
+    }
+    Ok(())
+}
+
+async fn give() -> Result<()> {
+    let (store, returns) = handover::returning(&Store::default_dir()?)?;
+    confirm(heard::give).await?;
     let terminal = Terminal::of_a_command();
-    if handover::give_in(&Store::default_dir()?)? {
+    if returns.give(&store)? {
         terminal.say(&Line::GaveIt.into());
     } else {
         terminal.say(&Line::GaveBefore.into());
@@ -527,24 +541,10 @@ async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> 
     if rights == Rights::default() {
         return Err(why::NOT_ASKED_FOR.error(&[]));
     }
-    let language = Terminal::of_a_command().language();
+    let person = owner()?;
+    let language = person.language();
     let device = &way::devices(&[asking.device]).await[0];
-    print!("{}", about_app(asking, rights, device, language));
-    let cannot = |e| Error::Invalid(format!("cannot ask: {e}"));
-    std::io::stdout().flush().map_err(cannot)?;
-    let answer = tokio::task::spawn_blocking(|| {
-        let mut answer = String::new();
-        std::io::stdin().lock().read_line(&mut answer)?;
-        Ok(answer)
-    });
-    let answer = async { answer.await.unwrap_or_else(|e| Err(e.into())) };
-    let answer = if std::io::stdin().is_terminal() {
-        question::waiting(store.dir(), answer).await
-    } else {
-        answer.await
-    }
-    .map_err(cannot)?;
-    let yes = is_yes(&answer);
+    let yes = own::agrees(&person, about_app(asking, rights, device, language)).await;
     let given = if yes { rights } else { Rights::default() };
     if !store.update(|s| s.answer(store.now(), number, asking, given))? {
         return Err(gone());
@@ -590,7 +590,7 @@ fn about_app(asking: &Asking, rights: Rights, device: &Device, language: Languag
     }
 }
 
-fn protected(store: &Store, command: Protected) -> Result<()> {
+async fn protected(store: &Store, command: Protected) -> Result<()> {
     let terminal = Terminal::of_a_command();
     let settings = match &command {
         Protected::List => None,
@@ -599,6 +599,18 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
         | Protected::Remove { bundle_id } => Some(bundle_id),
     };
     let settings = settings.is_some_and(|id| id.eq_ignore_ascii_case(SETTINGS));
+    // Even the marker for Settings must wait for the owner's answer.
+    match &command {
+        Protected::Guide { .. } if !settings => return Err(why::ONLY_SETTINGS.error(&[SETTINGS])),
+        Protected::Guide { .. } => confirm(heard::guide).await?,
+        Protected::Remove { bundle_id } => {
+            if !is_bundle_id(bundle_id) {
+                return Err(why::NEEDS_BUNDLE_ID.error(&[]));
+            }
+            confirm(|language| heard::remove(bundle_id, language)).await?;
+        }
+        Protected::List | Protected::Add { .. } => {}
+    }
     // The rules change also when this fails.
     let decided = settings.then(|| store.settings_decided()).transpose();
     match command {
@@ -622,10 +634,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
             store.update(|s| s.protect(bundle_id.clone()))?;
             terminal.say(&Words::with(Line::ProtectedNow, bundle_id));
         }
-        Protected::Guide { bundle_id } => {
-            if !bundle_id.eq_ignore_ascii_case(SETTINGS) {
-                return Err(why::ONLY_SETTINGS.error(&[SETTINGS]));
-            }
+        Protected::Guide { .. } => {
             store.update(|s| s.guide(SETTINGS))?;
             terminal.say(&Line::SettingsGuided.into());
         }

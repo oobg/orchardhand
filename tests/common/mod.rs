@@ -657,10 +657,14 @@ impl Folder {
         // Short, because the path of a Unix socket has a limit.
         let id = uuid::Uuid::new_v4().simple().to_string();
         let dir = std::env::temp_dir().join(format!("oh-{}", &id[..8]));
-        std::fs::create_dir(&dir).unwrap();
+        orchardhand::cli::saved::secure(&dir).unwrap();
         let folder = Self(dir);
         folder.rules(false);
         folder
+    }
+
+    pub fn give(&self) {
+        orchardhand::serve::handover::give_in(&self.0).unwrap();
     }
 
     pub fn rules(&self, paused: bool) {
@@ -724,6 +728,37 @@ pub fn terminal() -> (std::fs::File, std::fs::File) {
         }
         (File::from_raw_fd(ours), File::from_raw_fd(theirs))
     }
+}
+
+/// Answer a single owner question at a terminal. Keep stdout separate for assertions.
+#[cfg(unix)]
+pub fn answer(mut command: std::process::Command, reply: &str) -> (bool, String) {
+    use std::io::{Read, Write};
+    let (mut ours, theirs) = terminal();
+    command
+        .stdin(theirs.try_clone().unwrap())
+        .stderr(theirs)
+        .stdout(Stdio::piped());
+    let child = command.spawn().unwrap();
+    drop(command);
+    // End of input at a terminal is Control-D.
+    ours.write_all(if reply.is_empty() {
+        b"\x04"
+    } else {
+        reply.as_bytes()
+    })
+    .unwrap();
+    let mut text = Vec::new();
+    let mut part = [0; 4096];
+    while let Ok(n @ 1..) = ours.read(&mut part) {
+        text.extend_from_slice(&part[..n]);
+    }
+    let output = child.wait_with_output().unwrap();
+    text.extend(output.stdout);
+    (
+        output.status.success(),
+        String::from_utf8(text).unwrap().replace("\r\n", "\n"),
+    )
 }
 
 /// What the program prints when somebody runs it in a terminal.

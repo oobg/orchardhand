@@ -247,17 +247,8 @@ pub fn check_private(file: &Path) -> Result<()> {
     if !about.is_file() {
         return Err(Error::Invalid("the pairing file is not a file".into()));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if about.permissions().mode() & 0o077 != 0 {
-            return Err(Error::Invalid(format!(
-                "other users can open the pairing file. Run: chmod 600 {}",
-                file.display()
-            )));
-        }
-    }
-    Ok(())
+    crate::serve::private::check_file(file)
+        .map_err(|e| Error::Invalid(format!("the pairing file must be private: {e}")))
 }
 
 impl Address {

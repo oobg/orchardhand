@@ -111,7 +111,7 @@ async fn says_the_end_of_commands_refusals_and_control() {
     let out = run(&folder, &["take"]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     until_heard(&folder, "You have control.", &["--version"]).await;
-    run(&folder, &["give"]).await;
+    folder.give();
     until_heard(&folder, "You gave control back.", &["--version"]).await;
     let said = said(&folder);
     for secret in [BANK, "com.", "100."] {

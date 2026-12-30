@@ -1,6 +1,8 @@
 //! Runs the real `ohand serve` and checks that it refuses to start anywhere but
 //! on Tailscale.
 
+mod common;
+
 use std::process::Command;
 
 fn refuses(args: &[&str]) -> String {
@@ -75,7 +77,16 @@ fn needs_an_iphone_on_the_tailnet() {
 
 #[test]
 fn plain_http_is_only_served_when_asked_for_and_with_a_warning() {
-    let phone = ["--host", "127.0.0.1", "--pairing-file", "missing.plist"];
+    // A valid phone target lets the server reach the separate check of its listen address.
+    let folder = common::Folder::new();
+    let file = folder.0.join("iphone.plist");
+    orchardhand::cli::saved::write_private(&file, b"").unwrap();
+    let phone = [
+        "--host",
+        "100.64.0.1",
+        "--pairing-file",
+        file.to_str().unwrap(),
+    ];
     for iphone in [&phone[..], &["--fake"]] {
         let elsewhere = [iphone, &["--address", "127.0.0.1"]].concat();
         let reason = refuses(&elsewhere);

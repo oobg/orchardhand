@@ -123,7 +123,7 @@ async fn it_ends_with_the_reason_when_nobody_may_look_any_more() {
     // Also when control is back before the next look.
     let out = wait_and(&folder, &phone, &sync, async || {
         assert!(run(&folder, &["take"]).await.status.success());
-        assert!(run(&folder, &["give"]).await.status.success());
+        folder.give();
         phone.at().tree = Some(switch(true));
     });
     assert_eq!(end(&out.await), ended("stopped", "taken_over", 1));
@@ -132,7 +132,7 @@ async fn it_ends_with_the_reason_when_nobody_may_look_any_more() {
     let out = run(&folder, &["wait", "--name", "Sync", "--json"]).await;
     assert_eq!(end(&out), ended("stopped", "taken_over", 1));
     assert_eq!(phone.at().trees, looks);
-    assert!(run(&folder, &["give"]).await.status.success());
+    folder.give();
 
     for (front, code) in [
         (Front::App(BANK.into()), "protected"),
@@ -369,9 +369,8 @@ async fn settings_is_open_for_agents_after_the_owner_gave_control_back_there() {
         is_read
     };
     assert!(!is_read().await);
-    for command in ["take", "give"] {
-        assert!(run(&folder, &[command]).await.status.success(), "{command}");
-    }
+    assert!(run(&folder, &["take"]).await.status.success());
+    folder.give();
     timeout(Duration::from_secs(20), async {
         while !is_read().await {
             sleep(Duration::from_millis(100)).await;

@@ -2585,16 +2585,14 @@ impl Hands<'_> {
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
         let before = self.front(run).await?;
+        if before == Front::Locked {
+            return Err(LOCKED.into());
+        }
         // The screen may have kept moving when an app was opened.
         if self.switcher.memory.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
         }
         let at = Instant::now();
-        if before == Front::Locked {
-            // No app is there to keep out of.
-            let shot = self.picture(run, None).await?;
-            return self.view(run, before, shot, at).await;
-        }
         let shot = self.picture(run, Some(before.clone())).await?;
         self.view_checked(run, before, shot, at)
     }
@@ -2728,7 +2726,7 @@ impl Hands<'_> {
         if after != before {
             return Err("the app in front changed while the picture was taken. Try again".into());
         }
-        Ok(self.show(run, after, shot, at))
+        self.show(run, after, shot, at)
     }
 
     /// Like [`Self::view`], when the control module has already asked again after the
@@ -2742,16 +2740,25 @@ impl Hands<'_> {
     ) -> Result<View, String> {
         self.captures.remove(&run.caller.connection);
         let front = self.may_use(run, front)?;
-        Ok(self.show(run, front, shot, at))
+        self.show(run, front, shot, at)
     }
 
-    fn show(&mut self, run: &Run<'_>, after: Front, shot: Shot, at: Instant) -> View {
+    fn show(
+        &mut self,
+        run: &Run<'_>,
+        after: Front,
+        shot: Shot,
+        at: Instant,
+    ) -> Result<View, String> {
+        // This also covers pictures returned with an action or a batch.
+        if after == Front::Locked {
+            return Err(LOCKED.into());
+        }
         self.phone.accept_image(&shot);
         *self.numbers += 1;
         let app = match &after {
             Front::App(id) => Some(id.clone()),
             Front::Home => Some("the Home Screen".into()),
-            Front::Locked => Some("the lock screen".into()),
             _ => None,
         };
         let capture = Capture {
@@ -2766,11 +2773,11 @@ impl Hands<'_> {
             .retain(|_, c| c.at.elapsed() < self.limits.seen);
         self.captures.insert(run.caller.connection.clone(), capture);
         self.looked.insert(run.caller.connection.clone(), run.takes);
-        View {
+        Ok(View {
             png: shot.png,
             capture: *self.numbers,
             app,
-        }
+        })
     }
 
     async fn act(&mut self, run: &Run<'_>, reply: &Reply) -> Result<Acted, String> {
@@ -3660,8 +3667,10 @@ fn explain(reason: &Reason) -> String {
                 why.message, why.next
             )
         }
-        // This can also be about an input that may have arrived, so nothing is said
-        // about trying again.
+        // Device messages can quote the screen. An input may have arrived, so
+        // nothing is said about trying again.
+        Reason::Phone(Fault::Failed(_)) => "the iPhone could not complete the request".into(),
+        Reason::Phone(Fault::Lost(_)) => "the connection to the iPhone was lost".into(),
         Reason::Phone(Fault::Slow) => {
             let next = Why::from(Cause::NoAnswer).next;
             format!("{reason}. If this stays so, tell the user: {next}")

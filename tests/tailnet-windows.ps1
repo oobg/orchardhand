@@ -177,7 +177,8 @@ try {
     if ((Invoke-WebRequest $url -Method Post -SkipHttpErrorCheck -SkipCertificateCheck -NoProxy).StatusCode -ne 401) { throw 'let someone in without a login' }
     if ("$(& $Ohand take)" -notmatch 'nothing is held down') { throw 'taking control was not confirmed' }
     if ((Call).Content -notmatch 'not_sent' -and [Text.Encoding]::UTF8.GetString((Call).Content) -notmatch 'not_sent') { throw 'worked while the owner had control' }
-    & $Ohand give
+    'y' | & $Ohand give
+    if ($LASTEXITCODE -eq 0) { throw 'expected a terminal confirmation' }
     if ((Call @{ Host = 'evil.example' }).StatusCode -ne 403) { throw 'accepted a wrong Host' }
     if ((Call @{ Origin = 'http://evil.example' }).StatusCode -ne 403) { throw 'accepted a wrong Origin' }
     & $Ohand disconnect --all

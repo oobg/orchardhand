@@ -1,8 +1,7 @@
 //! The commands for the owner, run as separate programs on one state folder.
 
 #[macro_use]
-#[path = "common/wait.rs"]
-mod wait;
+mod common;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -26,12 +25,21 @@ impl Owner {
 
     fn command(&self, command: &str) -> Command {
         let mut program = Command::new(env!("CARGO_BIN_EXE_ohand"));
-        program.env("OHAND_STATE_DIR", &self.0);
+        program
+            .env("OHAND_STATE_DIR", &self.0)
+            .env("LC_ALL", "en_US.UTF-8");
         program.args(command.split(' '));
         program
     }
 
     fn run(&self, command: &str) -> (bool, String) {
+        #[cfg(unix)]
+        if matches!(command, "give" | "resume")
+            || command.starts_with("protected guide ")
+            || command.starts_with("protected remove ")
+        {
+            return common::answer(self.command(command), "y\n");
+        }
         let output = self.command(command).output().unwrap();
         let text = [output.stdout, output.stderr].concat();
         (output.status.success(), String::from_utf8(text).unwrap())
@@ -64,6 +72,7 @@ impl Owner {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_owner_keeps_control_until_giving_it_back() {
     let owner = Owner::new();
@@ -208,6 +217,7 @@ fn ends_a_connection_by_its_short_number_and_says_whose_it_is() {
     owner.refused("disconnect 2x");
 }
 
+#[cfg(unix)]
 #[test]
 fn changes_the_protected_apps() {
     let owner = Owner::new();
@@ -268,6 +278,7 @@ fn allows_links_of_one_kind_in_one_app() {
 }
 
 /// So that setup never decides it again.
+#[cfg(unix)]
 #[test]
 fn what_was_chosen_for_settings_is_remembered_apart_from_the_rules() {
     for command in ["add", "guide", "remove"] {
@@ -281,6 +292,7 @@ fn what_was_chosen_for_settings_is_remembered_apart_from_the_rules() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn only_settings_can_be_protected_and_still_be_opened() {
     let owner = Owner::new();
@@ -323,9 +335,13 @@ fn a_shortcut_needs_the_shortcuts_app_to_be_protected() {
         text.contains("/take") && text.contains("Authorization"),
         "{text}"
     );
-    let (ok, text) = owner.run("protected remove com.apple.Shortcuts");
-    assert!(!ok && text.contains("shortcut off"), "{text}");
+    #[cfg(unix)]
+    {
+        let (ok, text) = owner.run("protected remove com.apple.Shortcuts");
+        assert!(!ok && text.contains("shortcut off"), "{text}");
+    }
     owner.ok("shortcut off");
+    #[cfg(unix)]
     owner.ok("protected remove com.apple.shortcuts");
     let log = owner.ok("activity");
     assert!(
@@ -349,6 +365,7 @@ fn asking_by_voice_needs_the_shortcuts_app_to_be_protected_and_a_server() {
     for command in ["ask allow nobody", "ask deny nobody"] {
         assert!(!owner.run(command).0, "{command}");
     }
+    #[cfg(unix)]
     owner.ok("protected remove com.apple.shortcuts");
 }
 
@@ -377,14 +394,20 @@ impl Owner {
     }
 
     /// What the page got.
+    #[cfg(unix)]
     fn given(&self, number: &str) -> Rights {
         let store = Store::open(&self.0).unwrap();
         let collect = |s: &mut State| s.collect(store.now(), number, "page");
         store.update(collect).unwrap().unwrap().0
     }
 
+    #[cfg(unix)]
     fn approve(&self, args: &str, answer: &str) -> (bool, String) {
-        let mut command = self.command(&format!("approve {args}"));
+        common::answer(self.command(&format!("approve {args}")), answer)
+    }
+
+    fn piped(&self, command: &str, answer: &str) -> (bool, String) {
+        let mut command = self.command(command);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -399,6 +422,7 @@ impl Owner {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn approves_the_app_with_this_number() {
     let owner = Owner::new();
@@ -422,6 +446,7 @@ fn approves_the_app_with_this_number() {
     assert!(!owner.approve("000000x", "y\n").0);
 }
 
+#[cfg(unix)]
 #[test]
 fn gives_nothing_without_a_clear_yes() {
     let owner = Owner::new();
@@ -432,6 +457,7 @@ fn gives_nothing_without_a_clear_yes() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn can_give_one_permission_only() {
     let owner = Owner::new();
@@ -447,7 +473,43 @@ fn disconnecting_everyone_forgets_the_numbers() {
     let owner = Owner::new();
     let number = owner.ask();
     assert_eq!(owner.ok("disconnect --all").trim(), "Disconnected: 0");
-    assert!(!owner.approve(&number, "y\n").0);
+    let (ok, text) = owner.piped(&format!("approve {number}"), "y\n");
+    assert!(!ok && !text.contains("at a terminal"), "{text}");
+}
+
+#[test]
+fn owner_permissions_need_confirmation_at_a_terminal() {
+    let owner = Owner::new();
+    owner.ok("take");
+    let number = owner.ask();
+    for command in [
+        "give",
+        "resume",
+        "protected remove com.apple.Passwords",
+        "protected guide com.apple.Preferences",
+        "protected remove com.apple.Preferences",
+        &format!("approve {number} --only see"),
+    ] {
+        let (ok, text) = owner.piped(command, "y\n");
+        assert!(!ok && text.contains("at a terminal"), "{command}: {text}");
+    }
+    let store = Store::open(&owner.0).unwrap();
+    let state = store.read().unwrap();
+    assert!(state.is_taken());
+    assert!(state.is_protected("com.apple.Passwords"));
+    assert!(!state.may_open("com.apple.Preferences"));
+    assert!(!owner.0.join("settings-decided").exists());
+    assert!(state.asking(store.now(), &number).unwrap().given.is_none());
+}
+
+#[test]
+fn returning_control_applies_only_to_the_take_that_was_confirmed() {
+    let owner = Owner::new();
+    owner.ok("take");
+    let (store, returns) = handover::returning(&owner.0).unwrap();
+    owner.ok("take");
+    assert!(returns.give(&store).is_err());
+    assert!(store.read().unwrap().is_taken());
 }
 
 /// What all of them say at the same time, and that they end soon.
@@ -517,7 +579,7 @@ fn a_state_that_cannot_be_read_ends_every_command_and_says_what_to_do() {
             std::fs::remove_file(&file).unwrap();
         }
         assert!(owner.ok("connections").contains("You have control"));
-        assert!(owner.ok("give").contains("Agents have control"));
+        assert!(handover::give_in(&owner.0).unwrap());
         assert!(!owner.ok("connections").contains("You have control"));
     }
 }
@@ -535,7 +597,7 @@ fn the_owner_takes_control_while_another_process_keeps_the_lock() {
     assert!(store.read().unwrap().is_taken());
     drop(lock);
     assert!(owner.ok("connections").contains("You have control"));
-    owner.ok("give");
+    assert!(handover::give(&store).unwrap());
     assert!(!store.read().unwrap().is_taken());
 }
 

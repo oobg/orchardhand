@@ -20,9 +20,12 @@ client=$(http "$site/register" -H 'Content-Type: application/json' \
 page=$(http -G "$site/authorize" -d response_type=code -d "client_id=$client" \
   -d "redirect_uri=$back" -d "code_challenge=$challenge" -d code_challenge_method=S256 \
   --data-urlencode "resource=$2")
-number=$(sed -n 's/.*ohand approve \([0-9]*\).*/\1/p' <<< "$page")
 page=$(sed -n 's/.*name="page" value="\([^"]*\)".*/\1/p' <<< "$page")
-"$ohand" approve "$number" <<< y >&2
+# CI has no terminal. Use the one-time invitation on the same approval page.
+invitation=$("$ohand" invite --text | sed -n 's/.*pre-authorized_code=//p' | tr -d '\r')
+[ -n "$invitation" ]
+http -o /dev/null -H "Origin: $site" -d "page=$page" --data-urlencode "invitation=$invitation" \
+  "$site/authorize/invitation"
 code=$(http -o /dev/null -w '%{redirect_url}' "$site/authorize/wait?page=$page" |
   sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
 token=$(http "$site/token" -d grant_type=authorization_code -d "client_id=$client" \

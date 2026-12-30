@@ -100,7 +100,7 @@ impl Person {
     }
 }
 
-pub(super) async fn agrees(person: &Person, question: String) -> bool {
+pub async fn agrees(person: &Person, question: String) -> bool {
     let line = person.ask(question).await.unwrap_or_default();
     is_yes(&line)
 }

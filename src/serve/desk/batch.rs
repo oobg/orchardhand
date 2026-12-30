@@ -491,7 +491,7 @@ impl Guard {
             Step::Capture
                 | Step::TapRead { .. }
                 | Step::Type { into: Some(_), .. }
-                | Step::Wait(Condition::Read(_), _)
+                | Step::Wait(_, _)
                 | Step::If { .. }
                 | Step::Until { .. }
         );
@@ -624,18 +624,19 @@ impl Hands<'_> {
             let why = format!("a batch can take at most {PICTURES} pictures");
             problems.add(0, why)?;
         }
-        let is_named = |s: &Move| {
+        let reads_screen = |s: &Move| {
             matches!(
                 s,
                 Move::TapNamed { .. }
                     | Move::Type { into: Some(_), .. }
+                    | Move::WaitFor { .. }
                     | Move::WaitForNamed { .. }
                     | Move::If { .. }
                     | Move::Until { .. }
             )
         };
-        // Whether there is such a name says what is on the screen.
-        if pictures > 0 || steps.iter().any(is_named) {
+        // Even a wait tells the agent what is on the screen.
+        if pictures > 0 || steps.iter().any(reads_screen) {
             self.access.permit(run.caller, Need::Look)?;
         }
         let needs_look = steps.iter().any(Move::needs_look);
@@ -645,13 +646,7 @@ impl Hands<'_> {
         // From here on, protecting another app ends the batch.
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
-        let looks = |s: &Move| {
-            let reads = matches!(
-                s,
-                Move::WaitForNamed { .. } | Move::If { .. } | Move::Until { .. }
-            );
-            s.needs_look() || reads || *s == Move::Picture
-        };
+        let looks = |s: &Move| s.needs_look() || reads_screen(s) || *s == Move::Picture;
         // Only a tap or scroll checks that the right app is in front before anything
         // happens.
         let named = capture.filter(|_| steps.first().is_some_and(Move::needs_look));

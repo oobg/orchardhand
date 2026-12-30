@@ -60,7 +60,7 @@ each have their own setup.
 | --- | --- |
 | `iphone_status` | says whether the iPhone can be controlled, [what would stop a task](#before-a-task-that-nobody-watches), and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
-| `iphone_screenshot` | takes a picture and gives it a number, the capture |
+| `iphone_screenshot` | takes a picture when the iPhone is unlocked and gives it a number, the capture |
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. The lines have no numbers like `[e5]`, because no tool takes one. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen, [with or without a picture](#scroll-without-a-picture) |
@@ -222,9 +222,9 @@ dropped and a started one is finished. If you take control, disconnect the agent
 stop the action and lift the finger or key. If the iPhone does not confirm the lift, the answer, the activity log and
 the server's output say that it may still be pressed.
 
-Each agent can have 4 requests waiting or running, and all agents together 32. A request whose turn does not come within
-a minute is given up: an action answers `not_sent`, and nothing of it goes out later. This also counts for your own
-commands while the server runs, except for turning the screen off.
+Each agent can have 4 requests waiting or running. The queue holds up to 128 requests across all agents.
+If an action waits more than a minute for its turn, it returns `not_sent` and never runs. This also counts for
+your own commands while the server runs, except for turning the screen off.
 
 Turning the screen off is not available here yet.
 
@@ -350,7 +350,7 @@ the person who has the iPhone to tap it.
 | `tap`, `scroll` | In a batch, a tap at a point and a scroll need `capture`. Only the single `iphone_scroll` tool accepts `screen` for a scroll. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
 | `type` | types into the field that the step before it tapped, or into the one with this `name` |
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one. `open_app` takes a `link` too |
-| `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
+| `wait_for_app` | needs permission to see the screen. Goes on as soon as this app is in front, and stops if it is not in time |
 | `wait_for_name` | goes on as soon as something with this `name`, `type` or both is on the screen, and stops after `seconds`: 5 unless given, at most 10. With 0 it only checks |
 | `if_name` | looks whether something with this `name`, `type` or both is on the screen, and does the steps in `then` or those in `else` |
 | `repeat_until_name` | does its `steps` again and again, such as a scroll, until something with this `name`, `type` or both is on the screen |

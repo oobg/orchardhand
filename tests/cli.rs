@@ -3725,7 +3725,6 @@ fn stopping_works_whatever_is_in_the_environment() {
     ] {
         for command in [
             &["take"][..],
-            &["give"],
             &["pause"],
             &["stop"],
             &["disconnect", "--all"],
