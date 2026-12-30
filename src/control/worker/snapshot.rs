@@ -7,8 +7,9 @@ pub(super) struct Button {
     pub screen: Snapshot,
     /// None before the first tap on a screen delivered to this reader.
     pub id: Option<String>,
-    /// A frame from before the Clear selection cannot authorize its contact.
-    pub clear_after: Option<Instant>,
+    /// A frame from before selection cannot authorize the first contact
+    /// on a delivered Calculator map. Consumed by the first actual down.
+    pub selected_at: Option<Instant>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -78,18 +79,7 @@ impl Snapshot {
             && self.tree.elements == tree.elements
     }
 
-    pub(super) fn has_clear(&self, how: &Read, view: &View) -> bool {
-        self.delivered()
-            && self.matches(how)
-            && &self.view == view
-            && self
-                .tree
-                .elements
-                .iter()
-                .any(|e| crate::elements::calculator_clear(&self.tree, e))
-    }
-
-    pub(super) fn same_public_map(&self, tree: &Tree) -> bool {
+    fn same_public_map(&self, tree: &Tree) -> bool {
         // Device handles are stripped from delivered maps.
         public_copy(tree).is_some_and(|copy| self.agrees(&copy))
     }
@@ -286,7 +276,7 @@ impl<C: Connect> Worker<C> {
         self.current_since(cached, None)
     }
 
-    fn current_since(&mut self, cached: &Snapshot, clear_after: Option<Instant>) -> bool {
+    fn current_since(&mut self, cached: &Snapshot, selected_at: Option<Instant>) -> bool {
         if self.look_after.is_some() || self.monitored_screen().as_ref() != Some(&cached.view) {
             return false;
         }
@@ -295,11 +285,11 @@ impl<C: Connect> Worker<C> {
         // report. Across inputs always require the original dated span.
         if cached.frame.is_some() && self.last_input.is_none_or(|at| at < cached.began) {
             return cached.began.elapsed() <= self.limits.seen
-                && self.calculator_frame_after(clear_after) == cached.frame
+                && self.calculator_frame_after(selected_at) == cached.frame
                 && self.same_video(None, &cached.video)
                 && self.monitored_screen().as_ref() == Some(&cached.view);
         }
-        clear_after.is_none()
+        selected_at.is_none()
             && !self.is_flickering()
             && self.same_video(Some(cached.began), &cached.video)
     }
@@ -334,19 +324,38 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) fn can_repeat(&mut self, button: &Button) -> bool {
-        self.current_since(&button.screen, button.clear_after)
+        self.current_since(&button.screen, button.selected_at)
+    }
+
+    pub(super) fn delivered_button(&mut self) -> Option<Button> {
+        self.reader
+            .state
+            .ax
+            .take()
+            .filter(Snapshot::delivered)
+            .map(|screen| Button {
+                screen,
+                id: None,
+                selected_at: None,
+            })
+    }
+
+    pub(super) fn calculator_map(&self, button: &Button, how: &Read) -> bool {
+        button.id.is_none()
+            && button.screen.matches(how)
+            && self.prepared_view.as_ref() == Some(&button.screen.view)
+            && matches!(&button.screen.view.front, Front::App(app) if app == crate::elements::CALCULATOR)
     }
 
     /// A recent pre-switch frame can match exactly while an app notification
     /// is in flight. Wait briefly for the existing decoder, never request a
     /// key frame or relax the lower bound during permission and dispatch.
-    pub(super) async fn clear_ready(&mut self, button: &Button) -> Result<bool, Reason> {
-        let Some(after) = button.clear_after else {
-            return Ok(true);
-        };
+    pub(super) async fn map_ready(&mut self, button: &mut Button) -> Result<bool, Reason> {
         if button.screen.frame.is_none() {
             return Ok(false);
         }
+        let after = Instant::now();
+        button.selected_at = Some(after);
         let until = after + Duration::from_millis(60);
         while Instant::now() < until
             && let Some(crate::control::TapFrame::Current { came, .. }) =
@@ -360,17 +369,43 @@ impl<C: Connect> Worker<C> {
         Ok(self.can_repeat(button))
     }
 
+    /// The listener can still say Calculator at both ends of an AX scan
+    /// after a silent switch. Check independently before reading. A failed
+    /// comparison must stop the batch. A retry would lose the delivered map.
+    pub(super) async fn recheck_map(
+        &mut self,
+        cached: &Snapshot,
+        how: &Read,
+        expect: &mut Option<Expect>,
+    ) -> Result<Shown, Reason> {
+        self.ask_for(&Expect::App(crate::elements::CALCULATOR.into()))
+            .await?;
+        self.check_prepared_view()?;
+        let shown = match self.read_to_tap(how, expect).await {
+            Err(
+                Reason::Moved | Reason::ScreenMoved | Reason::Incomplete | Reason::CoveredBySystem,
+            ) => {
+                return Err(Reason::Interrupted);
+            }
+            shown => shown?,
+        };
+        self.check_prepared_view()?;
+        if !cached.same_public_map(&shown.tree) {
+            return Err(Reason::Interrupted);
+        }
+        Ok(shown)
+    }
+
     pub(super) fn keypad_reading(
         &mut self,
+        cached: &Snapshot,
         how: &Read,
         expect: &mut Option<Expect>,
     ) -> Option<Shown> {
-        let cached = self.reader.state.ax.take()?;
         if self.prepared_view.is_none()
             || !cached.matches(how)
-            || !cached.delivered()
             || cached.began.elapsed() > self.limits.seen
-            || !self.view_is_current(&cached)
+            || !self.view_is_current(cached)
             || cached
                 .tree
                 .elements
@@ -390,13 +425,6 @@ impl<C: Connect> Worker<C> {
             )
             .ok()?;
         shown.monitored = true;
-        // Revalidate the delivered map through permission and the actual
-        // first down. Subsequent points belong to the preflighted row.
-        self.button = Some(Button {
-            screen: cached,
-            id: None,
-            clear_after: None,
-        });
         Some(shown)
     }
 
@@ -437,7 +465,6 @@ impl<C: Connect> Worker<C> {
             return None;
         }
         button.id = Some(picked.id.clone());
-        button.clear_after = clear.then(Instant::now);
         Some((tree.point_of(&picked).ok()?, picked.tap?))
     }
 

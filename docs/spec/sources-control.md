@@ -481,13 +481,17 @@ video can also qualify when it precedes the dump and there has been no motion.
 After a complete Calculator result, the reader can keep a separately redacted quick map built without
 identifiers. It compares the public labels and kinds, requires the same reader and policy, and waits for
 acknowledgement of the full result. Clear can consume this map once. The location cannot be carried over
-from a previous tap because Clear can turn into All Clear. To reuse the location, the worker waits up to
-60 ms for a still frame that started arriving after selection. The same decoder must show exactly matching
-app pixels and the listener must still report Calculator. Both checks continue through permission and
-finger down. An older frame can predate a switch even when the listener still reports Calculator.
-Without fresh evidence, the worker checks the foreground directly and requires a matching new accessibility
-scan. A changed layout stops the tap. The direction check uses the same SpringBoard service connection
-but asks for a fresh answer.
+from a previous tap because Clear can turn into All Clear.
+
+The first contact on any delivered Calculator map, including a quick screen, requires a still frame
+that started arriving after the worker selected the button or the entire row. This applies to named
+taps, batch steps, fixed sequences and presets. The worker waits up to 60 ms for the existing decoder
+to show exactly matching app pixels. The listener must still report Calculator. Both checks continue
+through permission and finger down. An older frame can predate a switch even when the listener still
+reports Calculator. Without fresh evidence, the worker checks the foreground directly and requires
+a matching new accessibility scan before selecting again. A changed layout stops the request.
+Subsequent contacts in a fixed row retain the existing event checks. The direction check uses the
+same SpringBoard service connection but asks for a fresh answer.
 The connection is discarded on reset. A silent half turn can leave the listener counters untouched.
 
 The worker keeps one complete quick screen in memory for text delivery on the same uninterrupted listener. It must have reached the same reader under the same protection rules. Fields, keyboard keys outside the verified Calculator pad and warnings rule out reuse. A `withheld` marker can stay only when the corresponding text is absent. The worker checks for copies of withheld values in the app name, bundle ID and other elements before it discards those values. If a copy remains, the worker skips the cache. The worker removes device handles and private slider values. A new delivery gets a fresh screen ID and retains its capture time. A lock, app or accessibility event, handover, listener gap or changed video invalidates the screen. The worker treats `hostInspectorMonitoredEventTypeChanged:` as a possible touch and requires a new baseline. The [observations](screen-reading-protocol.md) do not distinguish automation from the user or guarantee an event for every touch. A monitor can miss changes, particularly without video.
@@ -638,6 +642,11 @@ a two-second installed-app list. Only that row uses host elapsed time.
 | Same preset with preparation and final check | 12,700 | 1,060 | Three arms to one, twelve lists to none |
 | Ten named batch steps | 70,450 | 1,000 | Twenty arms to one, no extra scans or process lists |
 | Ten separate named requests through `sent` | 3,500 | 500 | Twenty additional scans to none |
+
+With the first-contact check, `timed_calculator_taps` supplies a new frame every 40 ms and changes
+the display after the last lift. Including the first 40 ms wait, the preset and its final check take
+1,100 ms, the batch takes 1,040 ms and ten separate requests take 540 ms. All three reuse the delivered
+screen without another process list. Only the preset reads the keys again after the last lift.
 
 Run `cargo test --locked --test control calculator:: -- --nocapture` and
 `cargo test --locked --test cli --test presets timed_open -- --nocapture`. The tests verify the contact order

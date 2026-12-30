@@ -990,6 +990,17 @@ fn check_sum(p: &Phone) {
 async fn timed_calculator_taps() {
     for mode in ["row", "batch", "single"] {
         let (phone, control, how) = keypad().await;
+        // A delivered quick map needs the same fresh frame as a result map.
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.video_since = Some(Instant::now());
+            p.video_until = p.video_since;
+            p.tap_frame = Some(old_picture);
+            // The result changes the display after the last contact.
+            p.after_touches = Some((SUM.len(), update_display));
+        }
+        video_frames(&phone);
         let start = Instant::now();
         control.read_tree(how.clone()).await.unwrap().told.set();
         let screen = start.elapsed();
@@ -2527,8 +2538,12 @@ async fn a_managed_full_read_supplies_the_next_run_or_fixed_row() {
 }
 
 async fn delivered_clear(video: bool) -> (Shared, Control, TapRead) {
+    delivered_map(video, "cli").await
+}
+
+async fn delivered_map(video: bool, reader: &str) -> (Shared, Control, TapRead) {
     let (phone, control, mut tap) = clear_key().await;
-    tap.how.reader = "cli".into();
+    tap.how.reader = reader.into();
     tap.wait = Wait::Sent;
     let control = control.synchronizing(&tap.how.reader, || Some(vec![BANK.into()]));
     {
@@ -2544,6 +2559,7 @@ async fn delivered_clear(video: bool) -> (Shared, Control, TapRead) {
         tree.elements.push(clear);
         if video {
             p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.video_since = Some(Instant::now());
             p.tap_frame = Some(|_| video_picture(0));
         }
     }
@@ -2564,6 +2580,185 @@ fn old_picture(p: &Phone) -> TapFrame {
         *came = p.video_until.unwrap();
     }
     frame
+}
+
+fn preset_keys() -> elements::Row {
+    let preset: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/cli/presets/calc.json")).unwrap();
+    let keys = preset["keys"].as_object().unwrap();
+    elements::Row {
+        app: preset["app"].as_str().unwrap().into(),
+        orientation: None,
+        keys: keys
+            .values()
+            .map(|v| serde_json::from_value(v.clone()).unwrap())
+            .collect(),
+        presses: ["clear", "1", "="]
+            .map(|key| keys.keys().position(|name| name == key).unwrap())
+            .to_vec(),
+        first: serde_json::from_value(preset["cleared"].clone()).unwrap(),
+    }
+}
+
+async fn use_map(control: &Control, tap: TapRead, path: &str) -> Outcome {
+    let report = match path {
+        "one" => {
+            let name = Named::only("1".into(), None);
+            return control
+                .tap_read(tap, elements::picker(Wanted::Named(name)).0)
+                .await
+                .outcome;
+        }
+        "preset" => {
+            let keys = preset_keys();
+            let row = TapRow {
+                count: keys.presses.len(),
+                ..row(tap.how)
+            };
+            let report = control
+                .tap_row(row, move |tree, when| keys.find(tree, when))
+                .await;
+            assert_eq!(report.unsure, None);
+            report.taps
+        }
+        "sequence" | "batch" => {
+            let batch = Batch {
+                expect: Some(expect()),
+                steps: steps().into_iter().take(3).collect(),
+                keep_out: tap.how.keep_out,
+                ..Batch::default()
+            };
+            if path == "sequence" {
+                control.tap_sequence(batch).await
+            } else {
+                control.batch(batch).await
+            }
+        }
+        _ => unreachable!(),
+    };
+    if let Some(stopped) = report.stopped {
+        assert_eq!(stopped.step, 0, "{path}: {stopped:?}");
+        return stopped.report.outcome;
+    }
+    assert_eq!(report.done.len(), 3, "{path}");
+    Outcome::Sent
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delayed_switch_to_a_protected_app_blocks_every_first_key_on_a_result_map() {
+    let mut sent = Vec::new();
+    for video in ["none", "old", "missing", "changed"] {
+        for path in ["one", "preset", "sequence", "batch"] {
+            let (phone, control, tap) = delivered_map(video != "none", "").await;
+            {
+                let mut p = at(&phone);
+                p.lags = Some((
+                    Front::App(BANK.into()),
+                    Instant::now() + Duration::from_secs(5),
+                ));
+                match video {
+                    "old" => {
+                        p.video_until = Some(Instant::now() - Duration::from_millis(50));
+                        p.tap_frame = Some(old_picture);
+                    }
+                    "missing" => p.tap_frame = Some(|_| TapFrame::Missing),
+                    "changed" => p.tap_frame = Some(|_| video_picture(255)),
+                    _ => {}
+                }
+            }
+            let began = Instant::now();
+            let outcome = use_map(&control, tap, path).await;
+            let p = at(&phone);
+            if outcome != Outcome::NotSent || !p.events.is_empty() || !p.downs.is_empty() {
+                sent.push((
+                    path,
+                    video,
+                    p.downs.len(),
+                    p.times.first().map(|at| *at - began),
+                ));
+            }
+        }
+    }
+    assert!(
+        sent.is_empty(),
+        "unexpected (path, video, taps, first down): {sent:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_cannot_retry_a_failed_map_check_without_the_original_map() {
+    let (phone, control, tap) = delivered_map(false, "").await;
+    at(&phone).during_second_tree = Some(|p| {
+        tree_of(p).app_name = None;
+        p.during_tree = Some(show_keys);
+    });
+    assert_eq!(use_map(&control, tap, "batch").await, Outcome::NotSent);
+    let p = at(&phone);
+    assert_eq!(p.tree_requests, 2);
+    assert!(p.events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fresh_result_map_covers_the_first_key_only_through_dispatch() {
+    for path in ["one", "preset", "sequence", "batch"] {
+        for lose_frame in [false, true] {
+            let (phone, control, tap) = delivered_map(true, "").await;
+            let began = Instant::now();
+            {
+                let mut p = at(&phone);
+                // The currently available frame predates the request. The
+                // next real observation is 40 ms away, then orientation takes 35 ms.
+                p.video_until = Some(began - Duration::from_millis(50));
+                p.tap_frame = Some(old_picture);
+                if lose_frame {
+                    p.during_orientation = Some(|p| p.tap_frame = Some(|_| TapFrame::Missing));
+                }
+            }
+            video_frames(&phone);
+            let outcome = use_map(&control, tap, path).await;
+            let p = at(&phone);
+            if lose_frame {
+                assert_eq!(outcome, Outcome::NotSent, "{path}");
+                assert!(p.events.is_empty(), "{path}");
+            } else {
+                assert_eq!(outcome, Outcome::Sent, "{path}");
+                assert_eq!(p.downs.len(), if path == "one" { 1 } else { 3 });
+                let down = p.times[0] - began;
+                assert!((75..100).contains(&down.as_millis()), "{path}: {down:?}");
+                // Presets also check the keys once after the last lift.
+                assert_eq!(p.tree_requests, 1 + usize::from(path == "preset"), "{path}");
+                assert_eq!(p.questions, 1, "{path}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_map_without_video_needs_a_direct_check_and_the_same_key_positions() {
+    for path in ["one", "preset", "sequence", "batch"] {
+        for moved in [false, true] {
+            let (phone, control, mut tap) = clear_key().await;
+            tap.wait = Wait::Sent;
+            if path != "preset" {
+                tree_of(&mut at(&phone)).elements.pop();
+            }
+            control.read_tree(tap.how.clone()).await.unwrap().told.set();
+            if moved {
+                tree_of(&mut at(&phone)).elements[1].frame = Some([100., 600., 80., 80.]);
+            }
+            let outcome = use_map(&control, tap, path).await;
+            let p = at(&phone);
+            assert_eq!(p.questions, 1, "{path}");
+            if moved {
+                assert_eq!(outcome, Outcome::NotSent, "{path}");
+                assert!(p.events.is_empty(), "{path}");
+                assert_eq!(p.tree_requests, 2, "{path}");
+            } else {
+                assert_eq!(outcome, Outcome::Sent, "{path}");
+                assert_eq!(p.tree_requests, 2 + usize::from(path == "preset"), "{path}");
+            }
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

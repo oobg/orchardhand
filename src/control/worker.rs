@@ -1626,6 +1626,10 @@ impl<C: Connect> Worker<C> {
 
     fn invalidate_input(&mut self, at: Instant) {
         self.reader.state.ax = None;
+        if let Some(button) = &mut self.button {
+            // From here on, a repeat needs coverage across our own input.
+            button.selected_at = None;
+        }
         self.opened = None;
         self.last_button = None;
         self.told = None;
@@ -3983,19 +3987,8 @@ impl<C: Connect> Worker<C> {
         }
         let mut expect = tap.expect;
         self.keep_out = how.keep_out.clone();
-        let mut previous = self.button.take().or_else(|| {
-            self.reader
-                .state
-                .ax
-                .take()
-                .filter(snapshot::Snapshot::delivered)
-                .map(|screen| snapshot::Button {
-                    screen,
-                    id: None,
-                    clear_after: None,
-                })
-        });
-        let mut check_clear = None;
+        let mut previous = self.button.take().or_else(|| self.delivered_button());
+        let mut check_map = None;
         // Do not replace the previous down's generation if an event arrived
         // between the batch continuity check and this step.
         let view = self
@@ -4013,11 +4006,13 @@ impl<C: Connect> Worker<C> {
                 self.prepared_view = Some(view.clone());
             }
             self.check_prepared_view()?;
-            let from_delivery = previous.as_ref().is_some_and(|button| button.id.is_none());
+            let from_map = previous
+                .as_ref()
+                .is_some_and(|button| self.calculator_map(button, &how));
             if let Some(button) = &mut previous
                 && let Some((point, place)) = self.repeat_point(button, &how, &mut pick)
                 && let Front::App(app) = &view.front
-                && self.clear_ready(button).await?
+                && (!from_map || self.map_ready(button).await?)
             {
                 let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
                 self.pin_direction(button.screen.tree.screen.orientation)?;
@@ -4047,17 +4042,8 @@ impl<C: Connect> Worker<C> {
                 }
                 return Ok(report);
             }
-            if from_delivery
-                && let Some(button) = previous
-                && button.screen.has_clear(&how, view)
-            {
-                // Notifications can lag behind the actual switch. A cache
-                // miss must not silently fall back to the same listener
-                // for both ends of the replacement scan.
-                self.ask_for(&Expect::App(crate::elements::CALCULATOR.into()))
-                    .await?;
-                self.check_prepared_view()?;
-                check_clear = Some(button.screen);
+            if from_map {
+                check_map = previous;
             }
         }
         if pick.layout.is_some() {
@@ -4073,10 +4059,10 @@ impl<C: Connect> Worker<C> {
                 video: None,
             });
         }
-        let mut shown = self.read_to_tap(&how, &mut expect).await?;
-        if check_clear.is_some_and(|screen| !screen.same_public_map(&shown.tree)) {
-            return Err(Reason::ScreenMoved);
-        }
+        let mut shown = match check_map {
+            Some(button) => Box::pin(self.recheck_map(&button.screen, &how, &mut expect)).await?,
+            None => self.read_to_tap(&how, &mut expect).await?,
+        };
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
         if let Some((of, shows, _)) = seen {
             // Another app may say the same.
@@ -4235,7 +4221,7 @@ impl<C: Connect> Worker<C> {
                     Some(snapshot::Button {
                         screen,
                         id: Some(picked.id.clone()),
-                        clear_after: None,
+                        selected_at: None,
                     })
                 } else {
                     None

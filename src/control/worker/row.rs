@@ -229,31 +229,52 @@ impl<C: Connect> Worker<C> {
             let revision = self.device.as_ref().and_then(Device::front_revision);
             self.pending_tap = Some(batch::TapEvents::new(revision.as_ref(), true));
         }
-        let mut shown = match self.keypad_reading(&row.how, &mut expect) {
-            Some(shown) => shown,
-            None => {
+        let mut delivered = self.delivered_button().filter(|_| opening.is_none());
+        let from_map = delivered
+            .as_ref()
+            .is_some_and(|button| self.calculator_map(button, &row.how));
+        let mut cached = delivered
+            .as_ref()
+            .and_then(|button| self.keypad_reading(&button.screen, &row.how, &mut expect));
+        let (mut shown, mut layout_changed, keys) = loop {
+            let reuse = cached.is_some();
+            let shown = if let Some(shown) = cached.take() {
+                shown
+            } else if from_map && let Some(button) = &delivered {
+                Box::pin(self.recheck_map(&button.screen, &row.how, &mut expect)).await?
+            } else {
                 self.read_for_tap(&row.how, &mut expect, opening.as_mut())
                     .await?
+            };
+            let expected = expect.as_ref().ok_or(Reason::NoExpectedApp)?;
+            let changed = self
+                .check_row_reading(&shown, expected, opening.as_mut())
+                .await?;
+            if opening.is_none() && self.prepared_view.is_none() && self.armed_at.is_some() {
+                if shown.monitored {
+                    self.prepared_view = self.reading_view.clone();
+                } else if sequence && let Some(view) = self.monitored() {
+                    // The first listener may start during the scan. Both direct
+                    // checks must agree and no intervening event is allowed.
+                    self.judge(view.front.clone(), expected)?;
+                    self.prepared_view = Some(view);
+                }
             }
+            let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
+            if reuse && let Some(button) = &mut delivered {
+                // A preset can start with Clear or any other key. Start the
+                // frame window only after the entire selection has returned.
+                if from_map && !self.map_ready(button).await? {
+                    continue;
+                }
+                self.button = delivered.take();
+            }
+            break (shown, changed, keys);
         };
         times.push(("read keys", began.elapsed()));
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
-        let mut layout_changed = self
-            .check_row_reading(&shown, &expect, opening.as_mut())
-            .await?;
-        if opening.is_none() && self.prepared_view.is_none() && self.armed_at.is_some() {
-            if shown.monitored {
-                self.prepared_view = self.reading_view.clone();
-            } else if sequence && let Some(view) = self.monitored() {
-                // The first listener may start during the scan. Both direct
-                // checks must agree and no intervening event is allowed.
-                self.judge(view.front.clone(), &expect)?;
-                self.prepared_view = Some(view);
-            }
-        }
         let says = shown.tree.says();
         let app_mark = shown.tree.app_mark();
-        let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
         let mut readings = 1;
         loop {
             let points = keys.iter().map(|key| shown.tree.point_of(key));
