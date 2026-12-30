@@ -3997,8 +3997,9 @@ impl<C: Connect> Worker<C> {
         }
         // A launch notification can start a scan. Without a managed
         // root check or after losing video, sample again after permission.
-        if std::mem::take(&mut self.verify_launch) {
-            Box::pin(self.ask_for(expect))
+        let verify_launch = std::mem::take(&mut self.verify_launch);
+        if verify_launch {
+            Box::pin(self.verify_launch_permit(expect))
                 .await
                 .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Permit)))?;
         }
@@ -4016,6 +4017,9 @@ impl<C: Connect> Worker<C> {
                 self.has_permit()?;
                 if self.keypad_contact.is_some() {
                     Box::pin(self.verify_keypad_permit(expect, &before)).await?;
+                }
+                if verify_launch {
+                    Box::pin(self.verify_launch_permit(expect)).await?;
                 }
             }
             self.check_down(expect, &before)?;

@@ -148,19 +148,79 @@ async fn launch_samples_wait_for_home_to_leave_before_selecting_keys() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn launch_samples_cannot_authorize_a_persistent_home_or_another_app() {
-    for answer in [Front::Home, Front::App("other.app".into()), Front::Locked] {
+async fn launch_samples_stop_at_the_launch_deadline_with_the_last_home_answer() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    phone
+        .state()
+        .launch_samples
+        .extend(std::iter::repeat_n(Ok(Front::Home), 12));
+    let began = Instant::now();
+    let report = control.tap_sequence(open_sum()).await;
+    let elapsed = began.elapsed();
+    let trace = calls.since(began);
+    let launch = trace.iter().find(|c| c.call == "launch").unwrap();
+    let deadline = Duration::from_millis(launch.at_ms + launch.ms) + Limits::default().settle;
+    assert_eq!(report.done.len(), 1, "{report:?}");
+    assert!(
+        matches!(
+            report
+                .stopped
+                .as_ref()
+                .and_then(|s| s.report.reason.as_ref()),
+            Some(crate::control::Reason::WrongApp {
+                actual: Front::Home,
+                ..
+            })
+        ),
+        "{report:?}"
+    );
+    assert!(
+        !trace
+            .iter()
+            .any(|c| matches!(c.call.as_str(), "touch" | "read elements"))
+    );
+    assert!(calls.skips().front_home.unwrap() > 1);
+    eprintln!("persistent Home stopped at {elapsed:?}, launch deadline {deadline:?}");
+    assert!(elapsed <= deadline, "{elapsed:?} > {deadline:?}: {trace:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn launch_samples_cannot_authorize_another_app_or_a_lock() {
+    for answer in [
+        Front::App("other.app".into()),
+        Front::Locked,
+        Front::App("protected.app".into()),
+    ] {
         let store = temporary();
         let (phone, control, calls) = setup(store.dir());
         korean_pad(&phone);
-        phone
-            .state()
-            .launch_samples
-            .extend(std::iter::repeat_n(Ok(answer), 12));
+        let mut batch = open_sum();
+        let protected = answer == Front::App("protected.app".into());
+        if protected {
+            batch.keep_out.push("protected.app".into());
+            phone.state().launch_samples.push_back(Ok(Front::Home));
+        }
+        phone.state().launch_samples.push_back(Ok(answer));
         let began = Instant::now();
-        let report = control.tap_sequence(open_sum()).await;
+        let report = control.tap_sequence(batch).await;
         let trace = calls.since(began);
         assert_eq!(report.done.len(), 1, "{report:?}");
+        assert!(phone.state().launch_samples.is_empty());
+        if protected {
+            assert_eq!(calls.skips().front_home, Some(1));
+            assert!(
+                matches!(
+                    report
+                        .stopped
+                        .as_ref()
+                        .and_then(|s| s.report.reason.as_ref()),
+                    Some(crate::control::Reason::KeptOut(_))
+                ),
+                "{report:?}"
+            );
+        }
         assert!(
             !trace
                 .iter()
@@ -170,7 +230,7 @@ async fn launch_samples_cannot_authorize_a_persistent_home_or_another_app() {
             calls.skips().taps_stop,
             Some(crate::control::TapsStop::Reconcile)
         );
-        assert!(began.elapsed() < 7 * Duration::from_secs(1));
+        assert!(began.elapsed() < Limits::default().settle);
     }
 }
 
@@ -236,7 +296,15 @@ async fn launch_samples_invalidated_while_closing_the_scan_are_asked_again() {
 
 #[tokio::test(start_paused = true)]
 async fn launch_samples_without_video_discard_the_file_and_read_ax() {
-    for case in ["stream", "missing", "replaced", "namesake"] {
+    for case in [
+        "stream",
+        "missing",
+        "replaced",
+        "namesake",
+        "turn",
+        "protected",
+        "locked",
+    ] {
         let store = temporary();
         {
             let (phone, control, calls) = setup(store.dir());
@@ -262,21 +330,45 @@ async fn launch_samples_without_video_discard_the_file_and_read_ax() {
             }
         }
         let device = phone.clone();
+        let intervened = Arc::new(std::sync::Once::new());
+        let permit = intervened.clone();
         let control = control.asking_first(move || {
             let mut state = device.state();
-            if case == "namesake" && state.front == Front::App(CALCULATOR.into()) {
-                state.listener_front = Some(state.front.clone());
-                state.front = Front::App("other.calculator".into());
+            if state.front == Front::App(CALCULATOR.into()) {
+                permit.call_once(|| match case {
+                    "turn" => {
+                        state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                    }
+                    "namesake" | "protected" | "locked" => {
+                        state.listener_front = Some(state.front.clone());
+                        state.front = match case {
+                            "namesake" => Front::App("other.calculator".into()),
+                            "protected" => Front::App("protected.app".into()),
+                            _ => Front::Locked,
+                        };
+                    }
+                    _ => (),
+                });
             }
             Ok(())
         });
+        let mut batch = open_sum();
+        batch.keep_out.push("protected.app".into());
         let began = Instant::now();
-        let report = control.tap_sequence(open_sum()).await;
+        let report = control.tap_sequence(batch).await;
         let trace = calls.since(began);
         assert!(!store.dir().join("fixed-layout.json").exists());
-        if matches!(case, "replaced" | "namesake") {
+        if !matches!(case, "stream" | "missing") {
+            if case != "replaced" {
+                assert!(intervened.is_completed(), "{case}: {trace:?}");
+            }
+            assert!(
+                trace.iter().any(|c| c.call == "read elements"),
+                "{case}: {trace:?}"
+            );
             assert!(report.stopped.is_some(), "{case}: {report:?}");
             assert!(!trace.iter().any(|c| c.call == "touch"));
+            assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
             continue;
         }
         assert_eq!(report.done.len(), 11, "{report:?} {trace:?}");

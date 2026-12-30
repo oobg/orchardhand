@@ -408,8 +408,15 @@ impl<C: Connect> Worker<C> {
                 .and_then(|e| e.replied)
                 .unwrap_or_else(Instant::now)
                 + self.limits.settle;
-            loop {
-                let result = Box::pin(self.ask_for_until(expect, until)).await;
+            // The process call has its own, potentially longer timeout.
+            // Expiry cannot replace an observed Home with a service fault.
+            let mut result = Err(Reason::Interrupted);
+            while Instant::now() < until {
+                let query = Box::pin(self.ask_for_until(expect, until));
+                let Ok(answer) = tokio::time::timeout_at(until, query).await else {
+                    break;
+                };
+                result = answer;
                 // An arrival notification can beat the process list. Only
                 // the original Home launch can explain that discrepancy.
                 if !matches!(
@@ -426,14 +433,15 @@ impl<C: Connect> Worker<C> {
                         .zip(self.opened.as_mut())
                         .is_some_and(|(rev, events)| events.retry_home(&rev, expect))
                 {
-                    result?;
                     break;
                 }
                 self.hold(POLL).await?;
             }
-            let until = Instant::now() + PICTURE_AFTER;
+            result?;
+            let until = until.min(Instant::now() + PICTURE_AFTER);
             while Instant::now() < until && self.monitored().is_none() {
-                self.hold(NOTICE).await?;
+                self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                    .await?;
             }
         }
         Ok(())
@@ -657,6 +665,16 @@ impl<C: Connect> Worker<C> {
             },
             points,
         )))
+    }
+
+    pub(super) async fn verify_launch_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
+        // Without video a silent half-turn during permission can leave
+        // the app and the dimensions unchanged. Keep the AX direction pinned.
+        if matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad)) {
+            let way = self.orientation_now().await;
+            self.pin_direction(way)?;
+        }
+        self.ask_for(expect).await
     }
 
     // The permission callback can block while both streams lag behind the
