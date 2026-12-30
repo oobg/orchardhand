@@ -1669,7 +1669,7 @@ async fn late_launch_result(
     assert_eq!(report.done.len(), 11, "{report:?}");
     {
         let p = at(&phone);
-        assert_eq!(p.times[0] - began, ms(231 + 200 + 1582 + 1059 + 124));
+        assert_eq!(p.times[0] - began, ms(231 + 300 + 1582 + 1059 + 124));
         assert!(p.release_checks.is_empty());
         assert_eq!(p.questions, 1);
     }
@@ -1720,7 +1720,7 @@ async fn a_watched_launch_and_protected_result_need_two_lists() {
             );
             assert_eq!(
                 p.times[0] - began,
-                Duration::from_millis(231 + 1597 + 145 + 1000)
+                Duration::from_millis(231 + 300 + 1597 + 145 + 1000)
             );
         }
         let result = control
@@ -3892,7 +3892,7 @@ async fn a_delivered_result_can_supply_a_quick_screen_and_one_clear() {
         if matches!(case, "direct" | "screen") {
             assert_eq!(
                 (p.tree_requests, p.questions, p.orientation_requests),
-                (2, 1, 3 + usize::from(case == "screen")),
+                (2, 1, 2 + usize::from(case == "screen")),
                 "{case}"
             );
             assert!(p.times.last().unwrap().duration_since(began) < Duration::from_millis(100));

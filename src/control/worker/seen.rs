@@ -92,6 +92,10 @@ impl<C: Connect> Worker<C> {
         {
             return None;
         }
+        self.still_frame_after(after)
+    }
+
+    pub(super) fn still_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
         let (scene, _) = self.watched_still()?;
         let frame = current(self.device.as_ref()?, scene)?;
         if let (Some(after), TapFrame::Current { came, .. }) = (after, &frame)
@@ -123,6 +127,8 @@ fn mark(frame: TapFrame) -> Option<FrameMark> {
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let mut digest = KEY.build_hasher();
     (
+        picture.width(),
+        picture.height(),
         picture.crop,
         picture.chroma_format_idc,
         picture.bit_depth_luma,

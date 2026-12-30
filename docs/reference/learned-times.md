@@ -73,6 +73,26 @@ while the server runs. Agents have no tool to read the times.
 If a file cannot be deleted, neither of the two saves another iPhone, and they say why. Otherwise the times of one iPhone
 would count for the other.
 
+## Fixed keypad
+
+With history and statistics enabled, `ohand taps --open Calculator` can learn one complete
+portrait keypad. The owner-only file `fixed-layout.json` holds the bundle ID, orientation, screen
+width and height, and allowlisted button names and coordinates. It contains no display text,
+device identifier, network address, app version or image. The worker excludes fields, ambiguous
+or covered keys, disabled controls, labels that require confirmation and the top 8% of the screen.
+It does not learn protected apps. `ohand forget`, `ohand stats off`, `ohand history clear` and
+`ohand history off` remove the file.
+
+The same live connection must independently verify the file against a complete keypad reading.
+After a restart the first launch needs that reading again. An app version check runs during the
+animation. A missing or late answer, an edited file, a different screen or a break in monitoring
+prevents reuse. C and AC can replace each other silently. Every spelling of both keys stays out of
+the file. On iPhone the worker ties the learned size in points to the same app version, portrait
+direction, decoder, video dimensions and app pixels. It checks the settled foreground and requires
+a new lock heartbeat, direction response and matching video after permission. An independent report
+of logical bounds, when available, must also agree. See the
+[launch checks](../spec/sources-control.md#opening-an-app-and-tapping-its-buttons).
+
 ## What gets faster
 
 An ordinary named tap can reuse a delivered screen, and consecutive taps can reuse the same button.

@@ -296,7 +296,8 @@ pub fn clear(dir: &Path) -> Result<()> {
     let _lock = saved::lock(dir, FILE)?;
     remove(&[dir.join(FILE), dir.join(NEW)])?;
     times::tasks::clear(dir)?;
-    uses::clear(dir)
+    uses::clear(dir)?;
+    times::clear_layout(dir)
 }
 
 /// Turning it off also deletes it, because nothing would remove what is too old.
@@ -312,7 +313,8 @@ pub fn switch(dir: &Path, on: bool) -> Result<()> {
         .map_err(|e| Error::Invalid(format!("cannot turn it off: {e}")))?;
     remove(&[dir.join(FILE), dir.join(NEW)])?;
     times::tasks::clear(dir)?;
-    uses::clear(dir)
+    uses::clear(dir)?;
+    times::clear_layout(dir)
 }
 
 fn remove(files: &[PathBuf]) -> Result<()> {

@@ -272,6 +272,68 @@ pub(crate) fn scope(dir: Option<&Path>, reader: &str, takes: u64) -> Option<u64>
     Some(KEY.hash_one((reader, takes, generation, history)))
 }
 
+const LAYOUT: &str = "fixed-layout.json";
+
+/// A record belongs to the same recording period as the in-memory hint.
+/// The reader, period and app version never go into the file.
+#[derive(Clone)]
+pub(crate) struct LayoutFile {
+    dir: PathBuf,
+    reader: &'static str,
+    takes: u64,
+    pub(crate) period: u64,
+}
+
+impl LayoutFile {
+    pub(crate) fn new(dir: &Path, reader: &'static str, takes: u64) -> Option<Self> {
+        Some(Self {
+            dir: dir.to_owned(),
+            reader,
+            takes,
+            period: scope(Some(dir), reader, takes)?,
+        })
+    }
+
+    fn allowed(&self) -> Option<fs::File> {
+        let lock = saved::open_lock(&self.dir, "fixed-layout.json.lock").ok()?;
+        lock.try_lock().ok()?;
+        (scope(Some(&self.dir), self.reader, self.takes) == Some(self.period)
+            && !rules(&self.dir).ok()?.protects(crate::elements::CALCULATOR))
+        .then_some(lock)
+    }
+
+    pub(crate) fn save(&self, layout: &impl Serialize) {
+        if let Some(_lock) = self.allowed() {
+            let _ = saved::replace_record(&self.dir.join(LAYOUT), layout);
+        }
+    }
+
+    pub(crate) fn load<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        let _lock = self.allowed()?;
+        let path = self.dir.join(LAYOUT);
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > 4096 {
+            return None;
+        }
+        saved::check_private(&path).ok()?;
+        serde_json::from_reader(fs::File::open(path).ok()?.take(4097)).ok()
+    }
+
+    pub(crate) fn discard(&self) {
+        if let Ok(lock) = saved::open_lock(&self.dir, "fixed-layout.json.lock")
+            && lock.try_lock().is_ok()
+        {
+            let _ = remove(&self.dir.join(LAYOUT));
+        }
+    }
+}
+
+pub(super) fn clear_layout(dir: &Path) -> Result<()> {
+    let _lock = saved::lock(dir, LAYOUT)?;
+    saved::sweep(&dir.join(LAYOUT));
+    remove(&dir.join(LAYOUT))
+}
+
 /// The app that was used last comes last. Also removes what the owner protects now.
 pub fn list(dir: &Path) -> Result<Vec<App>> {
     if !dir.join(FILE).exists() {
@@ -301,6 +363,7 @@ fn forget_with(mut lock: &fs::File, dir: &Path) -> Result<()> {
     write().map_err(|e: io::Error| Error::Invalid(format!("cannot change {FILE}.lock: {e}")))?;
     // The other one first, because a folder in the place of this one stops it.
     tasks::delete(dir)?;
+    clear_layout(dir)?;
     saved::sweep(&dir.join(FILE));
     remove(&dir.join(FILE))
 }

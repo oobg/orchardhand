@@ -235,6 +235,7 @@ mod batch;
 mod by_reading;
 mod checking;
 mod display;
+mod layout;
 mod password;
 mod practice;
 mod quick;
@@ -578,6 +579,8 @@ pub(super) struct Worker<C: Connect> {
     pending_tap: Option<batch::TapEvents>,
     // Survives the row's preflight updates until the first actual down.
     verify_launch: bool,
+    // First contact from a learned row or a delivered All Clear result.
+    keypad_contact: Option<layout::Contact>,
     // One AX check covers a run of points only until the listener reports a change.
     point_watch: Option<batch::TapEvents>,
     choice_watch: Option<ChoiceWatch>,
@@ -744,6 +747,7 @@ impl<C: Connect> Worker<C> {
             prepared_view: None,
             pending_tap: None,
             verify_launch: false,
+            keypad_contact: None,
             point_watch: None,
             choice_watch: None,
             sequence_end: None,
@@ -1322,6 +1326,12 @@ impl<C: Connect> Worker<C> {
         }
         if job.ask.is_input() {
             self.practice.begin(job.learning);
+            self.reader.state.layouts.begin(
+                job.learning,
+                job.layouts,
+                job.ask.protected_apps(&self.keep_out),
+                matches!(job.ask, Ask::Batch(_, _, true, _)),
+            );
         }
         let was_unsure = self.look_after.is_some();
         if job.ask.is_input() && !matches!(job.ask, Ask::Key(..)) {
@@ -1435,7 +1445,11 @@ impl<C: Connect> Worker<C> {
                     (TreeUse::Check(check), _) => self.read_shown(how, None, Some(check)).await,
                     (TreeUse::Inspect, _) if !how.is_result => self.read_view(how, true).await,
                     (TreeUse::Screen, Some(end)) if how.is_result && !how.quick && !how.is_part => {
-                        self.read_sequence_result(how, end).await
+                        let result = self.read_sequence_result(how, end).await;
+                        if result.is_err() {
+                            self.reader.state.layouts.invalidate();
+                        }
+                        result
                     }
                     _ => self.read(how, sample).await,
                 };
@@ -1498,6 +1512,9 @@ impl<C: Connect> Worker<C> {
                 if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent
                     && r.reason.is_none() && r.front_changed != Some(true) && !self.protected_seen)
                 {
+                    if self.keypad_contact.is_some() {
+                        self.reader.state.layouts.invalidate();
+                    }
                     self.button = None;
                     self.reader.state.ax = None;
                 }
@@ -1623,6 +1640,7 @@ impl<C: Connect> Worker<C> {
 
     /// Forget what the input before this one did.
     fn start_input(&mut self) {
+        self.keypad_contact = None;
         self.point_watch = None;
         self.prepared_direction = None;
         self.touched = false;
@@ -1652,6 +1670,7 @@ impl<C: Connect> Worker<C> {
 
     fn invalidate_input(&mut self, at: Instant) {
         self.reader.state.ax = None;
+        self.keypad_contact = None;
         if let Some(button) = &mut self.button {
             // From here on, a repeat needs coverage across our own input.
             button.selected_at = None;
@@ -3722,10 +3741,9 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(), Reason> {
         let continuous = match (before.revision.as_ref(), latest) {
             (Some(old), Some(now)) => {
-                old.source == now.source
+                old.epoch() == now.epoch()
                     && old.gaps == now.gaps
                     && old.doubts == now.doubts
-                    && old.changes == now.changes
                     && now.different <= old.observed
             }
             (None, None) => match (
@@ -3757,6 +3775,7 @@ impl<C: Connect> Worker<C> {
         // Check after the permit callback, before the first down. Never
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
+        self.check_layout()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
         if let Some(events) = &mut self.point_watch {
             events.update(latest.as_ref())?;
@@ -3823,6 +3842,9 @@ impl<C: Connect> Worker<C> {
         };
         last = last.on_phone(way);
         self.permitted()?;
+        if self.keypad_contact.is_some() {
+            Box::pin(self.verify_keypad_permit(expect, &before)).await?;
+        }
         // A launch notification can start a scan. An unmanaged caller
         // lacks the independent root check, so sample once after permission.
         if std::mem::take(&mut self.verify_launch) {
@@ -3840,6 +3862,9 @@ impl<C: Connect> Worker<C> {
             if deferred.load(Ordering::Relaxed) {
                 self.go_on()?;
                 self.has_permit()?;
+                if self.keypad_contact.is_some() {
+                    Box::pin(self.verify_keypad_permit(expect, &before)).await?;
+                }
             }
             self.check_down(expect, &before)?;
             self.goes_out()?;
@@ -4113,12 +4138,34 @@ impl<C: Connect> Worker<C> {
                 && (!from_map || self.map_ready(button).await?)
             {
                 let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
-                self.pin_direction(button.screen.tree.screen.orientation)?;
+                let way = self.pin_direction(button.screen.tree.screen.orientation)?;
+                let clear = (from_map && tap.wait == Wait::Sent && self.tracks.batch.is_none())
+                    .then(|| button.result_clear())
+                    .flatten();
                 self.button = previous.take();
                 // Requesting a key frame breaks the continuous coverage
                 // that authorizes this repeat, even if it arrives at once.
                 let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
-                if let Some(report) = self
+                if let Some(mut contact) = clear {
+                    self.get_ready(&expect, tap.press, None).await?;
+                    let surface = self.device.as_ref().and_then(Device::input_surface);
+                    if contact.live && surface.is_none() {
+                        return Err(Reason::Interrupted);
+                    }
+                    if let Some((front, screen)) = surface {
+                        self.judge(front, &expect)?;
+                        if screen != contact.screen {
+                            self.reader.state.layouts.invalidate();
+                            self.recheck_direction(&expect).await?;
+                            return Err(Reason::ScreenMoved);
+                        }
+                        contact.live = true;
+                    }
+                    self.keypad_contact = Some(contact);
+                    // Confirm again after permission, including a direct
+                    // orientation request if there is no local display feed.
+                    self.prepared_direction = Some(way);
+                } else if let Some(report) = self
                     .ready_for_reading(&how, &expect, tap.press, None)
                     .await?
                 {
@@ -5776,6 +5823,7 @@ impl<C: Connect> Worker<C> {
     // --- Apps ---
 
     fn remember_apps(&mut self, apps: &[App]) {
+        self.reader.state.layouts.check_version(apps);
         let mut known = self.known_apps.lock().unwrap_or_else(|e| e.into_inner());
         if known.as_slice() != apps {
             self.practice.reset_samples();
@@ -5991,6 +6039,10 @@ impl<C: Connect> Worker<C> {
             && !is_expected(&front, &expect)
             && self.allowed(&front).is_ok())
         .then(|| front.clone());
+        self.reader
+            .state
+            .layouts
+            .before_launch(rev.as_ref(), &front);
         let launch_events = batch::TapEvents::before_launch(rev.as_ref(), origin);
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
@@ -6020,6 +6072,16 @@ impl<C: Connect> Worker<C> {
             return Err(self.without_answer(Reason::AppsSilent, opening).await);
         }
         launched.map_err(Reason::Phone)?;
+        let replied = Instant::now();
+        if app.ready
+            && self.tracks.batch.is_some()
+            && self.reached.is_none()
+            && !app.restarts()
+            && app.link.is_none()
+            && app.app == crate::elements::CALCULATOR
+        {
+            self.start_layout_version();
+        }
         self.last_app = None;
         let until = Instant::now() + self.limits.settle;
         let mut early = app.ready && self.armed_at.is_none();
@@ -6081,7 +6143,7 @@ impl<C: Connect> Worker<C> {
                     };
                     if is_gone {
                         let rev = self.device.as_ref().and_then(Device::front_revision);
-                        self.opened = Some(launch_events.launched(rev.as_ref()));
+                        self.opened = Some(launch_events.launched(rev.as_ref()).at(replied));
                         if let Some(time) = timing
                             && !self.protected_seen
                         {

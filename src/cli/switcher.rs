@@ -731,6 +731,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.video_span()
     }
 
+    fn input_surface(&self) -> Option<(crate::control::Front, crate::control::tree::Size)> {
+        self.inner.input_surface()
+    }
+
     fn tap_frame(&self) -> crate::control::TapFrame {
         self.inner.tap_frame()
     }

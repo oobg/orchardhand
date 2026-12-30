@@ -91,6 +91,9 @@ pub struct Pace {
     pub settle: Duration,
 }
 
+#[cfg(test)]
+mod layout;
+
 type Then = Box<dyn FnOnce() + Send>;
 
 struct State {
@@ -141,6 +144,16 @@ struct State {
     screen: watch::Sender<Scene>,
     #[cfg(test)]
     without_changes: bool,
+    #[cfg(test)]
+    keypad: Option<u16>,
+    #[cfg(test)]
+    moving_keypad: bool,
+    #[cfg(test)]
+    no_surface: bool,
+    #[cfg(test)]
+    pending_keypad_list: bool,
+    #[cfg(test)]
+    frozen_frame: Option<tokio::time::Instant>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
     log: crate::control::FrontLog,
@@ -218,6 +231,16 @@ impl Default for Fake {
             is_dark: false,
             #[cfg(test)]
             without_changes: false,
+            #[cfg(test)]
+            keypad: None,
+            #[cfg(test)]
+            moving_keypad: false,
+            #[cfg(test)]
+            no_surface: false,
+            #[cfg(test)]
+            pending_keypad_list: false,
+            #[cfg(test)]
+            frozen_frame: None,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -439,11 +462,24 @@ impl Fake {
         let last = heard.borrow().clone().filter(|last| last.front == front);
         heard.send_modify(|slot| {
             state.log.record(&front);
+            #[cfg(test)]
+            if state.keypad.is_some() && !state.pending_keypad_list {
+                state.log.reconciled();
+            }
+            let moving_since = None;
+            #[cfg(test)]
+            let moving_since = if (state.moving_keypad || state.pending_keypad_list)
+                && matches!(front, Front::App(_))
+            {
+                Some(now)
+            } else {
+                moving_since
+            };
             *slot = Some(Heard {
                 front,
                 since: last.map_or(now, |last| last.since),
                 asked: now,
-                moving_since: None,
+                moving_since,
             });
         });
     }
@@ -700,6 +736,10 @@ impl Device for Fake {
             let front = phone.state().front.clone();
             tokio::time::sleep(pace.front / 2).await;
             let mut state = phone.state();
+            #[cfg(test)]
+            if state.pending_keypad_list && state.front == front {
+                state.pending_keypad_list = false;
+            }
             if was_preparing || state.preparations > before {
                 state.asked_meanwhile += 1;
             }
@@ -715,6 +755,10 @@ impl Device for Fake {
         let phone = self.clone();
         Box::pin(async move {
             ready.await.ok()?;
+            #[cfg(test)]
+            if phone.state().no_surface {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
             phone
                 .state()
                 .tree
@@ -731,11 +775,17 @@ impl Device for Fake {
         let trouble = state.trouble;
         let tree = state.tree.clone();
         let then = state.after_reading.take();
+        #[cfg(test)]
+        let keypad = state.keypad.is_some();
         Box::pin(async move {
             match trouble {
                 Trouble::NoText => return Err(Unread::ServiceMissing),
                 Trouble::Slow => tokio::time::sleep(SLOW).await,
                 _ => {}
+            }
+            #[cfg(test)]
+            if keypad {
+                tokio::time::sleep(Duration::from_millis(1597)).await;
             }
             if let Some(then) = then {
                 then();
@@ -782,12 +832,23 @@ impl Device for Fake {
             app("Orchard", "com.example.orchard"),
             app("Passwords", "com.apple.Passwords"),
         ];
+        #[cfg(test)]
+        let cold = if self.state().keypad.is_some() {
+            apps.push(app("Calculator", crate::elements::CALCULATOR));
+            self.state().listings == 1
+        } else {
+            false
+        };
         if self.state().dotted {
             apps.push(app("Example.com", "com.example.dotted"));
         }
         Box::pin(async move {
             if is_silent {
                 std::future::pending::<()>().await;
+            }
+            #[cfg(test)]
+            if cold {
+                tokio::time::sleep(Duration::from_millis(600)).await;
             }
             Ok(apps)
         })
@@ -825,6 +886,12 @@ impl Device for Fake {
         let mut state = self.state();
         if state.front != Front::Hidden {
             state.front = Front::App(app.app.clone());
+            // Like the iPhone listener, require a post-arrival process list
+            // and the next heartbeat before publishing a settled layout.
+            #[cfg(test)]
+            if state.no_surface && state.keypad.is_some() {
+                state.pending_keypad_list = true;
+            }
         }
         if state.pace.is_none() {
             state.screen_changes();
@@ -881,6 +948,46 @@ impl Device for Fake {
             return None;
         }
         Some(self.state().screen.subscribe())
+    }
+
+    #[cfg(test)]
+    fn input_surface(&self) -> Option<(Front, crate::control::tree::Size)> {
+        let state = self.state();
+        state.keypad?;
+        if state.no_surface {
+            return None;
+        }
+        // The simulated display and foreground change independently of
+        // video delivery and the notification queue.
+        let tree = state.tree.as_ref()?;
+        let (width, height) = tree.size?;
+        Some((
+            state.front.clone(),
+            crate::control::tree::Size {
+                width: Some(width),
+                height: Some(height),
+                orientation: Some(tree.orientation?),
+            },
+        ))
+    }
+
+    #[cfg(test)]
+    fn tap_frame(&self) -> crate::control::TapFrame {
+        let state = self.state();
+        let Some(pixel) = state.keypad else {
+            return crate::control::TapFrame::Unsupported;
+        };
+        let width = match state.tree.as_ref().and_then(|t| t.size) {
+            Some((428., _)) => 32,
+            _ => 40,
+        };
+        let mut picture = rusty_h265::Picture::new(width, 64, 1, 8, 8);
+        picture.planes[0].row_mut(48)[8] = pixel;
+        crate::control::TapFrame::Current {
+            came: state.frozen_frame.unwrap_or_else(tokio::time::Instant::now),
+            generation: 1,
+            picture: Arc::new(picture),
+        }
     }
 
     fn is_flickering(&mut self) -> bool {

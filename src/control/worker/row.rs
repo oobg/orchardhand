@@ -100,6 +100,24 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Ground, Vec<Point>, Option<Box<display::Display>>), Reason> {
         self.show_keyboard().await;
         self.trust_events = true;
+        if after_open {
+            let replied = self
+                .opened
+                .as_ref()
+                .and_then(|e| e.replied)
+                .ok_or(Reason::Interrupted)?;
+            if self.reader.state.layouts.checking_version() {
+                Box::pin(self.reconcile_keypad(&expect)).await?;
+            }
+            // Include time already spent confirming the app and arming. An
+            // early notification alone does not end the launch animation.
+            self.hold(PICTURE_AFTER.saturating_sub(replied.elapsed()))
+                .await?;
+            if let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect)).await? {
+                // Display handles belong only to the scan that produced them.
+                return Ok((ground, points, None));
+            }
+        }
         let mut picks = Vec::with_capacity(steps.len());
         for step in steps {
             let Step::TapRead { pick, .. } = step else {
@@ -245,6 +263,11 @@ impl<C: Connect> Worker<C> {
         {
             self.prime_keypad();
         }
+        let frame = if opening.is_some() && self.reader.state.layouts.collecting() {
+            self.still_frame_after(None)
+        } else {
+            None
+        };
         let before = if sequence { self.monitored() } else { None };
         let (mut shown, mut layout_changed, keys) = loop {
             let reuse = cached.is_some();
@@ -256,6 +279,11 @@ impl<C: Connect> Worker<C> {
                 self.read_for_tap(&row.how, &mut expect, opening.as_mut())
                     .await?
             };
+            // A positive contradiction spends this request. The fresh
+            // reading is for observation only, never a retry of the row.
+            if opening.is_some() && !self.reader.state.layouts.accepts_reading(&shown.tree) {
+                return Err(Reason::ScreenMoved);
+            }
             let expected = expect.as_ref().ok_or(Reason::NoExpectedApp)?;
             let changed = self
                 .check_row_reading(&shown, expected, opening.as_mut())
@@ -331,6 +359,11 @@ impl<C: Connect> Worker<C> {
                     // permit callback and before the first actual down.
                     self.verify_launch = !self.reader.managed && events.watched_origin();
                     self.pending_tap = Some(events);
+                }
+                if readings == 1
+                    && let Some(before) = frame
+                {
+                    self.learn_layout(&shown.tree, before).await;
                 }
                 let read = shown.began;
                 let display = before

@@ -354,6 +354,13 @@ pub trait Device: Send + 'static {
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
+    /// Independently sampled foreground (including lock state), logical AX
+    /// bounds in points and interface direction at this instant. Never infer
+    /// these from a previous tree, a listener heartbeat or encoded pixels.
+    /// Return None unless all three are synchronously available locally.
+    fn input_surface(&self) -> Option<(Front, tree::Size)> {
+        None
+    }
     /// Most recent decoded picture from the input stream. Never start a capture here.
     fn tap_frame(&self) -> TapFrame {
         TapFrame::Unsupported
@@ -1671,6 +1678,7 @@ pub struct Picker {
     reader: &'static str,
     /// Only the caller's explicit tap name, never inferred from the selected element.
     tap_name: Option<Arc<str>>,
+    plain_cli_name: bool,
 }
 
 type PickFn = dyn Fn(&Tree) -> Result<String, Unpicked> + Send + Sync;
@@ -1681,10 +1689,12 @@ impl Picker {
             select: Arc::new(pick),
             reader: "",
             tap_name: None,
+            plain_cli_name: false,
         }
     }
 
-    pub(crate) fn with_tap_name(mut self, name: Option<Arc<str>>) -> Self {
+    pub(crate) fn with_tap_name(mut self, name: Option<Arc<str>>, plain_cli_name: bool) -> Self {
+        self.plain_cli_name = plain_cli_name;
         self.tap_name = name;
         self
     }
@@ -2520,6 +2530,7 @@ struct Job {
     ask: Ask,
     refresh: Option<Arc<Refresh>>,
     learning: Option<u64>,
+    layouts: Option<crate::cli::times::LayoutFile>,
     /// Counted before enqueueing, while the worker may still be on another call.
     connection: u64,
     /// From [`Control::asking_first`].
@@ -2644,6 +2655,7 @@ pub struct Control {
     images: worker::Images,
     refresh: Option<Arc<Refresh>>,
     learning: Option<u64>,
+    layouts: Option<crate::cli::times::LayoutFile>,
     jobs: mpsc::Sender<Job>,
     connection: Arc<AtomicU64>,
     link: watch::Receiver<Link>,
@@ -2684,6 +2696,7 @@ impl Control {
             images,
             refresh: None,
             learning: None,
+            layouts: None,
             jobs,
             connection,
             link,
@@ -3026,6 +3039,12 @@ impl Control {
         self
     }
 
+    pub(crate) fn with_layouts(mut self, layouts: Option<crate::cli::times::LayoutFile>) -> Self {
+        self.learning = layouts.as_ref().map(|file| file.period);
+        self.layouts = layouts;
+        self
+    }
+
     pub async fn open(&self, app: Launch) -> Report {
         self.input(|tx| Ask::Open(app, tx)).await
     }
@@ -3361,6 +3380,7 @@ impl Control {
         let (tx, mut rx) = oneshot::channel();
         let job = Job {
             learning: self.learning,
+            layouts: self.layouts.clone(),
             connection: self.connection.load(Ordering::Acquire),
             ask: make(tx),
             refresh: self.refresh.clone(),

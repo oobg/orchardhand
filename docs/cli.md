@@ -367,6 +367,11 @@ ohand taps 7 + 2 = --read
 - Names must be unique. On a complete Apple Calculator keypad, the operator symbols also match the
   English and Korean names in the built-in preset. Quote `'*'` to keep the shell from expanding it.
   There is no implicit clear. Use `ohand do calc 1234+5678` to clear first and enter a calculation.
+- After `--open`, the first keypad reading waits at least 300 ms from the launch reply. This includes
+  time spent confirming the foreground and preparing input. Reopening Apple Calculator from Home can
+  use a [learned keypad](reference/learned-times.md#fixed-keypad) on the same connection. The settled
+  app monitor, app version, portrait direction, video dimensions and keypad picture must agree.
+  The worker checks any separate report of the screen bounds against the learned size in points.
 - During input, each tap still needs permission. A reported touch, lock, app or layout change or loss of the
   active listener stops the sequence. The command does not inspect video or read the screen between taps.
   If iOS reports an app switch late, taps sent in the meantime can reach the new app, even a protected one.
@@ -400,6 +405,13 @@ Clear or All Clear in Apple Calculator can use one fresh reading. The Korean and
 can qualify even when an operator has an unfamiliar name, provided all ten digits are unambiguous and
 there is no field or dangerous prompt. The clear key can change its name from C to AC without a
 layout event, so each tap needs a fresh reading even when the app has another display name.
+The result just delivered by `taps --read` can supply that reading once. For example, if the result
+shows `모두 지우기`, an immediate `ohand tap --name "모두 지우기"` can avoid another accessibility
+reading. It requires a matching frame that started arriving after permission. On a native iPhone
+it also waits for a new lock heartbeat and asks for the interface direction. If a separate screen
+size report disappears after delivery, the worker reads the screen again before reusing the key.
+It never infers AC from the last key pressed. A simultaneous delay in video and app notifications
+can let a tap reach another app before the switch is detected.
 A possible local touch, a lock or app change, a listener gap or owner takeover invalidates the reading.
 If a field replaces the last button at the same point, read the screen and choose again.
 

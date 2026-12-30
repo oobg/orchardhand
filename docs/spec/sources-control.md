@@ -502,9 +502,11 @@ Viewer timestamps still refer to the last packet. The new frame must remain unde
 old and the listener must still report Calculator through permission and finger down.
 Without fresh evidence, the worker checks the foreground directly and requires a matching
 new accessibility scan before selecting again. A changed layout stops the request.
-Subsequent contacts in a fixed row retain the existing event checks. The direction check uses the
-same SpringBoard service connection but asks for a fresh answer.
-The connection is discarded on reset. A silent half turn can leave the listener counters untouched.
+Subsequent contacts in a fixed row retain the existing event checks. The direction check normally uses
+the same SpringBoard service connection and asks for a fresh answer. The connection is discarded on reset.
+A delivered result must identify All Clear itself. A silent half turn can leave the listener counters
+and video dimensions untouched. The worker verifies the interface direction after permission, using
+a live device report or a fresh SpringBoard request. A disagreement stops the tap.
 
 The worker keeps one complete quick screen in memory for text delivery on the same uninterrupted listener. It must have reached the same reader under the same protection rules. Fields, keyboard keys outside the verified Calculator pad and warnings rule out reuse. A `withheld` marker can stay only when the corresponding text is absent. The worker checks for copies of withheld values in the app name, bundle ID and other elements before it discards those values. If a copy remains, the worker skips the cache. The worker removes device handles and private slider values. A new delivery gets a fresh screen ID and retains its capture time. A lock, app or accessibility event, handover, listener gap or changed video invalidates the screen. The worker treats `hostInspectorMonitoredEventTypeChanged:` as a possible touch and requires a new baseline. The [observations](screen-reading-protocol.md) do not distinguish automation from the user or guarantee an event for every touch. A monitor can miss changes, particularly without video.
 
@@ -540,16 +542,62 @@ a heartbeat preceded the data, there was no earlier publication or gap, the gene
 and the same app is in front.
 
 When a reconciled listener covers the launch origin, the worker gives a foreground notification
-up to 500 ms after the launch reply to arrive. A positive arrival on that same channel starts
-the first keypad scan immediately, even while the listener reports motion. It must account
-for the entire transition and match the live publication. Without that evidence the worker
+up to 500 ms after the launch reply to arrive. The first keypad scan waits at least 300 ms from
+that reply, including time spent preparing input. After that interval a positive arrival can
+start the scan even while the listener reports motion. It must account for the entire
+transition and match the live publication. Without that evidence the worker
 still waits for the burst to settle while heartbeats stay fresh, within the five-second limit.
 A pending process list cannot authorize a tap. Without a reconciled view or a trusted root
 the managed reader still checks the app independently after the scan. An unmanaged
 row starting from a watched origin can finish reconciling during the scan and checks the entire
 history again before exposing the tree. It asks independently after permission, before its first down.
-A launch invalidates earlier points, even for an app with a fixed keypad. A matching name or layout alone cannot
-rule out a different mode, an overlay or an unreported switch.
+A launch discards ordinary selections. A matching name or layout alone cannot rule out a different mode,
+an overlay or an unreported switch.
+
+For the [learned Calculator keypad](../reference/learned-times.md#fixed-keypad), only a monitored
+return through Home and a positive Calculator arrival from that reconciled origin can qualify.
+The listener must have reconciled the foreground and stopped reporting motion. When the arrival
+invalidates its process list, the worker asks for the replacement during the launch animation.
+Only the listener can reconcile it on a later lock heartbeat. A matching app version, file and
+portrait picture are also required. The in-memory comparison includes decoder generation, encoded
+dimensions, visible crop and app pixels below the excluded strip.
+
+On iPhone, these checks bind the learned points to the same display without querying AX for the
+logical bounds. This assumes the point scale stays fixed at the same video size and direction.
+A device offering separate live bounds must still report the learned size in points. Losing that
+feed forces a fresh scan. A conflicting height with identical video or a moving foreground stops
+the row even if a fresh reading finds the requested keys.
+
+For both a learned row and a delivered All Clear, a matching frame must start arriving after permission
+within the original 60 ms selection window. Renewing permission cannot extend that deadline. Without
+a local display report, the worker also requests the current interface orientation and waits for a
+lock heartbeat requested after permission. The worker compares the live listener epoch against
+the pre-permission epoch as soon as permission returns and again at dispatch. A matching current
+frame is still required. The direction check catches a silent half turn even when pixels match.
+
+All Clear remembers whether a separate bounds report was available when the result was delivered.
+If that report disappears before selection, a fresh AX comparison must confirm the same public map
+and size in points. A loss during permission stops the tap. An iPhone that never provided this
+report continues to use the monitored path.
+
+The fast path trusts events already received. A heartbeat confirms the lock state and republishes
+the last known foreground. It does not fetch a new process list. If both the app notification and
+the video lag by 250 ms, a tap can reach the new app, including a protected app, before either
+stream reveals the switch. The frame time measures packet arrival at the host, not capture on the phone.
+
+A verified full result can update the in-memory frame only if all learned keys still agree. An
+isolated display identifier cannot authorize a clear or supply a reusable screen. A learned row
+never reuses a previous launch's display handle. An app change, lock, local touch, layout event or
+gap invalidates the evidence. A failed dispatch never triggers automatic replay.
+
+The paused-clock tests in `fake::layout` simulate a 250 ms launch and a 1,597 ms AX request.
+With a separate display report, the first contact takes 2,187 ms with one keypad scan, then
+590 ms with none. All Clear takes 100 ms with no foreground, AX or orientation request.
+`native_signals_reopen_and_clear_without_an_ax_scan` disables the separate report throughout,
+requires a new process list and heartbeat after launch and charges 200 ms for the foreground
+question and 120 ms for orientation. Reopening takes 710 ms to first contact. All Clear takes
+220 ms after delivery of the full result, including one orientation check. Neither operation
+requests another AX tree. These are simulated times. Device and network latency can vary.
 
 Whether starting at Home or in an app, the worker watches for interruptions from immediately before launch.
 The monitor may still be reporting the requested app's arrival while the first scan runs.
@@ -668,8 +716,8 @@ closing check take 390 ms with no video. With a 1,011 ms closing check the same 
 take 1,251 ms. The display query and its timing still need verification on a phone.
 
 For the iOS 27 trace at `94c7d0a0`, the 231 ms launch, 1,597 ms initial dump and 145 ms
-direction check alone total 1,973 ms. With a one-second independent process query, the
-watched launch replay takes 2,973 ms to first contact. Its protected result takes a second
+direction check alone total 1,973 ms. With the 300 ms animation interval and a one-second independent
+process query, the watched launch replay takes 3,273 ms to first contact. Its protected result takes a second
 process query in addition to the result dump, which alone took 2,322 ms in the trace.
 Removing the second Clear scan and direction check saves
 1,664 + 343 ms and 1,617 + 151 ms of calls respectively, before allowing for decoder warmup.

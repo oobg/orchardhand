@@ -70,6 +70,7 @@ pub(super) struct Reader {
 
 #[derive(Default)]
 pub(super) struct OhandState {
+    pub layouts: layout::Cache,
     // Includes capture time, orientation, foreground and listener generation.
     pub ax: Option<snapshot::Snapshot>,
     // Time of the actual device request. Delivering a cached answer never
@@ -204,6 +205,7 @@ impl<C: Connect> Worker<C> {
     /// trusted AX root so another stale process answer cannot bless a new one.
     pub(super) fn discard_screen(&mut self) {
         self.reader.verify_front = true;
+        self.reader.state.layouts.invalidate();
         self.reader.state.ax = None;
         self.reader.state.image = None;
         self.reader.state.latest = None;

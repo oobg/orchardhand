@@ -21,6 +21,8 @@ pub(super) struct TapEvents {
     // Only a transition from a reconciled origin can start an AX scan
     // while the new process list is still pending.
     watched_origin: bool,
+    // Time since the launch acknowledgement includes preparation.
+    pub(super) replied: Option<Instant>,
     arrived: bool,
     // A normal run selects the next target anew. A row keeps its points.
     layout: Option<u64>,
@@ -34,6 +36,7 @@ impl TapEvents {
             foreground_events: revision.map_or(0, |r| r.foreground_events),
             origin: None,
             confirmed: false,
+            replied: None,
             watched_origin: false,
             arrived: false,
             layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
@@ -55,6 +58,11 @@ impl TapEvents {
                     && r.last.as_deref() == events.origin.as_ref()
             });
         events
+    }
+
+    pub(super) fn at(mut self, replied: Instant) -> Self {
+        self.replied = Some(replied);
+        self
     }
 
     pub(super) fn watched_origin(&self) -> bool {
@@ -861,6 +869,15 @@ impl<C: Connect> Worker<C> {
         }
         self.batch_watch = None;
         self.touched = run.sent;
+        if sequence {
+            let ok = report.stopped.is_none()
+                && report
+                    .done
+                    .iter()
+                    .all(|r| r.outcome == Outcome::Sent && r.reason.is_none())
+                && report.front == Some(Front::App(crate::elements::CALCULATOR.into()));
+            self.reader.state.layouts.finish(ok);
+        }
         if sequence
             && report.stopped.is_none()
             && !batch.show
