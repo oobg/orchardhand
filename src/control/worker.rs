@@ -21,8 +21,8 @@ use super::{
     Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job,
     Key, KeyPress, KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS,
     Method, Moves, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT,
-    Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, Swipe, Tap, TapRead, Target, Ticket, Touch,
-    Tracks, TreeReading, TreeUse, Turn, Type, Typed, Wait,
+    Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, Swipe, Tap, TapRead, TapsStop, Target,
+    Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -257,11 +257,12 @@ use told::Guard;
 /// the open service.
 type Question = JoinHandle<Result<Front, Fault>>;
 
-enum ForegroundCheck {
+enum ForegroundCheck<'a> {
     Direct,
     /// Already running alongside the post-permission direction check.
     Permit(Question),
-    Observation,
+    Observation(Option<(&'a Front, Instant)>),
+    BeforeSequence,
     Confirmation,
 }
 
@@ -1379,7 +1380,7 @@ impl<C: Connect> Worker<C> {
         self.verify_point = false;
         self.choice_watch = None;
         self.trust_events = false;
-        if !matches!(job.ask, Ask::Front(_) | Ask::TapRead(..)) {
+        if !matches!(job.ask, Ask::Front(..) | Ask::TapRead(..)) {
             self.button = None;
             self.last_button = None;
         }
@@ -1387,7 +1388,7 @@ impl<C: Connect> Worker<C> {
             job.ask,
             Ask::Tree(_, TreeUse::Screen | TreeUse::Inspect, _)
                 | Ask::Capture(..)
-                | Ask::Front(_)
+                | Ask::Front(..)
                 | Ask::TapRead(..)
                 | Ask::TapRow(..)
                 | Ask::Batch(..)
@@ -1395,7 +1396,7 @@ impl<C: Connect> Worker<C> {
             self.reader.state.ax = None;
         }
         match job.ask {
-            Ask::Front(tx) => {
+            Ask::Front(sequence, tx) => {
                 self.told = None;
                 let front = if self.news().is_some_and(|h| h.front == Front::Locked) {
                     self.button = None;
@@ -1408,8 +1409,12 @@ impl<C: Connect> Worker<C> {
                     Ok(view.front)
                 } else {
                     let until = Instant::now() + self.limits.settle;
-                    let answer =
-                        Box::pin(self.foreground(ForegroundCheck::Observation, until)).await;
+                    let check = if sequence {
+                        ForegroundCheck::BeforeSequence
+                    } else {
+                        ForegroundCheck::Observation(None)
+                    };
+                    let answer = Box::pin(self.foreground(check, until)).await;
                     self.told = answer.as_ref().ok().cloned();
                     let front = answer.map(|(front, _)| front);
                     self.retain_result(front.as_ref().ok());
@@ -2330,11 +2335,17 @@ impl<C: Connect> Worker<C> {
         let direct =
             if self.screen_blocked() || (after_launch && current.is_none() && arrival.is_none()) {
                 let began = Instant::now();
-                let front = self.ask_now(None).await;
-                Some((
-                    self.or_unclear(front, began).map_err(Unread::Refused)?,
-                    began,
-                ))
+                // A standalone open can leave its first direct process
+                // check until this row, after arming and before any AX.
+                let check = if after_launch && !launching && self.prepared_view.is_none() {
+                    ForegroundCheck::BeforeSequence
+                } else {
+                    ForegroundCheck::Observation(None)
+                };
+                let front = Box::pin(self.scan_front(check))
+                    .await
+                    .map_err(Unread::Refused)?;
+                Some((front, began))
             } else {
                 None
             };
@@ -2494,9 +2505,9 @@ impl<C: Connect> Worker<C> {
         } else if sequence_result && raw.has_ended {
             Box::pin(self.close_result(&before, raw.orientation)).await?
         } else if launching {
-            let asked = Instant::now();
-            let front = self.ask_now(None).await;
-            self.or_unclear(front, asked).map_err(Unread::Refused)?
+            Box::pin(self.scan_front(ForegroundCheck::Observation(None)))
+                .await
+                .map_err(Unread::Refused)?
         } else {
             self.front_after(&before, began)
                 .await
@@ -2776,8 +2787,23 @@ impl<C: Connect> Worker<C> {
         if self.keep_out.is_empty() && !self.requires_direct() {
             return self.front_or_unclear().await;
         }
+        Box::pin(self.scan_front(ForegroundCheck::Observation(Some((before, began))))).await
+    }
+
+    // Invalidated samples are not ambiguous process lists. Keep the
+    // original scan interval and all its event and root checks.
+    async fn scan_front(&mut self, check: ForegroundCheck<'_>) -> Result<Front, Reason> {
         let asked = Instant::now();
-        let front = self.ask_now(Some((before, began))).await;
+        if self.trust_events && self.tracks.batch.is_some() {
+            let (front, sampled) = self.foreground(check, asked + self.limits.settle).await?;
+            self.saw(front.clone(), sampled);
+            return Ok(front);
+        }
+        let before = match check {
+            ForegroundCheck::Observation(before) => before,
+            _ => None,
+        };
+        let front = self.ask_now(before).await;
         self.or_unclear(front, asked)
     }
 
@@ -3106,9 +3132,10 @@ impl<C: Connect> Worker<C> {
     // an input, consume a service retry or turn a tunnel loss into a race.
     async fn foreground(
         &mut self,
-        mut check: ForegroundCheck,
+        mut check: ForegroundCheck<'_>,
         until: Instant,
     ) -> Result<(Front, Instant), Reason> {
+        let mut backoff = POLL;
         loop {
             self.still_wanted()?;
             let asked = Instant::now();
@@ -3118,10 +3145,29 @@ impl<C: Connect> Worker<C> {
                     .await?
                     .ok_or(Reason::TooSlow)?,
                 ForegroundCheck::Direct => ask!(self, self.limits.call, ask_front()),
-                ForegroundCheck::Observation => self.ask_now(None).await,
+                ForegroundCheck::Observation(before) => self.ask_now(*before).await,
+                ForegroundCheck::BeforeSequence => {
+                    if let Some(heard) = self.news()
+                        && (heard.front == Front::Locked || self.allowed(&heard.front).is_err())
+                    {
+                        return Ok((heard.front, asked));
+                    }
+                    self.ask_now(None).await
+                }
                 ForegroundCheck::Confirmation => self.front_now().await.map(|(front, _)| front),
             };
             match answer {
+                // No target has been selected yet. Only a new direct answer
+                // can resolve overlap. Never wait through a permission prompt.
+                Ok(front @ Front::Unclear(_))
+                    if matches!(check, ForegroundCheck::BeforeSequence)
+                        && front.asks().is_none()
+                        && Instant::now() + backoff < until =>
+                {
+                    self.discard_view();
+                    self.hold(backoff).await?;
+                    backoff *= 2;
+                }
                 Ok(front) => return Ok((front, asked)),
                 Err(Fault::ForegroundChanged) => {
                     // A direct list may itself be needed to end the transition.
@@ -3132,6 +3178,11 @@ impl<C: Connect> Worker<C> {
                         self.hold(NOTICE).await?;
                     }
                     if Instant::now() >= until {
+                        if self.tracks.batch.is_some()
+                            || matches!(check, ForegroundCheck::BeforeSequence)
+                        {
+                            self.skip(CalculatorSkip::Taps(TapsStop::Deadline));
+                        }
                         return Err(Reason::Interrupted);
                     }
                     if let ForegroundCheck::Permit(question) = &mut check {
@@ -3147,6 +3198,10 @@ impl<C: Connect> Worker<C> {
 
     async fn ask_for(&mut self, expect: &Expect) -> Result<(), Reason> {
         let until = Instant::now() + self.limits.settle;
+        self.ask_for_until(expect, until).await
+    }
+
+    async fn ask_for_until(&mut self, expect: &Expect, until: Instant) -> Result<(), Reason> {
         // The first answer may be slow only because its service had to be opened.
         for _ in 0..2 {
             let (front, asked) =
@@ -3936,12 +3991,16 @@ impl<C: Connect> Worker<C> {
         }
         self.permitted()?;
         if self.keypad_contact.is_some() {
-            Box::pin(self.verify_keypad_permit(expect, &before)).await?;
+            Box::pin(self.verify_keypad_permit(expect, &before))
+                .await
+                .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Permit)))?;
         }
-        // A launch notification can start a scan. An unmanaged caller
-        // lacks the independent root check, so sample once after permission.
+        // A launch notification can start a scan. Without a managed
+        // root check or after losing video, sample again after permission.
         if std::mem::take(&mut self.verify_launch) {
-            Box::pin(self.ask_for(expect)).await?;
+            Box::pin(self.ask_for(expect))
+                .await
+                .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Permit)))?;
         }
         self.check_down(expect, &before)?;
 

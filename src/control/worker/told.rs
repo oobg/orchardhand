@@ -496,6 +496,54 @@ async fn monitored_input(mut phone: Phone) -> Worker<Phone> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn launch_samples_on_the_process_service_cannot_hide_a_detour() {
+    use crate::control::iphone::synthetic::SECRET;
+    let ms = Duration::from_millis;
+    for case in ["lag", "home event", "other", "lock", "lost"] {
+        let phone = Phone::new(None);
+        let mut worker = monitored_input(phone.clone()).await;
+        worker.keep_out.push(SECRET.into());
+        let revision = worker.device.as_ref().unwrap().front_revision().unwrap();
+        let events = batch::TapEvents::before_launch(Some(&revision), Some(Front::Home));
+        phone.change(3, CALC, 8);
+        sleep(ms(10)).await;
+        worker.opened = Some(events.at(Instant::now()));
+        let expect = Expect::App(CALC.into());
+        let settle = async {
+            sleep(ms(140)).await;
+            match case {
+                "home event" => phone.change(1, "com.apple.springboard", 8),
+                "other" => phone.change(4, SECRET, 8),
+                "lock" => phone.locked(),
+                "lost" => {
+                    phone.drop_lists_after([ms(20), ms(20)]);
+                    phone.disconnect();
+                }
+                _ => (),
+            }
+            phone.answer_calculator();
+        };
+        let (answer, ()) = tokio::join!(worker.reconcile_keypad(&expect), settle);
+        let result = answer.and_then(|()| {
+            let revision = worker.device.as_ref().unwrap().front_revision();
+            worker
+                .opened
+                .take()
+                .unwrap()
+                .opening(revision.as_ref(), &expect)
+        });
+        assert_eq!(result.is_ok(), case == "lag", "{case}: {result:?}");
+        if case == "lost" {
+            assert!(matches!(result, Err(Reason::Phone(Fault::Lost(_)))));
+        }
+        assert_eq!(phone.counts().input, 0);
+        if let Some(device) = &mut worker.device {
+            device.release().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_foreground_notification_cannot_hide_a_lost_tunnel_on_retry() {
     let ms = Duration::from_millis;
     let phone = Phone::new(None);

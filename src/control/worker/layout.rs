@@ -152,6 +152,7 @@ struct Verified {
 
 enum Recheck {
     Stop,
+    FreshPad,
     Compare(tree::Size),
 }
 
@@ -194,6 +195,7 @@ impl Cache {
         match &self.recheck {
             None => true,
             Some(Recheck::Stop) => false,
+            Some(Recheck::FreshPad) => Layout::read(tree).is_some(),
             Some(Recheck::Compare(screen)) => tree.screen == *screen,
         }
     }
@@ -400,7 +402,35 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .is_some_and(|e| e.saw_arrival(&rev, expect))
         {
-            self.ask_for(expect).await?;
+            let until = self
+                .opened
+                .as_ref()
+                .and_then(|e| e.replied)
+                .unwrap_or_else(Instant::now)
+                + self.limits.settle;
+            loop {
+                let result = Box::pin(self.ask_for_until(expect, until)).await;
+                // An arrival notification can beat the process list. Only
+                // the original Home launch can explain that discrepancy.
+                if !matches!(
+                    result,
+                    Err(Reason::WrongApp {
+                        actual: Front::Home,
+                        ..
+                    })
+                ) || Instant::now() + POLL >= until
+                    || !self
+                        .device
+                        .as_ref()
+                        .and_then(Device::front_revision)
+                        .zip(self.opened.as_mut())
+                        .is_some_and(|(rev, events)| events.retry_home(&rev, expect))
+                {
+                    result?;
+                    break;
+                }
+                self.hold(POLL).await?;
+            }
             let until = Instant::now() + PICTURE_AFTER;
             while Instant::now() < until && self.monitored().is_none() {
                 self.hold(NOTICE).await?;
@@ -439,8 +469,13 @@ impl<C: Connect> Worker<C> {
             && self.lost_keypad_video(true)
         {
             self.skip(CalculatorSkip::Layout(SkipReason::Frame));
-            self.reader.state.layouts.invalidate();
-            return Err(Reason::Interrupted);
+            // No cached point has been selected. Require a new keypad
+            // scan and independent foreground checks through first down.
+            self.discard_screen();
+            self.reader.state.layouts.recheck = Some(Recheck::FreshPad);
+            self.verify_launch = true;
+            self.ask_for(expect).await?;
+            return Ok(None);
         }
         let cache = &self.reader.state.layouts;
         if cache.restore

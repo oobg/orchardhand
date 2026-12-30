@@ -272,6 +272,21 @@ pub enum CalculatorSkip {
     Layout(SkipReason),
     Display(SkipReason),
     Ac(SkipReason),
+    Taps(TapsStop),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TapsStop {
+    InitialFront,
+    Launch,
+    Prepare,
+    Reconcile,
+    Layout,
+    Row,
+    Permit,
+    Dispatch,
+    Deadline,
 }
 
 /// What a phone must be able to do. Every call may be dropped halfway when it
@@ -562,6 +577,9 @@ pub struct FrontRevision {
 enum AppState {
     Foreground(Front),
     Background(Front),
+    // A direct list sampled while an arrival still awaits reconciliation.
+    // Invalidate the view, but distinguish it from an actual Home event.
+    PendingHome,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -617,7 +635,7 @@ impl FrontRevision {
             .rev()
             .find_map(|(_, state)| match state {
                 AppState::Foreground(front) => Some(front),
-                AppState::Background(_) => None,
+                AppState::Background(_) | AppState::PendingHome => None,
             })
     }
 
@@ -893,6 +911,15 @@ impl FrontLog {
                 rev.note_arrival(Some(front))
             }
             (None, Some(front @ Front::Home)) => rev.invalidate(Some(front)),
+            (Some(last @ Front::App(_)), Some(Front::Home))
+                if rev.screen.is_none()
+                    && !rev.provisional
+                    && !rev.unclear
+                    && rev.arrival() == Some(last) =>
+            {
+                rev.note(Some(AppState::PendingHome));
+                rev.interrupt(Interruption::List);
+            }
             (None | Some(Front::Home | Front::App(_)), Some(front @ Front::App(_))) => {
                 rev.invalidate(Some(front))
             }
@@ -2476,7 +2503,7 @@ enum TreeUse {
 pub(crate) type TreeReply = (Result<Tree, Unread>, Option<(Front, tree::Overlay)>);
 
 enum Ask {
-    Front(oneshot::Sender<Result<Front, Reason>>),
+    Front(bool, oneshot::Sender<Result<Front, Reason>>),
     FrontAndPower(oneshot::Sender<Result<(Front, Powering), Reason>>),
     Apps(oneshot::Sender<Result<Vec<App>, Reason>>),
     Resolve(String, oneshot::Sender<Result<String, Reason>>),
@@ -2551,7 +2578,7 @@ impl Ask {
             Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::TypeRead(..) => true,
             Self::Batch(..) | Self::TapRow(..) | Self::Password(..) => true,
-            Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
+            Self::Front(..) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::HomeNames(_) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) | Self::PasswordField(..) => false,
             Self::CheckBatch(..) | Self::CheckPasswordField(..) => false,
@@ -2900,7 +2927,13 @@ impl Control {
     }
 
     pub async fn front(&self) -> Result<Front, Reason> {
-        self.ask(Ask::Front).await.unwrap_or_else(|(_, e)| Err(e))
+        self.initial_front(false).await
+    }
+
+    pub(crate) async fn initial_front(&self, sequence: bool) -> Result<Front, Reason> {
+        self.ask(|tx| Ask::Front(sequence, tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
     }
 
     /// What is in front, and the battery, which was asked for at the same time. The

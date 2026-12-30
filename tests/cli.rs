@@ -4831,6 +4831,60 @@ fn name_step(name: &str, kind: Option<Kind>) -> Move {
 }
 
 #[tokio::test(start_paused = true)]
+async fn launch_samples_before_taps_must_resolve_to_one_allowed_app() {
+    for case in ["settled", "arming", "persistent", "protected", "locked"] {
+        let (phone, folder) = with_keypad();
+        folder.protect(false, &[BANK]);
+        let mut session = start(&phone, &folder);
+        let calc = "com.apple.calculator";
+        phone.at().tree.as_mut().unwrap().app_name = Some("Calculator".into());
+        phone.at().tree.as_mut().unwrap().elements[0].name = Some("Add".into());
+        assert_eq!(ask(&mut session, open(calc)).await.outcome, Ending::Sent);
+        let unclear = Front::Unclear("two processes at once".into());
+        if case == "arming" {
+            phone.at().during_arm = Some(Box::new(move |p| p.front = unclear));
+            phone.at().front_time = Duration::from_millis(571);
+        } else {
+            phone.at().front = unclear;
+            phone.at().front_time = Duration::from_millis(400);
+        }
+        let settle = async {
+            sleep(Duration::from_millis(1750)).await;
+            phone.at().front = match case {
+                "settled" | "arming" => Front::App(calc.into()),
+                "protected" => Front::App(BANK.into()),
+                "locked" => Front::Locked,
+                _ => return,
+            };
+        };
+        let taps = Request::Taps {
+            steps: vec![name_step("Add", None)],
+            show: false,
+            read: false,
+        };
+        let (answer, ()) = tokio::join!(ask(&mut session, taps), settle);
+        let timing = serde_json::json!(answer.skips);
+        assert!(timing["front_unclear"].as_u64().unwrap() > 0);
+        if case == "persistent" {
+            assert_eq!(timing["taps_stop"], "initial_front");
+        }
+        assert!(!timing.to_string().contains(BANK));
+        assert!(!timing.to_string().contains("two processes"));
+        assert_eq!(
+            phone.taps(),
+            usize::from(matches!(case, "settled" | "arming")),
+            "{case}: {answer:?}"
+        );
+        match case {
+            "settled" | "arming" => assert_eq!(answer.outcome, Ending::Sent),
+            "protected" => assert_refused(&answer, "protected"),
+            "locked" => assert_refused(&answer, "locked"),
+            _ => assert_refused(&answer, "app_unclear"),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_run_presses_a_key_after_a_text_but_never_return() {
     for (key, code) in [
         (Key::Backspace, None),

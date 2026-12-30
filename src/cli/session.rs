@@ -759,7 +759,15 @@ impl Session {
 
     /// What is in front, unless the owner protects it or it could be protected.
     async fn front(&self) -> Result<Front, Why> {
-        let front = self.control.front().await.map_err(|r| Why::from(&r))?;
+        self.initial_front(false).await
+    }
+
+    async fn initial_front(&self, sequence: bool) -> Result<Front, Why> {
+        let front = self
+            .control
+            .initial_front(sequence)
+            .await
+            .map_err(|r| Why::from(&r))?;
         self.guiding.saw(&front);
         self.allowed(&front)?;
         Ok(front)
@@ -2407,6 +2415,7 @@ impl Session {
         &mut self,
         moves: &[Move],
         capture: Option<&str>,
+        sequence: bool,
         problems: &mut Problems,
         timer: &mut Timer,
     ) -> Result<Prepared, Why> {
@@ -2539,7 +2548,14 @@ impl Session {
         let expect = match &seen {
             Some(seen) if !opens => Some(self.app_in(seen)?),
             None if by_name => {
-                let front = timer.time("front", self.front()).await?;
+                let front = timer
+                    .time("front", self.initial_front(sequence))
+                    .await
+                    .inspect_err(|_| {
+                        if sequence {
+                            self.calls.skips().taps_stop = Some(control::TapsStop::InitialFront);
+                        }
+                    })?;
                 Some(expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?)
             }
             _ => None,
@@ -2579,7 +2595,9 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         let mut problems = Problems::All(BTreeMap::new());
-        let ready = self.prepare(moves, capture, &mut problems, timer).await?;
+        let ready = self
+            .prepare(moves, capture, false, &mut problems, timer)
+            .await?;
         let Problems::All(mut problems) = problems else {
             return Err(Why::new(Code::Refused, "nothing was checked"));
         };
@@ -2670,7 +2688,7 @@ impl Session {
     ) -> Result<Answer, Why> {
         // Before the first step goes out.
         let mut problems = Problems::First;
-        let ready = self.prepare(moves, capture, &mut problems, timer);
+        let ready = self.prepare(moves, capture, sequence, &mut problems, timer);
         let Prepared {
             moves,
             batch,

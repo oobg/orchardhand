@@ -3618,7 +3618,15 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         if !out.timing
             && let Some(fields) = value.as_object_mut()
         {
-            for name in ["layout_skip", "display_skip", "ac_skip"] {
+            for name in [
+                "layout_skip",
+                "display_skip",
+                "ac_skip",
+                "taps_stop",
+                "front_changed",
+                "front_unclear",
+                "front_home",
+            ] {
                 fields.remove(name);
             }
         }

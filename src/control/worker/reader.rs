@@ -228,8 +228,14 @@ impl<C: Connect> Worker<C> {
     /// A veto invalidates both kinds of screen evidence. Keep the last
     /// trusted AX root so another stale process answer cannot bless a new one.
     pub(super) fn discard_screen(&mut self) {
-        self.reader.verify_front = true;
         self.reader.state.layouts.invalidate();
+        self.discard_view();
+    }
+
+    // A preflight sample has no target yet. It cannot discard another
+    // app's saved layout, but no current screen evidence may survive.
+    pub(super) fn discard_view(&mut self) {
+        self.reader.verify_front = true;
         self.reader.state.ax = None;
         self.reader.state.image = None;
         self.reader.state.latest = None;

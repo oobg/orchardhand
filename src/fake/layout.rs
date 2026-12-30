@@ -130,24 +130,165 @@ async fn stationary_reconnect_stops_at_permission_if_evidence_is_lost() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stationary_reconnect_needs_a_live_stream_and_an_initial_picture() {
-    for missing in [false, true] {
+async fn launch_samples_wait_for_home_to_leave_before_selecting_keys() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    phone
+        .state()
+        .launch_samples
+        .extend([Ok(Front::Home), Ok(Front::Home)]);
+    let began = Instant::now();
+    let report = control.tap_sequence(open_sum()).await;
+    let trace = calls.since(began);
+    assert_eq!(report.done.len(), 11, "{report:?} {trace:?}");
+    assert!(trace.iter().find(|c| c.call == "touch").unwrap().at_ms >= 2000);
+    assert_eq!(trace.iter().filter(|c| c.call == "launch").count(), 1);
+    assert_eq!(calls.skips().front_home, Some(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn launch_samples_cannot_authorize_a_persistent_home_or_another_app() {
+    for answer in [Front::Home, Front::App("other.app".into()), Front::Locked] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        korean_pad(&phone);
+        phone
+            .state()
+            .launch_samples
+            .extend(std::iter::repeat_n(Ok(answer), 12));
+        let began = Instant::now();
+        let report = control.tap_sequence(open_sum()).await;
+        let trace = calls.since(began);
+        assert_eq!(report.done.len(), 1, "{report:?}");
+        assert!(
+            !trace
+                .iter()
+                .any(|c| c.call == "touch" || c.call == "read elements")
+        );
+        assert_eq!(
+            calls.skips().taps_stop,
+            Some(crate::control::TapsStop::Reconcile)
+        );
+        assert!(began.elapsed() < 7 * Duration::from_secs(1));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn launch_samples_invalidated_after_permission_need_a_new_direct_answer() {
+    for other in [false, true] {
         let store = temporary();
         {
             let (phone, control, calls) = setup(store.dir());
             stationary_pad(&phone);
             run(&control, &calls, true).await;
         }
-        let (phone, control, _) = setup(store.dir());
+        let (phone, control, calls) = setup(store.dir());
         stationary_pad(&phone);
-        if missing {
-            phone.state().trouble = Trouble::Frozen;
-        } else {
-            phone.state().without_changes = true;
-        }
+        let device = phone.clone();
+        let injected = std::sync::Once::new();
+        let control = control.asking_first(move || {
+            let mut state = device.state();
+            if state.front == Front::App(CALCULATOR.into()) {
+                injected.call_once(|| {
+                    state
+                        .launch_samples
+                        .push_back(Err(Fault::ForegroundChanged));
+                    if other {
+                        state
+                            .launch_samples
+                            .push_back(Ok(Front::App("other.app".into())));
+                    }
+                });
+            }
+            Ok(())
+        });
+        let began = Instant::now();
         let report = control.tap_sequence(open_sum()).await;
-        assert!(report.stopped.is_some(), "{report:?}");
-        assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+        let trace = calls.since(began);
+        assert_eq!(report.stopped.is_some(), other, "{report:?} {trace:?}");
+        assert_eq!(trace.iter().any(|c| c.call == "touch"), !other);
+        assert_eq!(calls.skips().front_changed, Some(2), "{trace:?}");
+        assert!(phone.state().launch_samples.is_empty());
+        assert!(!trace.iter().any(|c| c.call == "read elements"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn launch_samples_invalidated_while_closing_the_scan_are_asked_again() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    korean_pad(&phone);
+    let began = Instant::now();
+    let invalidate = async {
+        sleep(1200 * MS).await;
+        phone
+            .state()
+            .launch_samples
+            .extend([Err(Fault::ForegroundChanged), Err(Fault::ForegroundChanged)]);
+    };
+    let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), invalidate);
+    let trace = calls.since(began);
+    assert_eq!(report.done.len(), 11, "{report:?} {trace:?}");
+    assert!(phone.state().launch_samples.is_empty());
+    assert_eq!(trace.iter().filter(|c| c.call == "launch").count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn launch_samples_without_video_discard_the_file_and_read_ax() {
+    for case in ["stream", "missing", "replaced", "namesake"] {
+        let store = temporary();
+        {
+            let (phone, control, calls) = setup(store.dir());
+            stationary_pad(&phone);
+            run(&control, &calls, true).await;
+        }
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        {
+            let mut state = phone.state();
+            if case == "missing" {
+                state.trouble = Trouble::Frozen;
+                state.pace.as_mut().unwrap().front = 700 * MS;
+                state.list_faults.clear();
+                state
+                    .launch_samples
+                    .extend([Err(Fault::ForegroundChanged), Err(Fault::ForegroundChanged)]);
+            } else {
+                state.without_changes = true;
+            }
+            if case == "replaced" {
+                state.tree.as_mut().unwrap().elements[1].name = Some("Send payment".into());
+            }
+        }
+        let device = phone.clone();
+        let control = control.asking_first(move || {
+            let mut state = device.state();
+            if case == "namesake" && state.front == Front::App(CALCULATOR.into()) {
+                state.listener_front = Some(state.front.clone());
+                state.front = Front::App("other.calculator".into());
+            }
+            Ok(())
+        });
+        let began = Instant::now();
+        let report = control.tap_sequence(open_sum()).await;
+        let trace = calls.since(began);
+        assert!(!store.dir().join("fixed-layout.json").exists());
+        if matches!(case, "replaced" | "namesake") {
+            assert!(report.stopped.is_some(), "{case}: {report:?}");
+            assert!(!trace.iter().any(|c| c.call == "touch"));
+            continue;
+        }
+        assert_eq!(report.done.len(), 11, "{report:?} {trace:?}");
+        let first = trace.iter().position(|c| c.call == "touch").unwrap();
+        let scan = trace[..first]
+            .iter()
+            .find(|c| c.call == "read elements")
+            .unwrap();
+        if case == "missing" {
+            assert!(scan.at_ms >= 2250, "{trace:?}");
+            assert_eq!(calls.skips().front_changed, Some(2));
+        }
     }
 }
 
@@ -168,7 +309,7 @@ async fn timing_reports_only_fixed_codes_and_resets_between_commands() {
     run(&control, &calls, true).await;
     assert_eq!(
         serde_json::json!(*calls.skips()),
-        serde_json::json!({"display_skip": "handle"})
+        serde_json::json!({"display_skip": "handle", "front_changed": 1})
     );
     calls.clear();
     assert_eq!(serde_json::json!(*calls.skips()), serde_json::json!({}));

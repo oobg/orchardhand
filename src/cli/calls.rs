@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use super::times::Observer;
 use crate::control::{
     Asking, Button, CalculatorSkip, Changes, Connect, Device, Fault, Fronts, Input, Launch,
-    Listing, Naming, Powering, Reading, Say, SkipReason, Touch, TreeReading, Turning,
+    Listing, Naming, Powering, Reading, Say, SkipReason, TapsStop, Touch, TreeReading, Turning,
     watching::Film,
 };
 
@@ -43,6 +43,14 @@ pub struct Skips {
     pub display_skip: Option<SkipReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ac_skip: Option<SkipReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taps_stop: Option<TapsStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_changed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_unclear: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_home: Option<u32>,
 }
 
 #[derive(Clone, Default)]
@@ -161,6 +169,18 @@ impl<D: Device> Measured<D> {
         };
         Box::pin(async move {
             let front = asking.await;
+            if !confirm {
+                let mut stats = running.calls.skips();
+                let count = match &front {
+                    Ok(crate::control::Front::Home) => Some(&mut stats.front_home),
+                    Ok(crate::control::Front::Unclear(_)) => Some(&mut stats.front_unclear),
+                    Err(Fault::ForegroundChanged) => Some(&mut stats.front_changed),
+                    _ => None,
+                };
+                if let Some(count) = count {
+                    *count.get_or_insert(0) += 1;
+                }
+            }
             if let Ok(front) = &front {
                 running.calls.observer().front(front);
             }
@@ -325,9 +345,18 @@ impl<D: Device> Device for Measured<D> {
     fn calculator_skip(&self, skip: CalculatorSkip) {
         let mut skips = self.calls.skips();
         match skip {
-            CalculatorSkip::Layout(reason) => skips.layout_skip.get_or_insert(reason),
-            CalculatorSkip::Display(reason) => skips.display_skip.get_or_insert(reason),
-            CalculatorSkip::Ac(reason) => skips.ac_skip.get_or_insert(reason),
+            CalculatorSkip::Layout(reason) => {
+                skips.layout_skip.get_or_insert(reason);
+            }
+            CalculatorSkip::Display(reason) => {
+                skips.display_skip.get_or_insert(reason);
+            }
+            CalculatorSkip::Ac(reason) => {
+                skips.ac_skip.get_or_insert(reason);
+            }
+            CalculatorSkip::Taps(stage) => {
+                skips.taps_stop.get_or_insert(stage);
+            }
         };
     }
 

@@ -21,6 +21,9 @@ pub(super) struct TapEvents {
     // Only a transition from a reconciled origin can start an AX scan
     // while the new process list is still pending.
     watched_origin: bool,
+    // Only the launch preflight may account for a lagging direct Home
+    // list, and only through the sample it explicitly replaces.
+    retry_home_through: u64,
     // Time since the launch acknowledgement includes preparation.
     pub(super) replied: Option<Instant>,
     arrived: bool,
@@ -38,6 +41,7 @@ impl TapEvents {
             confirmed: false,
             replied: None,
             watched_origin: false,
+            retry_home_through: 0,
             arrived: false,
             layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
         }
@@ -67,6 +71,14 @@ impl TapEvents {
 
     pub(super) fn watched_origin(&self) -> bool {
         self.watched_origin
+    }
+
+    pub(super) fn retry_home(&mut self, rev: &FrontRevision, expect: &Expect) -> bool {
+        if self.origin != Some(Front::Home) || self.confirmed || rev.screen.is_some() {
+            return false;
+        }
+        self.retry_home_through = rev.foreground_events;
+        self.saw_arrival(rev, expect)
     }
 
     /// Positive evidence only. A cached publication, a partial list or
@@ -127,9 +139,10 @@ impl TapEvents {
             return false;
         };
         let mut arrived = self.confirmed;
-        for (_, state) in runs.range(start..) {
+        for (at, state) in runs.range(start..) {
             match state {
                 AppState::Foreground(front) if is_expected(front, expect) => arrived = true,
+                AppState::PendingHome if arrived && *at < self.retry_home_through => {}
                 AppState::Foreground(front) if !arrived && self.origin.as_ref() == Some(front) => {}
                 AppState::Background(front)
                     if !is_expected(front, expect) && self.origin.as_ref() == Some(front) => {}
@@ -655,6 +668,7 @@ impl<C: Connect> Worker<C> {
                         Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report)).await;
                     }
                     Err(reason) => {
+                        self.skip(CalculatorSkip::Taps(TapsStop::Prepare));
                         let refused = self.explain(Err(reason)).await;
                         let step = self.conclude(refused);
                         if let Some(gate) = &batch.gate {
@@ -873,6 +887,14 @@ impl<C: Connect> Worker<C> {
         self.batch_watch = None;
         self.touched = run.sent;
         if sequence {
+            if let Some(stop) = &report.stopped {
+                let stage = if stop.step < first {
+                    TapsStop::Launch
+                } else {
+                    TapsStop::Dispatch
+                };
+                self.skip(CalculatorSkip::Taps(stage));
+            }
             let ok = report.stopped.is_none()
                 && report
                     .done
