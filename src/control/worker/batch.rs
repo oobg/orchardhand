@@ -1360,7 +1360,7 @@ impl<C: Connect> Worker<C> {
                     press,
                     wait: Wait::Checked,
                 };
-                self.tap(tap, run.after(), found).await
+                self.tap(tap, run.after(), found, false).await
             }
             Step::TapRead { pick, press } => {
                 let expect = run.expect()?;

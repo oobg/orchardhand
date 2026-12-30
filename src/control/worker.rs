@@ -915,6 +915,19 @@ impl<C: Connect> Worker<C> {
             && self.renewed.is_none_or(|at| at.elapsed() >= RENEWED)
     }
 
+    // Releasing the stream also replaces the app listener. Do not break
+    // its history midway through an accepted picture's decision interval.
+    fn idle_at(&self) -> Option<Instant> {
+        let idle = self.armed_at? + self.limits.idle;
+        let picture = self.reader.state.image.as_ref().map(|image| image.named());
+        Some(match picture {
+            Some(p) if p.watch.is_some() && p.watch == self.picture_watch() => {
+                idle.max(p.asked + self.limits.seen)
+            }
+            _ => idle,
+        })
+    }
+
     fn wake_at(&self) -> Instant {
         if self.device.is_none() {
             return self.retry_at;
@@ -923,8 +936,8 @@ impl<C: Connect> Worker<C> {
         if !self.held.is_empty() {
             ping = ping.min(self.lift_at);
         }
-        if let Some(armed) = self.armed_at {
-            ping = ping.min(armed + self.limits.idle);
+        if let Some(idle) = self.idle_at() {
+            ping = ping.min(idle);
         }
         if let Some(due) = self.show_due() {
             ping = ping.min(due);
@@ -999,9 +1012,7 @@ impl<C: Connect> Worker<C> {
             self.release().await;
             return true;
         }
-        if self
-            .armed_at
-            .is_some_and(|armed| now >= armed + self.limits.idle)
+        if self.idle_at().is_some_and(|idle| now >= idle)
             || self.show_due().is_some_and(|due| now >= due)
         {
             if self.film.as_ref().is_some_and(Film::is_wanted) {
@@ -1444,6 +1455,16 @@ impl<C: Connect> Worker<C> {
                 let reading = match (purpose, sequence_end) {
                     (TreeUse::Check(check), _) => self.read_shown(how, None, Some(check)).await,
                     (TreeUse::Inspect, _) if !how.is_result => self.read_view(how, true).await,
+                    (TreeUse::Screen, _)
+                        if self.reader.managed && how.quick && !how.is_part && !how.is_result =>
+                    {
+                        // Bound the whole text-only request, including repeat scans.
+                        // The AX service still runs its stop exchange on cancellation.
+                        let budget = self.limits.read.min(Duration::from_secs(5));
+                        timeout(budget, Box::pin(self.read(how, sample)))
+                            .await
+                            .unwrap_or(Err(Unread::NoData(budget)))
+                    }
                     (TreeUse::Screen, Some(end)) if how.is_result && !how.quick && !how.is_part => {
                         let result = self.read_sequence_result(how, end).await;
                         if result.is_err() {
@@ -1495,11 +1516,11 @@ impl<C: Connect> Worker<C> {
                 let result = self.open(app, None).await;
                 self.finish(result, tx).await;
             }
-            Ask::Tap(tap, track, tx) => {
+            Ask::Tap(tap, canvas_only, track, tx) => {
                 self.name(tap.seen);
                 self.track = Some(track);
                 let after = after_tap(tap.wait);
-                let result = self.tap(tap, after, None).await;
+                let result = Box::pin(self.tap(tap, after, None, canvas_only)).await;
                 self.finish(result, tx).await;
             }
             Ask::TapRead(tap, pick, track, tx) => {
@@ -1704,7 +1725,7 @@ impl<C: Connect> Worker<C> {
             .image
             .as_ref()
             .filter(|image| Some(image.picture.id) == seen)
-            .map(|image| image.picture);
+            .map(|image| image.named());
     }
 
     async fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
@@ -2898,6 +2919,7 @@ impl<C: Connect> Worker<C> {
     /// The app in front does not change when Control Center opens over it, so
     /// something else has to show that nothing covers the app.
     fn uncovered(&mut self, screen: Option<&Screen>) -> Result<(), Reason> {
+        self.check_picture_watch()?;
         let shown = self
             .named
             .filter(|shot| shot.asked.elapsed() <= self.limits.seen);
@@ -2914,18 +2936,27 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    fn check_picture_watch(&self) -> Result<(), Reason> {
+        if let Some(watch) = self.named.and_then(|shot| shot.watch)
+            && Some(watch) != self.picture_watch()
+        {
+            return Err(Reason::MayBeCovered);
+        }
+        Ok(())
+    }
+
     /// A permission prompt can leave the app underneath in front. A picture
     /// is still required. AX can veto it once per run of points, never grant it.
     async fn check_point_cover(
         &mut self,
         expect: &Expect,
         before: Option<&Screen>,
-    ) -> Result<(), Reason> {
+    ) -> Result<Option<RawTree>, Reason> {
         if self.basis != Some(Basis::Capture)
             || *expect == Expect::Home
             || self.point_watch.is_some()
         {
-            return Ok(());
+            return Ok(None);
         }
         self.may_show()?;
         self.allowed(&expected_front(expect))?;
@@ -2944,7 +2975,8 @@ impl<C: Connect> Worker<C> {
         })?;
         self.check_point_root(&tree)?;
         // Do not extend the lifetime of the named picture while waiting for AX.
-        self.uncovered(before)
+        self.uncovered(before)?;
+        Ok(Some(tree))
     }
 
     fn watch_point(&mut self) {
@@ -3780,6 +3812,15 @@ impl<C: Connect> Worker<C> {
         if let Some(events) = &mut self.point_watch {
             events.update(latest.as_ref())?;
         }
+        if !self.touched && self.basis == Some(Basis::Capture) {
+            self.check_picture_watch()?;
+            if self
+                .named
+                .is_some_and(|p| p.asked.elapsed() > self.limits.seen)
+            {
+                return Err(Reason::MayBeCovered);
+            }
+        }
         self.check_choice(latest.as_ref())?;
         // A stream first seen during permission cannot vouch for the point
         // selected before the callback.
@@ -4014,6 +4055,7 @@ impl<C: Connect> Worker<C> {
         tap: Tap,
         after: After,
         found: Option<(Screen, Mark)>,
+        canvas_only: bool,
     ) -> Result<Report, Reason> {
         let expect = self.expected(tap.expect)?;
         check_press(tap.press)?;
@@ -4035,12 +4077,30 @@ impl<C: Connect> Worker<C> {
                 (TapPoint::Direct(*point), self.read_screen().await.ok())
             }
         };
-        self.point_direction(before.as_ref()).await?;
+        let direct = matches!(point, TapPoint::Direct(_))
+            && tap.press == Press::Once
+            && self.tracks.batch.is_none()
+            && self.named.is_some_and(|p| p.watch.is_some());
+        let mut infer = direct && self.named.is_some_and(|p| p.way.is_none());
+        if !infer {
+            self.point_direction(before.as_ref()).await?;
+        }
         self.uncovered(before.as_ref())?;
         if matches!(point, TapPoint::Direct(_)) {
-            self.check_point_cover(&expect, before.as_ref()).await?;
+            let tree = self.check_point_cover(&expect, before.as_ref()).await?;
+            infer |= direct
+                && self.direction == Some(Orientation::Portrait)
+                && tree
+                    .as_ref()
+                    .is_some_and(|t| t.elements.is_empty() && t.orientation.is_none());
+            if infer || canvas_only {
+                self.check_canvas(&expect, tree.as_ref(), infer)?;
+            }
         }
         self.get_ready(&expect, tap.press, None).await?;
+        if infer {
+            Box::pin(self.confirm_portrait(&expect)).await?;
+        }
         self.press_at(&expect, point, tap.press, before.as_ref(), after, None)
             .await
     }

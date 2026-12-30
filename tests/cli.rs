@@ -73,6 +73,196 @@ fn assert_refused(answer: &Answer, code: &str) {
     assert_eq!((answer.outcome, got), (Ending::NotSent, Some(code)));
 }
 
+fn canvas(background: u8, button: bool) -> Vec<u8> {
+    let mut pixels = vec![24; 300 * 600];
+    for row in pixels.as_chunks_mut::<300>().0 {
+        row[..90].fill(background);
+    }
+    if button {
+        for i in 0..19 {
+            for x in [258 + i, 276 - i] {
+                pixels[(153 + i) * 300 + x] = 245;
+            }
+        }
+    }
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 300, 600);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+    png
+}
+
+fn on_canvas() -> (Fake, Folder, FrontLog) {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let log = FrontLog::default();
+    log.record(&Front::App(APP.into()));
+    log.reconciled();
+    phone.at().front_log = Some(log.clone());
+    phone.at().picture = canvas(24, true);
+    phone.at().tree = Some(RawTree {
+        app_name: Some("Canvas".into()),
+        size: Some((300., 600.)),
+        orientation: Some(Orientation::Portrait),
+        has_ended: true,
+        ..Default::default()
+    });
+    (phone, folder, log)
+}
+
+fn dismiss() -> Request {
+    let mut request = tap();
+    if let Request::Tap { x, y, .. } = &mut request {
+        (*x, *y) = (0.89, 0.27);
+    }
+    request
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_portrait_needs_matching_interface_bounds_and_a_live_watch() {
+    for case in [
+        "portrait",
+        "wide",
+        "square",
+        "turn",
+        "gap",
+        "upside down",
+        "edge",
+    ] {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        phone.at().tree.as_mut().unwrap().orientation = None;
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        let mut request = dismiss();
+        match case {
+            "wide" => phone.at().tree.as_mut().unwrap().size = Some((600., 300.)),
+            "square" => phone.at().tree.as_mut().unwrap().size = Some((300., 300.)),
+            "gap" => phone.at().front_log = None,
+            "turn" => {
+                phone.at().during_arm = Some(Box::new(|p| {
+                    p.tree.as_mut().unwrap().orientation = Some(Orientation::LandscapeRight);
+                }))
+            }
+            "upside down" => {
+                phone.at().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+            }
+            "edge" => {
+                if let Request::Tap { y, .. } = &mut request {
+                    *y = 0.079;
+                }
+            }
+            _ => {}
+        }
+        let answer = ask(&mut session, request).await;
+        assert_eq!(
+            phone.taps(),
+            usize::from(case == "portrait"),
+            "{case}: {:?}",
+            answer.reason
+        );
+        if case != "portrait" {
+            assert!(phone.at().touches.is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_rechecks_one_lost_direction_reply_before_reporting_screen_moved() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    phone.at().missing_direction = Some(2);
+    let answer = ask(&mut session, Request::Screen).await;
+    assert_eq!(answer.outcome, Ending::Ok, "{:?}", answer.reason);
+    assert_eq!(phone.at().orientation_requests, 3);
+    assert_eq!(phone.at().captures, 1);
+    assert!(phone.at().touches.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_time_starts_at_delivery_only_under_an_unbroken_watch() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    phone.at().capture_time = Duration::from_secs(21);
+    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+    phone.at().capture_time = Duration::ZERO;
+    sleep(Duration::from_secs(45)).await;
+    let answer = ask(&mut session, dismiss()).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(phone.taps(), 1);
+    ask(&mut session, Request::Screen).await;
+    sleep(Duration::from_secs(61)).await;
+    assert_refused(&ask(&mut session, dismiss()).await, "old_capture");
+    assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_never_outlives_a_return_to_the_same_app() {
+    for event in ["app", "protected", "lock", "touch", "layout", "gap"] {
+        let (phone, folder, log) = on_canvas();
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        sleep(Duration::from_secs(24)).await;
+        match event {
+            "app" => log.record(&Front::App("another.app".into())),
+            "protected" => log.record(&Front::App(BANK.into())),
+            "lock" => log.record(&Front::Locked),
+            "touch" => log.changed(true),
+            "layout" => log.changed(false),
+            _ => phone.at().front_log = None,
+        }
+        log.record(&Front::App(APP.into()));
+        log.reconciled();
+        let answer = ask(&mut session, dismiss()).await;
+        assert_eq!(answer.outcome, Ending::NotSent, "{event}");
+        assert!(phone.at().touches.is_empty());
+        assert_eq!(phone.at().keys, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_allows_only_continuing_background_motion_on_an_empty_canvas() {
+    for case in ["animation", "button", "page", "native", "gap", "overlay"] {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        assert_eq!(ask(&mut session, dismiss()).await.outcome, Ending::Sent);
+        phone.at().picture = canvas(100, case != "button");
+        phone.at().next_picture = Some(canvas(if case == "page" { 100 } else { 210 }, true));
+        match case {
+            "native" => phone.at().tree = Some(menu(&["Pay $90"])),
+            "gap" => phone.at().front_log = None,
+            "overlay" => phone.at().tree.as_mut().unwrap().app_name = None,
+            _ => {}
+        }
+        let answer = ask(&mut session, dismiss()).await;
+        assert_eq!(
+            phone.taps(),
+            if case == "animation" { 2 } else { 1 },
+            "{case}: {:?}",
+            answer.reason
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_slow_text_suggests_a_picture_without_taking_one() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    phone.at().tree_time = Duration::from_secs(40);
+    let began = tokio::time::Instant::now();
+    let answer = ask(&mut session, READ).await;
+    let why = answer.reason.unwrap();
+    assert_eq!(why.code, "no_data");
+    assert!(began.elapsed() < Duration::from_secs(8));
+    assert!(why.message.contains("ohand screen --image"), "{why:?}");
+    assert_eq!(phone.at().captures, 0);
+    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+    assert!(phone.at().touches.is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_input_relies_on_the_last_picture() {
     let (phone, folder) = (Fake::new(), Folder::new());

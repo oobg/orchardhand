@@ -86,6 +86,21 @@ pub(super) struct Image {
     // Until the consumer has checked the foreground and its live policy,
     // only the number and timestamp exist here. The PNG belongs to the caller.
     png: OnceLock<Vec<u8>>,
+    accepted: OnceLock<Instant>,
+}
+
+impl Image {
+    // The caller cannot start looking until delivery. Only give it that
+    // time when changes since the original request can still veto input.
+    pub(super) fn named(&self) -> rotation::Picture {
+        let mut picture = self.picture;
+        if picture.watch.is_some()
+            && let Some(&accepted) = self.accepted.get()
+        {
+            picture.asked = accepted;
+        }
+        picture
+    }
 }
 
 /// A delivery acknowledgement cannot keep an obsolete capture alive or
@@ -94,6 +109,11 @@ pub(super) struct Image {
 pub(in crate::control) struct Images(Arc<std::sync::Mutex<std::sync::Weak<Image>>>);
 
 impl Images {
+    pub(in crate::control) fn watch(&self, id: ShotId) -> Option<(u64, u64)> {
+        let current = self.0.lock().unwrap().upgrade()?;
+        current.picture.watch.filter(|_| current.picture.id == id)
+    }
+
     pub(in crate::control) fn holds(&self, id: ShotId) -> bool {
         self.0
             .lock()
@@ -108,6 +128,7 @@ impl Images {
             && image.picture.id == shot.id
         {
             image.png.get_or_init(|| shot.png.clone());
+            image.accepted.get_or_init(Instant::now);
         }
     }
 }
@@ -153,6 +174,7 @@ impl Reader {
         asked: Instant,
         way: Option<Orientation>,
         aspect: Option<f64>,
+        watch: Option<(u64, u64)>,
     ) -> Shot {
         self.state.checked_at = Some(asked);
         self.captures += 1;
@@ -163,8 +185,10 @@ impl Reader {
                 asked,
                 way,
                 aspect,
+                watch,
             },
             png: OnceLock::new(),
+            accepted: OnceLock::new(),
         });
         *self.images.0.lock().unwrap() = Arc::downgrade(&image);
         self.state.image = Some(image);
@@ -533,8 +557,31 @@ impl<C: Connect> Worker<C> {
             .ax(self.device.as_mut().ok_or_else(lost)?, quick))
     }
 
+    pub(super) fn picture_watch(&self) -> Option<(u64, u64)> {
+        let rev = self.device.as_ref()?.front_revision()?;
+        rev.screen?;
+        if rev.unclear
+            || rev.provisional
+            || !matches!(rev.last.as_deref(), Some(Front::App(_) | Front::Home))
+        {
+            return None;
+        }
+        Some((rev.source, rev.changes))
+    }
+
     pub(super) async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
         self.may_show()?;
+        if self.reader.managed
+            && let Some(device) = &mut self.device
+        {
+            device.resume_screen_events();
+            if let Some(mut fronts) = device.fronts()
+                && fronts.borrow().is_none()
+            {
+                let _ = timeout(PICTURE_AFTER, fronts.wait_for(Option::is_some)).await;
+            }
+        }
+        let watch = self.reader.managed.then(|| self.picture_watch()).flatten();
         let asked = Instant::now();
         let way = self.orientation_now().await;
         let mut image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
@@ -546,7 +593,13 @@ impl<C: Connect> Worker<C> {
         if let Some(film) = &self.film {
             film.has_size_of(&image);
         }
-        if self.orientation_now().await != way {
+        let mut after = self.orientation_now().await;
+        // A missing reply is not a turn. Ask once more under the same watch,
+        // never after a conflicting direction or an interruption.
+        if after.is_none() && way.is_some() && watch.is_some() && self.picture_watch() == watch {
+            after = self.orientation_now().await;
+        }
+        if after != way || watch.is_some() && self.picture_watch() != watch {
             self.reader.state.image = None;
             return Err(Reason::ScreenMoved);
         }
@@ -568,7 +621,7 @@ impl<C: Connect> Worker<C> {
             .filter(|(w, h)| *w > 0 && *h > 0)
             .map(|(w, h)| f64::from(h) / f64::from(w));
         self.look_after = None;
-        Ok(self.reader.publish_image(image, asked, way, aspect))
+        Ok(self.reader.publish_image(image, asked, way, aspect, watch))
     }
 
     pub(super) async fn begin_reading(&mut self) -> Result<Pending, Reason> {
@@ -656,13 +709,13 @@ mod tests {
     async fn only_an_accepted_current_picture_can_retain_bytes() {
         let mut reader = Reader::default();
         let images = reader.images.clone();
-        let rejected = reader.publish_image(vec![1, 2, 3], Instant::now(), None, None);
+        let rejected = reader.publish_image(vec![1, 2, 3], Instant::now(), None, None, None);
         let pending = || reader.state.image.as_ref().unwrap().png.get().is_none();
         assert!(pending());
         sleep(Duration::from_secs(245)).await;
         assert!(pending());
 
-        let accepted = reader.publish_image(vec![4, 5], Instant::now(), None, None);
+        let accepted = reader.publish_image(vec![4, 5], Instant::now(), None, None, None);
         images.accept(&rejected);
         assert!(reader.state.image.as_ref().unwrap().png.get().is_none());
         images.accept(&accepted);

@@ -2438,7 +2438,7 @@ enum Ask {
     Capture(Option<Front>, oneshot::Sender<Result<Shot, Reason>>),
     Tree(Read, TreeUse, oneshot::Sender<TreeReply>),
     Open(Launch, oneshot::Sender<Report>),
-    Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
+    Tap(Tap, bool, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     FocusRead(TapRead, Pick, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, SlideDirection, oneshot::Sender<Report>),
@@ -2980,6 +2980,10 @@ impl Control {
         self.images.holds(id)
     }
 
+    pub(crate) fn picture_watch(&self, id: ShotId) -> Option<(u64, u64)> {
+        self.images.watch(id)
+    }
+
     /// Keep a public screen current between requests on this handle. The
     /// daemon supplies the reader identity and the live protection rules.
     /// Returning None revokes the subscription until another request.
@@ -3079,8 +3083,14 @@ impl Control {
     }
 
     pub async fn tap(&self, tap: Tap) -> Report {
+        self.tap_checked(tap, false).await
+    }
+
+    pub(crate) async fn tap_checked(&self, tap: Tap, canvas_only: bool) -> Report {
         let track = self.queue_tap(&tap);
-        let mut report = self.input(|tx| Ask::Tap(tap, track.clone(), tx)).await;
+        let mut report = self
+            .input(|tx| Ask::Tap(tap, canvas_only, track.clone(), tx))
+            .await;
         report.input = Some(track.input);
         track.ended(&report);
         report

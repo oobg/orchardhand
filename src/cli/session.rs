@@ -106,6 +106,7 @@ enum Query {
 struct Seen {
     name: String,
     shot: ShotId,
+    watch: Option<(u64, u64)>,
     orientation: Option<control::tree::Orientation>,
     front: Front,
     png: Vec<u8>,
@@ -1001,7 +1002,14 @@ impl Session {
         } else {
             Query::Inspect
         };
-        let (front, tree) = self.tree(ids, query, timer).await?;
+        let (front, tree) = self.tree(ids, query, timer).await.map_err(|mut why| {
+            if why.code == Code::NoData.as_str()
+                || (why.code == Code::Iphone.as_str() && why.message == control::Fault::Slow.to_string())
+            {
+                why.message.push_str(". For a picture without waiting for screen text, run `ohand screen --image now.png`");
+            }
+            why
+        })?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.text = Some(if json {
@@ -1532,6 +1540,7 @@ impl Session {
         self.seen = Some(Seen {
             name,
             shot: shot.id,
+            watch: self.control.picture_watch(shot.id),
             orientation: shot.orientation,
             front: after,
             png: shot.png,
@@ -1623,7 +1632,14 @@ impl Session {
             } => vec![point(around.0, around.1)?],
             _ => Vec::new(),
         };
-        self.compare(&mut seen, points, timer).await?;
+        let single = matches!(
+            request,
+            Request::Tap {
+                press: Press::Once,
+                ..
+            }
+        );
+        let canvas_only = self.compare(&mut seen, points, single, timer).await?;
         let shot = Some(seen.shot);
         let control = self.asking();
         // Until it is clear how this ends, also when it is dropped halfway.
@@ -1644,7 +1660,10 @@ impl Session {
                     press: press_of(*press)?,
                     wait: wait_of(*wait, show),
                 };
-                timer.time("input", self.watched(control.tap(tap))).await
+                let control = control.keeping_out(self.still_permitted()?.protected());
+                timer
+                    .time("input", self.watched(control.tap_checked(tap, canvas_only)))
+                    .await
             }
             Request::Swipe {
                 path: Path::Way(way),
@@ -2165,7 +2184,7 @@ impl Session {
     }
 
     fn is_fresh(&self, seen: &Seen) -> Result<(), Why> {
-        match seen.is_used && seen.at.elapsed() > self.fresh {
+        match seen.at.elapsed() > self.fresh {
             true => Err(Why::from(&Reason::MayBeCovered)),
             false => Ok(()),
         }
@@ -2178,20 +2197,37 @@ impl Session {
         &self,
         seen: &mut Seen,
         points: Vec<Point>,
+        single: bool,
         timer: &mut Timer,
-    ) -> Result<(), Why> {
-        if !seen.is_used {
-            return self.still_permitted().map(|_| ());
-        }
+    ) -> Result<bool, Why> {
         self.is_fresh(seen)?;
+        // Review a slow visual decision, but never replace an invalidated
+        // picture with a fresh one simply because both look the same.
+        if !seen.is_used {
+            if !single || seen.watch.is_none() || seen.at.elapsed() < Duration::from_secs(10) {
+                return self.still_permitted().map(|_| false);
+            }
+            if !self.control.holds_image(seen.shot) {
+                return Err(Why::from(&Reason::MayBeCovered));
+            }
+        }
         let before = std::mem::take(&mut seen.png);
         let orientation = seen.orientation;
+        let watch = seen.watch;
+        let check = |shot: &Shot| {
+            if watch.is_some() && self.control.picture_watch(shot.id) != watch {
+                return Err(Why::from(&Reason::MayBeCovered));
+            }
+            self.still_permitted().map(|_| ())
+        };
+        let target = points.first().copied();
         let compared = async {
             let shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
+            check(&shot)?;
             tokio::task::spawn_blocking(move || {
                 let alike = (orientation == shot.orientation)
                     .then(|| picture::is_alike(&before, &shot.png, &points));
-                (alike, before, shot.id, shot.orientation)
+                (alike, before, shot)
             })
             .await
             .map_err(|e| {
@@ -2201,22 +2237,46 @@ impl Session {
                 )
             })
         };
-        let (alike, before, shot, way) = timer.time("compare screen", compared).await?;
-        seen.png = before;
+        let (alike, before, mut shot) = timer.time("compare screen", compared).await?;
         let Some(alike) = alike else {
-            let reason = control::tree::Orientation::for_input(way)
+            let reason = control::tree::Orientation::for_input(shot.orientation)
                 .err()
                 .unwrap_or(Reason::Landscape);
             return Err(Why::from(&reason));
         };
-        if !alike {
+        let mut canvas_only = false;
+        if !alike
+            && single
+            && watch.is_some()
+            && let Some(point) = target
+        {
+            // A page replacement can leave a button in exactly the same
+            // place. Require the changed background to keep moving.
+            let next = self.control.capture().await.map_err(|r| Why::from(&r))?;
+            check(&next)?;
+            let middle = shot.png;
+            let (original, latest, animated) = tokio::task::spawn_blocking(move || {
+                let animated = next.orientation == orientation
+                    && picture::animated_background(&before, &middle, &next.png, point);
+                (before, next, animated)
+            })
+            .await
+            .map_err(|_| Why::from(&Reason::Moved))?;
+            seen.png = original;
+            shot = latest;
+            canvas_only = animated;
+        } else {
+            seen.png = before;
+        }
+        if !alike && !canvas_only {
             return Err(Why::new(
                 Code::ScreenChanged,
                 "the screen does not look like your last picture any more, so nothing was sent",
             ));
         }
-        seen.shot = shot;
-        self.still_permitted().map(|_| ())
+        self.is_fresh(seen)?;
+        seen.shot = shot.id;
+        self.still_permitted().map(|_| canvas_only)
     }
 
     /// The control module compares this with the app in front right before every
@@ -2446,7 +2506,7 @@ impl Session {
             match problems {
                 Problems::First => {
                     let points = points.collect::<Result<Vec<_>, _>>()?;
-                    self.compare(seen, points, timer).await?;
+                    self.compare(seen, points, false, timer).await?;
                 }
                 // Comparing takes another picture, and that one would count then.
                 Problems::All(_) => {
