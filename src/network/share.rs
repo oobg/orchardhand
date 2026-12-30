@@ -81,6 +81,33 @@ fn sentence(text: &str) -> String {
     clean(&words.join(" "), LONGEST)
 }
 
+/// Outside address headers, a slash can also separate a media type and subtype.
+fn has_path(header: &Header) -> bool {
+    const MEDIA: &[&str] = &[
+        "application",
+        "audio",
+        "font",
+        "image",
+        "message",
+        "model",
+        "multipart",
+        "text",
+        "video",
+        "*",
+    ];
+    if !header.name.eq_ignore_ascii_case("content-type")
+        && !header.name.eq_ignore_ascii_case("accept")
+    {
+        return header.value.contains('/');
+    }
+    header.value.split(',').any(|part| {
+        let Some((kind, rest)) = part.trim().split_once('/') else {
+            return false;
+        };
+        rest.contains('/') || !MEDIA.iter().any(|name| kind.eq_ignore_ascii_case(name))
+    })
+}
+
 fn headers(headers: &[Header]) -> Vec<Header> {
     let shown = |header: &Header| {
         let is_address = ADDRESSES
@@ -92,9 +119,7 @@ fn headers(headers: &[Header]) -> Vec<Header> {
             value: match &header.value {
                 value if is_address && !is_any => address(value),
                 // One in a place where none belongs.
-                value if value.contains("://") || value.trim_start().starts_with('/') => {
-                    HIDDEN.into()
-                }
+                _ if has_path(header) => HIDDEN.into(),
                 value => brief(value),
             },
         }
@@ -516,6 +541,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn relative_paths_in_headers_are_hidden_in_every_format() {
+        for path in [
+            "../orders/hong-gildong",
+            "./orders/hong-gildong",
+            "orders/hong-gildong",
+            "Accept, ../orders/hong-gildong",
+        ] {
+            let mut recording = with("https://shop.example/cart");
+            let request = &mut recording.requests[0];
+            request.request_headers[0].value = Hider::new().header("Vary", path);
+            request.response_headers.push(Header {
+                name: "Accept".into(),
+                value: path.into(),
+            });
+            let shared = recording.to_share();
+            for header in [
+                &shared.requests[0].request_headers[0],
+                &shared.requests[0].response_headers[1],
+            ] {
+                assert!(!header.value.contains("hong-gildong"), "{header:?}");
+            }
+            for text in formats(&recording) {
+                assert!(!text.contains("hong-gildong"), "{text}");
+            }
+        }
+        let types = [
+            Header {
+                name: "Content-Type".into(),
+                value: "text/html; charset=utf-8".into(),
+            },
+            Header {
+                name: "Accept".into(),
+                value: "application/json, */*".into(),
+            },
+        ];
+        assert_eq!(headers(&types), types);
     }
 
     #[test]

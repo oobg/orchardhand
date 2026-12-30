@@ -2584,8 +2584,10 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
             Ok(Some(command)) if command.reads_input() => Err(Error::Invalid(
                 "this does not work inside of `ohand shell`".into(),
             )),
+            // keeper::net sends Enough on Ctrl-C and waits for the final report.
+            // Dropping it here would leave net listen with nothing to save.
+            Ok(Some(command @ Command::Net { .. })) => carry_out(command, given.clone()).await,
             Ok(Some(command)) => tokio::select! {
-                // Let a command with its own Ctrl-C handling report its result first.
                 biased;
                 done = carry_out(command, given.clone()) => done,
                 _ = &mut interrupted => return Ok(ExitCode::from(130)),
