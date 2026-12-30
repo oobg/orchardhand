@@ -14,11 +14,17 @@
 - Tap by name or position, swipe and type in English or Korean.
 - Invite agents through the MCP server, protect selected apps and take your iPhone back with `ohand take`.
 
+## How it works
+
+With Apple's Developer Mode and developer disk image, orchardhand needs no companion app or jailbreak on your iPhone.
+The host uses remote accessibility and input services only over your Tailscale network (tailnet).
+
 ## Quick start
 
-Use a macOS, Windows or Linux host and an iPhone running iOS 27 or later. The iPhone 18 family is not yet supported.
+Use a macOS, Windows or Linux host and an iPhone running iOS 27 or later.
+The iPhone 18 family is not yet supported because it requires a [different developer disk image format](docs/without-ddi.md#where-the-image-comes-from).
 Connect both to [Tailscale](https://tailscale.com) and join the same Wi-Fi for pairing.
-A free Apple ID is enough. The standard setup needs no orchardhand app on the iPhone.
+A free Apple ID is enough.
 
 If a stable release is available, [install without building](docs/start/install.md#install-without-building).
 To build from source, install [the build prerequisites](docs/start/install.md#what-you-need),
@@ -61,9 +67,10 @@ ohand screen --image result.png    # Save the result
 - Ask the user to run [`ohand invite`](docs/access.md#invite-an-agent) on the host. Use the one-time invitation
   to connect to the [MCP server](docs/serve.md).
 - Read the screen with `iphone_read_screen` over MCP or `ohand screen --json` in the [CLI](docs/reference/commands.md).
-  Take one action, then read the screen again to verify the result.
+- In the CLI, batch related actions whenever possible. Use `ohand taps` for buttons that stay in place and `ohand run` for navigation or mixed steps.
+  Read the screen again only when the state changes or you need to verify a result.
 - Leave [protected apps](docs/access.md#protected-apps) to the user. If the user takes the iPhone back with
-  `ohand take`, stop and wait for them to run `ohand give`.
+  `ohand take`, stop immediately and wait for them to run `ohand give`.
 
 ## Documentation
 
