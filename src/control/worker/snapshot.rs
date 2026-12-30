@@ -24,6 +24,7 @@ pub(super) struct Snapshot {
     /// A scheduled refresh has no caller or screen ID to acknowledge. It
     /// must be delivered and acknowledged before it can authorize a tap.
     pub refreshed: bool,
+    result: bool,
     view: View,
     reader: String,
     keep_out: Vec<String>,
@@ -65,6 +66,23 @@ fn public_copy(tree: &Tree) -> Option<Tree> {
         e.percent = None;
     }
     Some(copy)
+}
+
+impl Button {
+    /// Only a delivered result can attest to AC after the last digit.
+    /// map_ready has checked a new portrait frame after selection. The
+    /// same picture, stream and listener are checked through dispatch.
+    pub(super) fn result_clear(&self) -> bool {
+        let tree = &self.screen.tree;
+        self.screen.result
+            && self.selected_at.is_some()
+            && self.screen.frame.is_some()
+            && tree.screen.direction() == Ok(Orientation::Portrait)
+            && tree
+                .elements
+                .iter()
+                .any(|e| self.id.as_ref() == Some(&e.id) && crate::elements::all_clear(tree, e))
+    }
 }
 
 impl Snapshot {
@@ -135,6 +153,12 @@ impl<C: Connect> Worker<C> {
         if let Some(mut snapshot) = self.remember_map(&key, quick, view, began, frame) {
             // Never authorize a tap with a result the caller did not receive.
             snapshot.tree.told = read.tree.told.clone();
+            snapshot.result = how.is_result;
+            if how.is_result
+                && let Some(frame) = snapshot.frame
+            {
+                self.reader.state.layouts.result(quick, frame);
+            }
             self.reader.state.ax = Some(snapshot);
         }
     }
@@ -262,6 +286,7 @@ impl<C: Connect> Worker<C> {
         };
         Some(Snapshot {
             refreshed: false,
+            result: false,
             view,
             reader: how.reader.clone(),
             keep_out: how.keep_out.clone(),

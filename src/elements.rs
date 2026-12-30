@@ -24,7 +24,10 @@ mod summary;
 
 pub use outline::{NoSection, Part, part, part_for_agent, text_for_agent};
 pub use row::{KEYS, Row};
-pub(crate) use row::{calculator_clear, calculator_extra, calculator_key, can_clear_once};
+pub(crate) use row::{
+    all_clear, calculator_clear, calculator_extra, calculator_key, can_clear_once, fixed_keys,
+    is_clear_name,
+};
 pub use slider::{Slider, Unfit, slider};
 pub use summary::Language;
 

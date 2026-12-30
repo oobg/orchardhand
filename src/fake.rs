@@ -91,6 +91,9 @@ pub struct Pace {
     pub settle: Duration,
 }
 
+#[cfg(test)]
+mod layout;
+
 type Then = Box<dyn FnOnce() + Send>;
 
 struct State {
@@ -141,6 +144,8 @@ struct State {
     screen: watch::Sender<Scene>,
     #[cfg(test)]
     without_changes: bool,
+    #[cfg(test)]
+    keypad: Option<u16>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
     log: crate::control::FrontLog,
@@ -218,6 +223,8 @@ impl Default for Fake {
             is_dark: false,
             #[cfg(test)]
             without_changes: false,
+            #[cfg(test)]
+            keypad: None,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -439,6 +446,10 @@ impl Fake {
         let last = heard.borrow().clone().filter(|last| last.front == front);
         heard.send_modify(|slot| {
             state.log.record(&front);
+            #[cfg(test)]
+            if state.keypad.is_some() {
+                state.log.reconciled();
+            }
             *slot = Some(Heard {
                 front,
                 since: last.map_or(now, |last| last.since),
@@ -731,11 +742,17 @@ impl Device for Fake {
         let trouble = state.trouble;
         let tree = state.tree.clone();
         let then = state.after_reading.take();
+        #[cfg(test)]
+        let keypad = state.keypad.is_some();
         Box::pin(async move {
             match trouble {
                 Trouble::NoText => return Err(Unread::ServiceMissing),
                 Trouble::Slow => tokio::time::sleep(SLOW).await,
                 _ => {}
+            }
+            #[cfg(test)]
+            if keypad {
+                tokio::time::sleep(Duration::from_millis(1597)).await;
             }
             if let Some(then) = then {
                 then();
@@ -782,12 +799,23 @@ impl Device for Fake {
             app("Orchard", "com.example.orchard"),
             app("Passwords", "com.apple.Passwords"),
         ];
+        #[cfg(test)]
+        let cold = if self.state().keypad.is_some() {
+            apps.push(app("Calculator", crate::elements::CALCULATOR));
+            self.state().listings == 1
+        } else {
+            false
+        };
         if self.state().dotted {
             apps.push(app("Example.com", "com.example.dotted"));
         }
         Box::pin(async move {
             if is_silent {
                 std::future::pending::<()>().await;
+            }
+            #[cfg(test)]
+            if cold {
+                tokio::time::sleep(Duration::from_millis(600)).await;
             }
             Ok(apps)
         })
@@ -881,6 +909,25 @@ impl Device for Fake {
             return None;
         }
         Some(self.state().screen.subscribe())
+    }
+
+    #[cfg(test)]
+    fn tap_frame(&self) -> crate::control::TapFrame {
+        let state = self.state();
+        let Some(pixel) = state.keypad else {
+            return crate::control::TapFrame::Unsupported;
+        };
+        let width = match state.tree.as_ref().and_then(|t| t.size) {
+            Some((428., _)) => 32,
+            _ => 40,
+        };
+        let mut picture = rusty_h265::Picture::new(width, 64, 1, 8, 8);
+        picture.planes[0].row_mut(48)[8] = pixel;
+        crate::control::TapFrame::Current {
+            came: tokio::time::Instant::now(),
+            generation: 1,
+            picture: Arc::new(picture),
+        }
     }
 
     fn is_flickering(&mut self) -> bool {

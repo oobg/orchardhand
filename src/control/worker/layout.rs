@@ -1,0 +1,378 @@
+//! A file is never authority to tap. The live connection must have seen
+//! the same keys on a complete AX reading, with matching video and version.
+use super::*;
+use crate::{
+    cli::times::LayoutFile,
+    control::{FrontRevision, Step},
+    elements::{self, CALCULATOR},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    bundle_id: String,
+    orientation: Orientation,
+    width: f64,
+    height: f64,
+    keys: BTreeMap<String, [f64; 2]>,
+}
+
+impl Layout {
+    fn read(tree: &Tree) -> Option<Self> {
+        if !tree.is_known_screen()
+            || tree.screen.direction().ok()? != Orientation::Portrait
+            || !matches!(tree.app.name.as_deref(), Some("Calculator" | "계산기"))
+            || tree.front != Some(Front::App(CALCULATOR.into()))
+            || tree.repeats_withheld
+            || tree.elements.iter().any(|e| {
+                e.kind.is_field()
+                    || !e.withheld.is_empty()
+                    || e.value_status == tree::ValueStatus::Withheld
+            })
+        {
+            return None;
+        }
+        let mut keys = BTreeMap::new();
+        for (name, key) in elements::fixed_keys(tree)? {
+            let point = tree.point_of(key).ok()?;
+            let tap = key.tap?;
+            let frame = key.frame?;
+            if point.y() < crate::control::TOP_EDGE
+                || !frame.covers(tap.x, tap.y)
+                || keys.insert(name.to_owned(), [tap.x, tap.y]).is_some()
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            bundle_id: CALCULATOR.into(),
+            orientation: Orientation::Portrait,
+            width: tree.screen.width?,
+            height: tree.screen.height?,
+            keys,
+        })
+    }
+
+    fn select(&self, steps: &[Step]) -> Option<Vec<Point>> {
+        steps
+            .iter()
+            .map(|step| {
+                let Step::TapRead {
+                    pick,
+                    press: Press::Once,
+                } = step
+                else {
+                    return None;
+                };
+                // No arbitrary selectors, zones, ordinal matches or Clear in rows.
+                let name = pick.tap_name.as_deref()?;
+                if !pick.plain_cli_name
+                    || elements::is_clear_name(name)
+                    || crate::risk::asks(name) != crate::risk::Asks::Never
+                {
+                    return None;
+                }
+                let [x, y] = self.keys.get(name)?;
+                let point = Point::new(x / self.width, y / self.height).ok()?;
+                (point.y() >= crate::control::TOP_EDGE).then_some(point)
+            })
+            .collect()
+    }
+}
+
+struct Verified {
+    layout: Layout,
+    version: String,
+    app_mark: u64,
+    frame: seen::FrameMark,
+    history: batch::TapEvents,
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    file: Option<LayoutFile>,
+    scope: Option<u64>,
+    known: Option<Box<Verified>>,
+    version: Option<String>,
+    listing: Option<Instant>,
+    sequence: bool,
+    hit: bool,
+    pub(super) first: Option<Instant>,
+}
+
+fn calculator_version(apps: &[App]) -> Option<&str> {
+    let mut names = apps.iter().filter(|a| a.bundle_id == CALCULATOR);
+    let version = names.next()?.version.as_deref()?;
+    (!version.is_empty() && names.next().is_none()).then_some(version)
+}
+
+impl Cache {
+    pub(super) fn check_version(&mut self, apps: &[App]) {
+        if let Some(old) = &self.known
+            && calculator_version(apps) != Some(old.version.as_str())
+        {
+            self.invalidate();
+        }
+    }
+
+    // A verified result can have different display pixels, but every key
+    // must still agree with the original reading.
+    pub(super) fn result(&mut self, tree: &Tree, frame: seen::FrameMark) {
+        if let Some(old) = &mut self.known {
+            if Layout::read(tree).as_ref() == Some(&old.layout) {
+                old.frame = frame;
+            } else {
+                self.invalidate();
+            }
+        }
+    }
+
+    pub(super) fn begin(
+        &mut self,
+        scope: Option<u64>,
+        file: Option<LayoutFile>,
+        blocked: &[String],
+        sequence: bool,
+    ) {
+        self.sequence = sequence;
+        if self.scope != scope || scope.is_none() || file.is_none() {
+            self.known = None;
+        }
+        self.scope = scope;
+        self.file = file.filter(|_| scope.is_some());
+        self.version = None;
+        self.listing = None;
+        self.hit = false;
+        self.first = None;
+        if blocked.iter().any(|id| id.eq_ignore_ascii_case(CALCULATOR)) {
+            self.invalidate();
+            self.file = None;
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        if let Some(file) = &self.file {
+            file.discard();
+        }
+        self.known = None;
+        self.hit = false;
+        self.first = None;
+    }
+
+    pub(super) fn before_launch(&mut self, rev: Option<&FrontRevision>, origin: &Front) {
+        // Only the expected journey from Calculator to Home can
+        // separate uses. No file I/O between permission and dispatch.
+        if let Some(old) = &mut self.known
+            && (origin != &Front::Home || old.history.opening(rev, &Expect::Home) != Ok(false))
+        {
+            self.known = None;
+        }
+    }
+
+    pub(super) fn checking_version(&self) -> bool {
+        self.listing.is_some()
+    }
+
+    pub(super) fn collecting(&self) -> bool {
+        self.version.is_some() || self.checking_version()
+    }
+
+    pub(super) fn finish(&mut self, ok: bool) {
+        if !ok {
+            self.invalidate();
+        } else if !self.hit
+            && let (Some(file), Some(new)) = (&self.file, &self.known)
+        {
+            file.save(&new.layout);
+        }
+        self.hit = false;
+        self.first = None;
+    }
+}
+
+impl<C: Connect> Worker<C> {
+    // Ask for the current build during the animation. A slow listing stays
+    // with the usual list owner and disables reuse for this launch.
+    pub(super) fn start_layout_version(&mut self) {
+        if self.reader.state.layouts.sequence
+            && self.reader.state.layouts.file.is_some()
+            && self.reader.managed
+            && self
+                .listing
+                .as_ref()
+                .is_none_or(|old| old.for_places && old.task.is_finished())
+            && !self.apps_pace.is_resting()
+            && let Some(device) = self.device.as_mut()
+            && device.front_revision().is_some()
+            && !matches!(device.tap_frame(), crate::control::TapFrame::Unsupported)
+        {
+            let mut listing = ListingApps::begin(device.apps(), self.apps_silent.clone());
+            listing.for_places = true;
+            self.reader.state.layouts.listing = Some(listing.began);
+            self.listing = Some(listing);
+        }
+    }
+
+    async fn layout_version(&mut self) -> Option<String> {
+        let start = self.reader.state.layouts.listing?;
+        let mut listing = self
+            .listing
+            .take_if(|l| l.began == start && l.task.is_finished())?;
+        self.reader.state.layouts.listing = None;
+        let apps = (&mut listing.task).await.ok()?.ok()?;
+        self.apps_pace.answered(start.elapsed());
+        self.remember_apps(&apps);
+        calculator_version(&apps).map(str::to_owned)
+    }
+
+    pub(super) async fn learn_layout(&mut self, tree: &Tree, frame: seen::FrameMark) {
+        // A cold app list may finish during AX. Never wait for it or use a
+        // previous launch's answer to authorize this one.
+        let version = match self.reader.state.layouts.version.take() {
+            Some(v) => Some(v),
+            None => self.layout_version().await,
+        };
+        let Some(version) = version else {
+            return;
+        };
+        let Some(view) = self
+            .monitored()
+            .filter(|v| Some(v) == self.prepared_view.as_ref())
+        else {
+            return;
+        };
+        if self.calculator_frame() != Some(frame) || tree.front.as_ref() != Some(&view.front) {
+            return;
+        }
+        let Some(layout) = Layout::read(tree) else {
+            return;
+        };
+        let rev = self.device.as_ref().and_then(Device::front_revision);
+        let history = batch::TapEvents::before_launch(rev.as_ref(), Some(view.front));
+        self.reader.state.layouts.known = Some(Box::new(Verified {
+            layout,
+            version,
+            frame,
+            app_mark: tree.app_mark(),
+            history,
+        }));
+    }
+
+    pub(super) async fn try_layout(
+        &mut self,
+        steps: &[Step],
+        expect: &Expect,
+    ) -> Result<Option<(batch::Ground, Vec<Point>)>, Reason> {
+        let version = self.layout_version().await;
+        let cache = &mut self.reader.state.layouts;
+        cache.version = version;
+        let Some(mut old) = cache.known.take() else {
+            return Ok(None);
+        };
+        let candidate = cache.file.as_ref().and_then(LayoutFile::load::<Layout>);
+        if cache.version.as_ref() != Some(&old.version)
+            || candidate.as_ref() != Some(&old.layout)
+            || !matches!(expect, Expect::App(id) if id == CALCULATOR)
+            || self.reader.verify_front
+            || self.switcher.is_some()
+        {
+            cache.invalidate();
+            return Ok(None);
+        }
+        let Some(points) = candidate.and_then(|layout| layout.select(steps)) else {
+            cache.invalidate();
+            return Ok(None);
+        };
+        if !self.reader.managed || self.reached.is_some() || self.protected_seen {
+            return Ok(None);
+        }
+        self.is_settled()?;
+        self.may_show()?;
+        self.allowed(&expected_front(expect))?;
+        self.go_on()?;
+        let mut events = self.opened.clone().ok_or(Reason::Interrupted)?;
+        let rev = self.device.as_ref().and_then(Device::front_revision);
+        let Some(rev) = rev.filter(|rev| events.saw_arrival(rev, expect)) else {
+            self.reader.state.layouts.invalidate();
+            return Ok(None);
+        };
+        if events.opening(Some(&rev), expect)?
+            || self.armed_at.is_none()
+            || self
+                .news()
+                .is_none_or(|h| !is_expected(&h.front, expect) || h.asked <= h.since)
+            || self.still_frame_after(None) != Some(old.frame)
+        {
+            self.reader.state.layouts.invalidate();
+            return Ok(None);
+        }
+        // A fresh unlock beat and an exact frame after this launch plus
+        // the verified arrival are required even if the list has caught up.
+        if self.prepared_view.is_none() {
+            self.prepare(Input::Touch).await?;
+        }
+        let read = Instant::now();
+        let way = self.orientation_now().await;
+        if self.pin_direction(way)? != old.layout.orientation {
+            return Err(Reason::Landscape);
+        }
+        self.prepared_direction = way;
+        self.stay_in(expect);
+        let selected = Instant::now();
+        let until = selected + Duration::from_millis(60);
+        while Instant::now() < until && self.still_frame_after(Some(selected)).is_none() {
+            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                .await?;
+        }
+        if Instant::now() >= until || self.still_frame_after(Some(selected)) != Some(old.frame) {
+            self.reader.state.layouts.invalidate();
+            return Ok(None);
+        }
+        let rev = self.device.as_ref().and_then(Device::front_revision);
+        events.update(rev.as_ref())?;
+        old.history = batch::TapEvents::before_launch(rev.as_ref(), Some(expected_front(expect)));
+        let app_mark = old.app_mark;
+        self.prepared_view = self.monitored();
+        self.pending_tap = Some(events);
+        let cache = &mut self.reader.state.layouts;
+        cache.known = Some(old);
+        cache.hit = true;
+        cache.first = Some(selected);
+        self.check_layout()?;
+        self.opened = None;
+        Ok(Some((
+            batch::Ground {
+                read,
+                known: Instant::now(),
+                app_mark,
+            },
+            points,
+        )))
+    }
+
+    pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
+        if !self.reader.state.layouts.hit {
+            return Ok(());
+        }
+        let front = Front::App(CALCULATOR.into());
+        self.allowed(&front)?;
+        if self.news().is_none_or(|h| h.front != front)
+            || self
+                .device
+                .as_ref()
+                .and_then(Device::front_revision)
+                .is_none_or(|r| r.provisional || r.unclear || r.last.as_deref() != Some(&front))
+        {
+            return Err(Reason::Interrupted);
+        }
+        if let Some(after) = self.reader.state.layouts.first {
+            let expected = self.reader.state.layouts.known.as_ref().map(|k| k.frame);
+            if expected.is_none() || self.still_frame_after(Some(after)) != expected {
+                return Err(Reason::Interrupted);
+            }
+        }
+        Ok(())
+    }
+}

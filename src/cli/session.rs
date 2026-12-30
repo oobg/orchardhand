@@ -387,8 +387,8 @@ impl Session {
         };
         self.control
             .asking_first(may_begin)
-            .learning(super::times::scope(
-                Some(self.rules.folder()),
+            .with_layouts(super::times::LayoutFile::new(
+                self.rules.folder(),
                 READER,
                 self.pauses.unwrap_or_default(),
             ))

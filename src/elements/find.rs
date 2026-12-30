@@ -540,6 +540,7 @@ pub(crate) fn picker_for_cli(wanted: Wanted) -> (Picker, WhyNot) {
 fn batch_picker(wanted: Wanted, operators: bool) -> (Picker, WhyNot) {
     let why = WhyNot::default();
     let kept = why.clone();
+    let plain = operators && matches!(&wanted, Wanted::Named(n) if n.kind.is_none());
     let tap_name = match &wanted {
         Wanted::Named(n) if !n.name.is_empty() && n.number.is_none() && n.screen.is_none() => {
             Some(Arc::from(n.name.as_str()))
@@ -599,7 +600,7 @@ fn batch_picker(wanted: Wanted, operators: bool) -> (Picker, WhyNot) {
             }
         })
     });
-    (pick.with_tap_name(tap_name), why)
+    (pick.with_tap_name(tap_name, plain), why)
 }
 
 /// Only looks whether something like this is on the screen. There may be several, and it

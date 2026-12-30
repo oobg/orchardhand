@@ -98,6 +98,23 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Ground, Vec<Point>), Reason> {
         self.show_keyboard().await;
         self.trust_events = true;
+        if after_open {
+            let replied = self
+                .opened
+                .as_ref()
+                .and_then(|e| e.replied)
+                .ok_or(Reason::Interrupted)?;
+            if self.reader.state.layouts.checking_version() {
+                self.prime_keypad();
+            }
+            // Include time already spent confirming the app and arming. An
+            // early notification alone does not end the launch animation.
+            self.hold(PICTURE_AFTER.saturating_sub(replied.elapsed()))
+                .await?;
+            if let Some(ready) = Box::pin(self.try_layout(steps, &expect)).await? {
+                return Ok(ready);
+            }
+        }
         let mut picks = Vec::with_capacity(steps.len());
         for step in steps {
             let Step::TapRead { pick, .. } = step else {
@@ -243,6 +260,11 @@ impl<C: Connect> Worker<C> {
         {
             self.prime_keypad();
         }
+        let before = if opening.is_some() && self.reader.state.layouts.collecting() {
+            self.still_frame_after(None)
+        } else {
+            None
+        };
         let (mut shown, mut layout_changed, keys) = loop {
             let reuse = cached.is_some();
             let shown = if let Some(shown) = cached.take() {
@@ -328,6 +350,11 @@ impl<C: Connect> Worker<C> {
                     // permit callback and before the first actual down.
                     self.verify_launch = !self.reader.managed && events.watched_origin();
                     self.pending_tap = Some(events);
+                }
+                if readings == 1
+                    && let Some(before) = before
+                {
+                    self.learn_layout(&shown.tree, before).await;
                 }
                 let read = shown.began;
                 let keys = keys.into_iter().zip(points).collect();

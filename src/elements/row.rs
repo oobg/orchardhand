@@ -15,6 +15,7 @@ pub const KEYS: [Kind; 2] = [Kind::Key, Kind::Button];
 #[derive(Deserialize)]
 struct Pad {
     keys: BTreeMap<String, Vec<String>>,
+    cleared: Vec<String>,
 }
 
 static PAD: LazyLock<Pad> = LazyLock::new(|| {
@@ -30,6 +31,63 @@ fn arithmetic_pad(tree: &Tree) -> bool {
             .iter()
             .filter(|(key, _)| key.as_str() != "clear")
             .all(|(_, names)| only(tree, names).is_some())
+}
+
+pub(crate) fn is_clear_name(name: &str) -> bool {
+    PAD.keys["clear"].iter().any(|item| item == name)
+}
+
+pub(crate) fn all_clear(tree: &Tree, element: &Element) -> bool {
+    is_called(element, &PAD.cleared) && can_clear_once(tree, element)
+}
+
+/// The same names and aliases the CLI would have selected on this exact
+/// reading. Don't retain an alias if the literal name has another match.
+pub(crate) fn fixed_keys(tree: &Tree) -> Option<Vec<(&str, &Element)>> {
+    use crate::risk::{self, Asks};
+    if !arithmetic_pad(tree) || !super::choices::dangers(tree).1.is_empty() {
+        return None;
+    }
+    let mut keys = Vec::new();
+    for (symbol, names) in &PAD.keys {
+        let clear = symbol == "clear";
+        let key = if clear {
+            let Some(key) = only(tree, names).filter(|key| all_clear(tree, key)) else {
+                continue;
+            };
+            key
+        } else {
+            only(tree, names)?
+        };
+        let name = key.name.as_deref()?;
+        // The general risk policy includes localized deletion verbs.
+        // Such a label stays out of learning even on a safe Calculator pad.
+        if clear && risk::asks(name) != Asks::Never {
+            continue;
+        }
+        if risk::asks(name) != Asks::Never
+            || key.value.is_some()
+            || (!clear && super::is_read_twice(tree, key, true))
+            || super::find(tree, &super::Named::only(name.into(), None))
+                .ok()?
+                .id
+                != key.id
+        {
+            return None;
+        }
+        keys.push((name, key));
+        if !clear
+            && name != symbol
+            && operator(tree, symbol).is_some()
+            && tree
+                .elements
+                .iter()
+                .all(|e| e.name.as_ref() != Some(symbol))
+        {
+            keys.push((symbol, key));
+        }
+    }
+    Some(keys)
 }
 
 /// Only the fixed arithmetic keys can be reused as targets.

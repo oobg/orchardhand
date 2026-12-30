@@ -1658,7 +1658,7 @@ impl Frame {
         self.covers(place.x, place.y)
     }
 
-    fn covers(&self, x: f64, y: f64) -> bool {
+    pub(super) fn covers(&self, x: f64, y: f64) -> bool {
         (self.x..=self.x + self.width).contains(&x) && (self.y..=self.y + self.height).contains(&y)
     }
 }

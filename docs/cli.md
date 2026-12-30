@@ -367,6 +367,10 @@ ohand taps 7 + 2 = --read
 - Names must be unique. On a complete Apple Calculator keypad, the operator symbols also match the
   English and Korean names in the built-in preset. Quote `'*'` to keep the shell from expanding it.
   There is no implicit clear. Use `ohand do calc 1234+5678` to clear first and enter a calculation.
+- After `--open`, the first keypad reading waits at least 300 ms from the launch reply. This includes
+  time spent confirming the foreground and preparing input. On the same connection, reopening Apple
+  Calculator from Home can skip that reading when its [learned keypad](reference/learned-times.md#fixed-keypad)
+  matches the current app version, portrait video and uninterrupted foreground history.
 - During input, each tap still needs permission. A reported touch, lock, app or layout change or loss of the
   active listener stops the sequence. The command does not inspect video or read the screen between taps.
   If iOS reports an app switch late, taps sent in the meantime can reach the new app, even a protected one.
@@ -397,6 +401,10 @@ Clear or All Clear in Apple Calculator can use one fresh reading. The Korean and
 can qualify even when an operator has an unfamiliar name, provided all ten digits are unambiguous and
 there is no field or dangerous prompt. The clear key can change its name from C to AC without a
 layout event, so each tap needs a fresh reading even when the app has another display name.
+The result just delivered by `taps --read` can supply that reading once. For example, if the result
+shows `모두 지우기`, an immediate `ohand tap --name "모두 지우기"` can use the unchanged live
+portrait frame and listener without another foreground, orientation or accessibility request.
+Without that evidence, the command checks again. It never infers AC from the last key pressed.
 A possible local touch, a lock or app change, a listener gap or owner takeover invalidates the reading.
 If a field replaces the last button at the same point, read the screen and choose again.
 

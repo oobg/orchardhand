@@ -92,6 +92,10 @@ impl<C: Connect> Worker<C> {
         {
             return None;
         }
+        self.still_frame_after(after)
+    }
+
+    pub(super) fn still_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
         let (scene, _) = self.watched_still()?;
         let frame = current(self.device.as_ref()?, scene)?;
         if let (Some(after), TapFrame::Current { came, .. }) = (after, &frame)
