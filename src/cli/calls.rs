@@ -12,8 +12,9 @@ use tokio::time::Instant;
 
 use super::times::Observer;
 use crate::control::{
-    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Naming,
-    Powering, Reading, Say, Touch, TreeReading, Turning, watching::Film,
+    Asking, Button, CalculatorSkip, Changes, Connect, Device, Fault, Fronts, Input, Launch,
+    Listing, Naming, Powering, Reading, Say, SkipReason, Touch, TreeReading, Turning,
+    watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -34,8 +35,18 @@ struct Done {
     ended: Instant,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skips {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_skip: Option<SkipReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_skip: Option<SkipReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ac_skip: Option<SkipReason>,
+}
+
 #[derive(Clone, Default)]
-pub struct Calls(Arc<Mutex<Vec<Done>>>, Observer);
+pub struct Calls(Arc<Mutex<Vec<Done>>>, Observer, Arc<Mutex<Skips>>);
 
 impl Calls {
     /// Learns from the same calls how long an app takes.
@@ -50,6 +61,11 @@ impl Calls {
     /// Forgets what came before a request.
     pub fn clear(&self) {
         self.list().clear();
+        *self.skips() = Skips::default();
+    }
+
+    pub(crate) fn skips(&self) -> MutexGuard<'_, Skips> {
+        self.2.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The calls that ended since `start`, in the order in which they began.
@@ -304,6 +320,19 @@ impl<D: Device> Device for Measured<D> {
     async fn unplug_keys(&mut self) -> bool {
         let _running = self.calls.begin("let go of the keys");
         self.inner.unplug_keys().await
+    }
+
+    fn calculator_skip(&self, skip: CalculatorSkip) {
+        let mut skips = self.calls.skips();
+        match skip {
+            CalculatorSkip::Layout(reason) => skips.layout_skip.get_or_insert(reason),
+            CalculatorSkip::Display(reason) => skips.display_skip.get_or_insert(reason),
+            CalculatorSkip::Ac(reason) => skips.ac_skip.get_or_insert(reason),
+        };
+    }
+
+    fn stationary_frame(&self, came: tokio::time::Instant) -> bool {
+        self.inner.stationary_frame(came)
     }
 
     fn video_span(&self) -> Option<(tokio::time::Instant, tokio::time::Instant)> {

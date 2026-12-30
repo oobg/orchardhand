@@ -3615,6 +3615,13 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         text.trim_end().to_owned()
     } else if out.json {
         let mut value = serde_json::to_value(answer).map_err(|e| Error::Invalid(e.to_string()))?;
+        if !out.timing
+            && let Some(fields) = value.as_object_mut()
+        {
+            for name in ["layout_skip", "display_skip", "ac_skip"] {
+                fields.remove(name);
+            }
+        }
         if let Some(next) = next_of(answer) {
             value["next"] = next.into();
         }
@@ -3901,6 +3908,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
 
 fn show_timing(answer: &Answer, began: Instant) {
     let gap = plain::gap();
+    if answer.skips != calls::Skips::default() {
+        eprintln!("{}", serde_json::json!(answer.skips));
+    }
     for step in &answer.timing {
         eprintln!("{} ms{gap}{}", plain::right(step.ms, 8), step.step);
     }

@@ -13,6 +13,8 @@ use tokio::{
 struct Sample {
     data: Arc<[u8]>,
     began: Instant,
+    key: bool,
+    marked: bool,
 }
 
 /// A new receiver on each restart prevents a late decode from filling a gap.
@@ -22,7 +24,6 @@ pub(in crate::control::iphone) type Current = watch::Receiver<Option<watch::Rece
 pub(super) struct Decode {
     current: watch::Sender<Option<watch::Receiver<TapFrame>>>,
     queue: Option<mpsc::Sender<Sample>>,
-    generation: u64,
 }
 
 impl Decode {
@@ -36,7 +37,7 @@ impl Decode {
         }
     }
 
-    pub(super) fn offer(&mut self, frame: &VideoFrame, began: Instant) -> bool {
+    pub(super) fn offer(&mut self, frame: &VideoFrame, began: Instant, marked: bool) -> bool {
         if self.queue.as_ref().is_some_and(mpsc::Sender::is_closed) {
             self.reset();
         }
@@ -45,14 +46,18 @@ impl Decode {
             let (publish, latest) = watch::channel(TapFrame::Missing);
             self.current.send_replace(Some(latest));
             self.queue = Some(send);
-            self.generation = self.generation.wrapping_add(1);
-            let generation = self.generation;
+            // A replacement stream can restart its own counters at one.
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let generation = NEXT.fetch_add(1, Ordering::Relaxed);
             tokio::task::spawn_blocking(move || decode(receive, publish, generation));
         }
         if let Some(queue) = &self.queue
             && queue
                 .try_send(Sample {
                     data: frame.data.clone(),
+                    key: frame.is_key,
+                    marked,
                     began,
                 })
                 .is_ok()
@@ -68,7 +73,10 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
     let mut decoder = Decoder::new();
     decoder.max_luma_samples = 4096 * 2160;
     let mut start = None;
-    while let Some(frame) = frames.blocking_recv() {
+    let mut group = Vec::new();
+    let mut bytes = 0;
+    let mut next = frames.blocking_recv();
+    while let Some(frame) = next {
         if latest.is_closed() {
             return;
         }
@@ -94,5 +102,61 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
                 picture: decoded.picture,
             });
         }
+
+        // flush() would discard the live decoder's references. Keep only
+        // a bounded group of compressed access units for a separate drain
+        // when a marker is followed by silence. Never hold up the reader.
+        if frame.key {
+            group.clear();
+            bytes = 0;
+        }
+        if !frame.marked || bytes + frame.data.len() > super::MOST_BYTES || group.len() >= 240 {
+            group.clear();
+        } else if frame.key || !group.is_empty() {
+            bytes += frame.data.len();
+            group.push(frame);
+        }
+        if !group.is_empty() {
+            let idle = tokio::time::timeout(super::OVERTAKEN, frames.recv());
+            if let Ok(received) = tokio::runtime::Handle::current().block_on(idle) {
+                next = received;
+                continue;
+            }
+            if let Some(picture) = drain_stationary(&group, &frames)
+                && let Some(last) = group.last()
+                && frames.is_empty()
+                && !frames.is_closed()
+            {
+                latest.send_replace(TapFrame::Current {
+                    came: last.began,
+                    generation,
+                    picture,
+                });
+            }
+        }
+        next = frames.blocking_recv();
     }
+}
+
+// Interrupted, incomplete and reordered tails cannot attest to the last
+// packet. The main decoder stays intact for the next inter-coded picture.
+fn drain_stationary(
+    group: &[Sample],
+    frames: &mpsc::Receiver<Sample>,
+) -> Option<Arc<rusty_h265::Picture>> {
+    let mut tail = Decoder::new();
+    tail.max_luma_samples = 4096 * 2160;
+    for (i, sample) in group.iter().enumerate() {
+        if !frames.is_empty() || frames.is_closed() {
+            return None;
+        }
+        tail.push_annexb(&sample.data, Some(i as i64)).ok()?;
+        if tail.stats.errors != 0 || tail.stats.generated_refs != 0 {
+            return None;
+        }
+        while tail.next_frame().is_ok() {}
+    }
+    tail.flush();
+    let last = std::iter::from_fn(|| tail.next_frame().ok()).last()?;
+    (last.pts == Some(group.len() as i64 - 1)).then_some(last.picture)
 }

@@ -249,6 +249,31 @@ pub struct AtHome {
     pub name: String,
 }
 
+/// Closed vocabulary only. No identifiers, labels, paths or error strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    Version,
+    Monitor,
+    Frame,
+    Pixels,
+    Keypad,
+    Storage,
+    Display,
+    Handle,
+    Moving,
+    Identifier,
+    Bounds,
+    NoResult,
+    Recheck,
+}
+
+pub enum CalculatorSkip {
+    Layout(SkipReason),
+    Display(SkipReason),
+    Ac(SkipReason),
+}
+
 /// What a phone must be able to do. Every call may be dropped halfway when it
 /// takes too long, and the next call must still work.
 pub trait Device: Send + 'static {
@@ -377,6 +402,13 @@ pub trait Device: Send + 'static {
     }
     /// Ask the open input stream for a reference picture before a named tap.
     fn request_tap_frame(&mut self, _until: Instant) {}
+    /// Optional local timing diagnostics. This never contacts the phone.
+    fn calculator_skip(&self, _skip: CalculatorSkip) {}
+    /// The decoder is caught up to this complete, marked picture on a
+    /// continuous live stream. Never infer this from silence alone.
+    fn stationary_frame(&self, _came: Instant) -> bool {
+        false
+    }
     /// Start and latest frame of the current uninterrupted video stream.
     /// Only local evidence counts. A retained scene alone cannot establish this.
     fn video_span(&self) -> Option<(Instant, Instant)> {
@@ -495,6 +527,8 @@ pub struct FrontRevision {
     // can authorize reuse. Ordinary foreground watches leave this unset.
     screen: Option<u64>,
     changes: u64,
+    // Do not bind a retained picture to a later reconciled app or layout.
+    changed_at: Option<Instant>,
     keyboard_changes: u64,
     // WebContent can take focus without a foreground or layout change.
     web_changes: u64,
@@ -634,12 +668,14 @@ impl FrontRevision {
     }
 
     fn invalidate_screen(&mut self) {
+        self.changed_at = Some(Instant::now());
         self.changes += 1;
         self.app_changes += 1;
         self.screen = None;
     }
 
     fn layout_changed(&mut self) {
+        self.changed_at = Some(Instant::now());
         self.changes += 1;
         self.screen = self.screen.map(|_| self.changes);
     }
@@ -658,6 +694,7 @@ impl Default for FrontLog {
             first_beat: None,
             screen: None,
             changes: 0,
+            changed_at: None,
             keyboard_changes: 0,
             web_changes: 0,
             app_changes: 0,

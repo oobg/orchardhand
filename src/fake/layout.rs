@@ -26,7 +26,155 @@ fn korean_pad(phone: &Fake) {
     state.dated_video = Some(Instant::now());
 }
 
-async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, single: bool) {
+fn stationary_pad(phone: &Fake) {
+    korean_pad(phone);
+    let mut s = phone.state();
+    s.stationary = true;
+    s.dated_video = None;
+    s.list_faults.push_back(Fault::ForegroundChanged);
+    s.pace.as_mut().unwrap().front = 250 * MS;
+    let tree = s.tree.as_mut().unwrap();
+    // The quick first AX dump has the handle and trait, no identifiers.
+    tree.has_ids = false;
+    tree.elements.last_mut().unwrap().identifier = None;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stationary_ios27_learns_reconnects_and_clears_across_foreground_races() {
+    let store = temporary();
+    for cold in [true, false] {
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        let began = Instant::now();
+        let report = control.taps_with_result(open_sum()).await;
+        let measured = calls.since(began);
+        assert_eq!(report.done.len(), 11, "{report:?} {measured:?}");
+        assert!(phone.state().list_faults.is_empty());
+        assert!(store.dir().join("fixed-layout.json").is_file());
+        let first = measured.iter().find(|c| c.call == "touch").unwrap();
+        let scans: Vec<_> = measured
+            .iter()
+            .filter(|c| c.call == "read elements")
+            .collect();
+        assert_eq!(scans.len(), 1, "{measured:?}");
+        assert_eq!(scans[0].ms, 1240);
+        assert_eq!(scans[0].at_ms < first.at_ms, cold, "{measured:?}");
+        if !cold {
+            assert!(first.at_ms < 1000, "{measured:?}");
+            eprintln!("stationary reconnect first contact {} ms", first.at_ms);
+        }
+        result_and_seen_clear(&phone, &control, &calls, true).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stationary_reconnect_stops_at_permission_if_evidence_is_lost() {
+    for case in [
+        "lock",
+        "touch",
+        "switch",
+        "namesake",
+        "half turn",
+        "stream",
+        "decoder",
+        "pixels",
+    ] {
+        let store = temporary();
+        {
+            let (phone, control, calls) = setup(store.dir());
+            stationary_pad(&phone);
+            run(&control, &calls, true).await;
+        }
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        let device = phone.clone();
+        let control = control.asking_first(move || {
+            let mut state = device.state();
+            if state.front == Front::App(CALCULATOR.into()) {
+                match case {
+                    "lock" => state.log.record(&Front::Locked),
+                    "touch" => state.log.changed(true),
+                    "switch" => state.log.record(&Front::App("protected.app".into())),
+                    "namesake" => {
+                        state.listener_front = Some(state.front.clone());
+                        state.front = Front::App("other.calculator".into());
+                    }
+                    "half turn" => {
+                        state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                    }
+                    "stream" => state.without_changes = true,
+                    "decoder" => state.frozen_frame = Some(Instant::now() - 500 * MS),
+                    "pixels" => state.keypad = Some(200),
+                    _ => unreachable!(),
+                }
+                state.log.record(&Front::App(CALCULATOR.into()));
+                state.log.reconciled();
+            }
+            Ok(())
+        });
+        let began = Instant::now();
+        let mut batch = open_sum();
+        batch.keep_out.push("protected.app".into());
+        let report = control.tap_sequence(batch).await;
+        let measured = calls.since(began);
+        assert!(report.stopped.is_some(), "{case}: {report:?}");
+        assert!(
+            !measured.iter().any(|c| c.call == "touch"),
+            "{case}: {measured:?}"
+        );
+        assert!(
+            !phone.actions().iter().any(|a| a.starts_with("down")),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stationary_reconnect_needs_a_live_stream_and_an_initial_picture() {
+    for missing in [false, true] {
+        let store = temporary();
+        {
+            let (phone, control, calls) = setup(store.dir());
+            stationary_pad(&phone);
+            run(&control, &calls, true).await;
+        }
+        let (phone, control, _) = setup(store.dir());
+        stationary_pad(&phone);
+        if missing {
+            phone.state().trouble = Trouble::Frozen;
+        } else {
+            phone.state().without_changes = true;
+        }
+        let report = control.tap_sequence(open_sum()).await;
+        assert!(report.stopped.is_some(), "{report:?}");
+        assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timing_reports_only_fixed_codes_and_resets_between_commands() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    phone
+        .state()
+        .tree
+        .as_mut()
+        .unwrap()
+        .elements
+        .last_mut()
+        .unwrap()
+        .handle = None;
+    run(&control, &calls, true).await;
+    assert_eq!(
+        serde_json::json!(*calls.skips()),
+        serde_json::json!({"display_skip": "handle"})
+    );
+    calls.clear();
+    assert_eq!(serde_json::json!(*calls.skips()), serde_json::json!({}));
+}
+
+async fn read_result(phone: &Fake, control: &Control, calls: &Calls, single: bool) -> Read {
     let how = Read {
         reader: "cli".into(),
         ..Read::default()
@@ -41,7 +189,8 @@ async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, s
         .last_mut()
         .unwrap()
         .identifier = Some("StandardInputView;value:6,912".into());
-    if single {
+    let stationary = phone.state().stationary;
+    if single && !stationary {
         // The last picture may already be old by the closing process query.
         sleep(300 * MS).await;
         phone.state().frozen_frame = Some(Instant::now());
@@ -71,13 +220,10 @@ async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, s
             Some("StandardInputView;value:6,912")
         );
     }
-    let began = Instant::now();
-    // Static decoded picture, live dated packets and lock heartbeats.
-    phone.state().frozen_frame.get_or_insert(began);
-    assert_eq!(
-        control.front().await.unwrap(),
-        Front::App(CALCULATOR.into())
-    );
+    how
+}
+
+async fn clear_once(control: &Control, how: Read) -> crate::control::Report {
     let tap = TapRead {
         how: Read { quick: true, ..how },
         expect: Some(Expect::App(CALCULATOR.into())),
@@ -90,7 +236,228 @@ async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, s
         Some(elements::Kind::Key),
     )))
     .0;
-    let done = control.tap_read(tap, pick).await;
+    control.tap_read(tap, pick).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn rtcp_reports_without_rtp_cannot_clear_a_replaced_key() {
+    replaced_key_after_reports(VideoLoss::Silence).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rtcp_missing_tail_cannot_clear_a_replaced_key() {
+    replaced_key_after_reports(VideoLoss::MissingTail).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rtcp_duplicate_rtp_cannot_clear_a_replaced_key() {
+    replaced_key_after_reports(VideoLoss::Duplicates).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rtcp_late_packet_cannot_mask_a_lost_payment_key_change() {
+    replaced_key_after_reports(VideoLoss::DelayedPacket).await;
+}
+
+enum VideoLoss {
+    DelayedPacket,
+    Silence,
+    MissingTail,
+    Duplicates,
+}
+
+async fn replaced_key_after_reports(loss: VideoLoss) {
+    use crate::control::iphone::Reel;
+
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    phone.state().no_surface = false;
+    phone.state().list_faults.clear();
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11, "{report:?}");
+    let how = read_result(&phone, &control, &calls, true).await;
+    let crate::control::TapFrame::Current { came, .. } = phone.tap_frame() else {
+        panic!("missing result picture");
+    };
+    let reel = if matches!(loss, VideoLoss::Silence) {
+        let mut reel = Reel::still_key(came);
+        for second in 0..=12 {
+            tokio::time::sleep_until(came + second * 1000 * MS).await;
+            reel.sender_report(second, 10 + second, 500 + 100 * second);
+        }
+        tokio::time::sleep_until(came + 12330 * MS).await;
+        reel
+    } else {
+        let (mut reel, packets, octets) = if matches!(loss, VideoLoss::DelayedPacket) {
+            let (reel, octets) = Reel::delayed_packet_key(came);
+            (reel, 15, octets)
+        } else {
+            let duplicate = matches!(loss, VideoLoss::Duplicates);
+            // Five packets followed SR 9. SR 74 reports a missing tail.
+            // With duplicates only, even a one-packet advance is a gap.
+            (
+                Reel::reported_key(came, duplicate),
+                if duplicate { 15 } else { 74 },
+                14_000,
+            )
+        };
+        for second in 1..=2 {
+            tokio::time::sleep_until(came + second * 1000 * MS).await;
+            reel.sender_report(second, packets, octets);
+            assert!(reel.stationary().is_none(), "still valid after SR {second}");
+        }
+        tokio::time::sleep_until(came + 2330 * MS).await;
+        reel
+    };
+    {
+        let mut s = phone.state();
+        s.reel = Some(Box::new(reel));
+        let keys = &mut s.tree.as_mut().unwrap().elements;
+        let clear = keys
+            .iter_mut()
+            .find(|e| e.name.as_deref() == Some(CLEAR))
+            .unwrap();
+        clear.name = Some("Send payment".into());
+        s.actions.clear();
+    }
+    calls.clear();
+    let done = clear_once(&control, how).await;
+    let trace = calls.since(came);
+    assert!(
+        !phone.actions().iter().any(|a| a.starts_with("down")),
+        "{done:?} {trace:?}"
+    );
+    assert_eq!(done.outcome, Outcome::NotSent);
+}
+
+async fn retry_after_permission(ac: bool, lost: bool) {
+    let store = temporary();
+    {
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        run(&control, &calls, true).await;
+    }
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    let how = if ac {
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        Some(read_result(&phone, &control, &calls, true).await)
+    } else {
+        None
+    };
+    phone.state().actions.clear();
+    calls.clear();
+    let device = phone.clone();
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let control = control.asking_first(move || {
+        let mut state = device.state();
+        if state.front == Front::App(CALCULATOR.into())
+            && !once.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            state.list_faults.push_back(Fault::ForegroundChanged);
+            if lost {
+                state.list_faults.push_back(Fault::Lost("tunnel".into()));
+            }
+        }
+        Ok(())
+    });
+    let began = Instant::now();
+    let reason = if let Some(how) = how {
+        let done = clear_once(&control, how).await;
+        assert_eq!(done.outcome == Outcome::Sent, !lost, "{done:?}");
+        done.reason
+    } else {
+        let report = control.tap_sequence(open_sum()).await;
+        assert_eq!(report.done.len(), if lost { 1 } else { 11 }, "{report:?}");
+        report.stopped.and_then(|stop| stop.report.reason)
+    };
+    if lost {
+        assert!(
+            matches!(reason, Some(crate::control::Reason::Phone(Fault::Lost(_)))),
+            "{reason:?}"
+        );
+    } else {
+        assert!(reason.is_none(), "{reason:?}");
+    }
+    let trace = calls.since(began);
+    assert!(phone.state().list_faults.is_empty());
+    assert!(
+        !trace.iter().any(|c| c.call == "read elements"),
+        "{trace:?}"
+    );
+    assert_eq!(
+        phone
+            .actions()
+            .iter()
+            .filter(|a| a.starts_with("down"))
+            .count(),
+        if lost {
+            0
+        } else if ac {
+            1
+        } else {
+            10
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_permission_on_reconnect() {
+    retry_after_permission(false, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_permission_on_clear() {
+    retry_after_permission(true, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_permission_preserves_tunnel_loss_and_sends_nothing() {
+    for ac in [false, true] {
+        retry_after_permission(ac, true).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stationary_clear_stops_if_the_stream_disappears_after_the_result() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    let how = read_result(&phone, &control, &calls, true).await;
+    phone.state().without_changes = true;
+    calls.clear();
+    let began = Instant::now();
+    let done = clear_once(&control, how).await;
+    assert_eq!(done.outcome, Outcome::NotSent, "{done:?}");
+    assert!(!calls.since(began).iter().any(|c| c.call == "touch"));
+}
+
+async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, single: bool) {
+    let how = read_result(phone, control, calls, single).await;
+    let stationary = phone.state().stationary;
+    let began = Instant::now();
+    // Static decoded picture, live dated packets and lock heartbeats.
+    if stationary {
+        let mut state = phone.state();
+        // One overdue publication forces a direct sample before AC.
+        state
+            .heard
+            .as_ref()
+            .unwrap()
+            .send_modify(|h| h.as_mut().unwrap().asked -= 2000 * MS);
+        state.list_faults.push_back(Fault::ForegroundChanged);
+    } else {
+        phone.state().frozen_frame.get_or_insert(began);
+    }
+    assert_eq!(
+        control.front().await.unwrap(),
+        Front::App(CALCULATOR.into())
+    );
+    let done = clear_once(control, how).await;
     let clear = calls.since(began);
     assert_eq!(done.outcome, Outcome::Sent, "{done:?} {clear:?}");
     assert!(
@@ -101,7 +468,7 @@ async fn result_and_seen_clear(phone: &Fake, control: &Control, calls: &Calls, s
     let direct = single && phone.state().no_surface;
     assert_eq!(
         clear.iter().filter(|c| c.call == "app in front").count(),
-        usize::from(direct),
+        usize::from(direct) + if stationary { 2 } else { 0 },
         "{clear:?}"
     );
     if !direct {

@@ -879,7 +879,9 @@ impl<C: Connect> Worker<C> {
                     .iter()
                     .all(|r| r.outcome == Outcome::Sent && r.reason.is_none())
                 && report.front == Some(Front::App(crate::elements::CALCULATOR.into()));
-            self.reader.state.layouts.finish(ok);
+            if !self.reader.state.layouts.finish(ok) {
+                self.skip(CalculatorSkip::Layout(SkipReason::Storage));
+            }
         }
         if sequence
             && report.stopped.is_none()

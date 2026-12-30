@@ -727,6 +727,10 @@ impl<D: Device> Device for Watched<D> {
         is_gone
     }
 
+    fn stationary_frame(&self, came: tokio::time::Instant) -> bool {
+        self.inner.stationary_frame(came)
+    }
+
     fn video_span(&self) -> Option<(tokio::time::Instant, tokio::time::Instant)> {
         self.inner.video_span()
     }

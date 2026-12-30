@@ -964,6 +964,8 @@ pub struct Answer {
     /// The calls to the iPhone behind these times.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub calls: Vec<Call>,
+    #[serde(flatten)]
+    pub skips: super::calls::Skips,
     /// Travels beside the rest.
     #[serde(skip)]
     pub png: Option<Vec<u8>>,
@@ -1004,6 +1006,7 @@ impl Answer {
             repeated: None,
             timing: Vec::new(),
             calls: Vec::new(),
+            skips: Default::default(),
             found_by_sound: None,
             png: None,
             text: None,
