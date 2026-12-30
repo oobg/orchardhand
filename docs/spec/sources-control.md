@@ -504,9 +504,9 @@ Without fresh evidence, the worker checks the foreground directly and requires a
 new accessibility scan before selecting again. A changed layout stops the request.
 Subsequent contacts in a fixed row retain the existing event checks. The direction check normally uses
 the same SpringBoard service connection and asks for a fresh answer. The connection is discarded on reset.
-One immediate All Clear with the default sent wait can use the portrait direction of a delivered result
-when the new frame matches through dispatch. Clear can change its name without an event, so the result
-must identify All Clear itself. A silent half turn can leave the listener counters untouched.
+A delivered result must identify All Clear itself. A silent half turn can leave the listener counters
+and video dimensions untouched. The worker verifies the interface direction after permission, using
+a live device report or a fresh SpringBoard request. A disagreement stops the tap.
 
 The worker keeps one complete quick screen in memory for text delivery on the same uninterrupted listener. It must have reached the same reader under the same protection rules. Fields, keyboard keys outside the verified Calculator pad and warnings rule out reuse. A `withheld` marker can stay only when the corresponding text is absent. The worker checks for copies of withheld values in the app name, bundle ID and other elements before it discards those values. If a copy remains, the worker skips the cache. The worker removes device handles and private slider values. A new delivery gets a fresh screen ID and retains its capture time. A lock, app or accessibility event, handover, listener gap or changed video invalidates the screen. The worker treats `hostInspectorMonitoredEventTypeChanged:` as a possible touch and requires a new baseline. The [observations](screen-reading-protocol.md) do not distinguish automation from the user or guarantee an event for every touch. A monitor can miss changes, particularly without video.
 
@@ -556,19 +556,28 @@ an overlay or an unreported switch.
 
 For the [learned Calculator keypad](../reference/learned-times.md#fixed-keypad), only a monitored
 return through Home and a positive Calculator arrival from that reconciled origin can qualify.
-The worker needs a heartbeat requested after arrival, the same app version, an exact match with the
-verified file and live portrait video matching the learned screen. The comparison includes dimensions,
-decoder generation and all app pixels below the excluded top strip. A new matching frame must arrive
-within 60 ms after selection. The worker checks the current frame again after permission before first
-contact and watches the event counters throughout input. A verified result can update the in-memory
-frame only if all learned keys still agree. A different app, lock, local touch, layout event or gap
+The listener must have reconciled the foreground and stopped reporting motion. The worker needs a
+heartbeat requested after arrival, the same app version, a matching file and matching portrait video.
+The comparison includes encoded dimensions, decoder generation and app pixels below the excluded strip.
+A separate live device report must confirm the foreground, logical AX width and height in points, and
+interface direction. A positive contradiction triggers a fresh reading for observation and stops the row.
+
+For both a learned row and a delivered All Clear, a matching frame must start arriving after permission
+within the original 60 ms selection window. Renewing permission cannot extend that deadline. The worker
+checks the listener generation and current frame again at dispatch. On a native iPhone the video feed
+does not report the logical bounds or interface direction. Reopening requires a new AX scan there.
+A delivered All Clear requires independent foreground and orientation requests on that device.
+A verified result can update the in-memory frame only if all learned keys still agree. A different app, lock, local touch, layout event or gap
 invalidates the evidence. A failed check before selection requires the usual reading or stops the row.
 A failed dispatch never triggers automatic replay.
 
 The paused-clock test `fake::layout::learn_open_and_clear` simulates a 250 ms launch and a 1,597 ms
-AX request. It measures 2,187 ms to first contact with one keypad scan, then 570 ms with none.
-After a separate result reading, the immediate All Clear takes 80 ms with no new foreground, AX
-or orientation request. These are simulated device calls. Network and CLI startup times vary.
+AX request. Its simulated device exposes foreground and display state independently of the video and
+notifications. It measures 2,187 ms to first contact with one keypad scan, then 590 ms with none.
+After a separate result reading, the immediate All Clear takes 100 ms with no new foreground, AX
+or orientation request. Without the independent feed, the simulation needs a keypad scan on reopening
+and All Clear takes 140 ms with one foreground and one orientation request. These are simulated device
+calls. The native iPhone has different latencies and lacks that feed.
 
 Whether starting at Home or in an app, the worker watches for interruptions from immediately before launch.
 The monitor may still be reporting the requested app's arrival while the first scan runs.

@@ -146,6 +146,12 @@ struct State {
     without_changes: bool,
     #[cfg(test)]
     keypad: Option<u16>,
+    #[cfg(test)]
+    moving_keypad: bool,
+    #[cfg(test)]
+    no_surface: bool,
+    #[cfg(test)]
+    frozen_frame: Option<tokio::time::Instant>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
     log: crate::control::FrontLog,
@@ -225,6 +231,12 @@ impl Default for Fake {
             without_changes: false,
             #[cfg(test)]
             keypad: None,
+            #[cfg(test)]
+            moving_keypad: false,
+            #[cfg(test)]
+            no_surface: false,
+            #[cfg(test)]
+            frozen_frame: None,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -450,11 +462,18 @@ impl Fake {
             if state.keypad.is_some() {
                 state.log.reconciled();
             }
+            let moving_since = None;
+            #[cfg(test)]
+            let moving_since = if state.moving_keypad && matches!(front, Front::App(_)) {
+                Some(now)
+            } else {
+                moving_since
+            };
             *slot = Some(Heard {
                 front,
                 since: last.map_or(now, |last| last.since),
                 asked: now,
-                moving_since: None,
+                moving_since,
             });
         });
     }
@@ -912,6 +931,27 @@ impl Device for Fake {
     }
 
     #[cfg(test)]
+    fn input_surface(&self) -> Option<(Front, crate::control::tree::Size)> {
+        let state = self.state();
+        state.keypad?;
+        if state.no_surface {
+            return None;
+        }
+        // The simulated display and foreground change independently of
+        // video delivery and the notification queue.
+        let tree = state.tree.as_ref()?;
+        let (width, height) = tree.size?;
+        Some((
+            state.front.clone(),
+            crate::control::tree::Size {
+                width: Some(width),
+                height: Some(height),
+                orientation: Some(tree.orientation?),
+            },
+        ))
+    }
+
+    #[cfg(test)]
     fn tap_frame(&self) -> crate::control::TapFrame {
         let state = self.state();
         let Some(pixel) = state.keypad else {
@@ -924,7 +964,7 @@ impl Device for Fake {
         let mut picture = rusty_h265::Picture::new(width, 64, 1, 8, 8);
         picture.planes[0].row_mut(48)[8] = pixel;
         crate::control::TapFrame::Current {
-            came: tokio::time::Instant::now(),
+            came: state.frozen_frame.unwrap_or_else(tokio::time::Instant::now),
             generation: 1,
             picture: Arc::new(picture),
         }

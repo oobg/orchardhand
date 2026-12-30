@@ -86,7 +86,9 @@ It does not learn protected apps. `ohand forget`, `ohand stats off`, `ohand hist
 The same live connection must independently verify the file against a complete keypad reading.
 After a restart the first launch needs that reading again. An app version check runs during the
 animation. A missing or late answer, an edited file, a different screen or a break in monitoring
-prevents reuse. Clear is never a stored instruction to tap. See the
+prevents reuse. C and AC can replace each other silently. Every spelling of both keys stays out of
+the file. Reuse requires a settled listener and independent live evidence of the foreground, logical
+size in points and direction. Matching video pixels alone cannot establish any of these. See the
 [launch checks](../spec/sources-control.md#opening-an-app-and-tapping-its-buttons).
 
 ## What gets faster

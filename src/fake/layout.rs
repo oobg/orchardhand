@@ -146,6 +146,12 @@ async fn learn_open_and_clear() {
     run(&control, &calls, false).await;
     assert_eq!(phone.actions(), cold);
 
+    check_clear(&control, &calls, true).await;
+    drop(times::forget(store.dir()).unwrap());
+    assert!(!file.exists());
+}
+
+async fn check_clear(control: &Control, calls: &Calls, live: bool) {
     let how = Read {
         reader: "cli".into(),
         ..Read::default()
@@ -177,12 +183,28 @@ async fn learn_open_and_clear() {
     eprintln!("AC {:?}, {calls:?}", began.elapsed());
     assert_eq!(done.outcome, Outcome::Sent, "{done:?}");
     assert!(began.elapsed() < 500 * MS);
-    assert!(!calls.iter().any(|c| matches!(
-        c.call.as_str(),
-        "app in front" | "read elements" | "ask orientation"
-    )));
-    drop(times::forget(store.dir()).unwrap());
-    assert!(!file.exists());
+    let count = |name| calls.iter().filter(|c| c.call == name).count();
+    let direct = usize::from(!live);
+    assert_eq!(
+        (
+            count("app in front"),
+            count("read elements"),
+            count("ask orientation")
+        ),
+        (direct, 0, direct)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_surface_evidence_requires_independent_checks() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    run(&control, &calls, true).await;
+    phone.show(Front::Home);
+    sleep(60 * MS).await;
+    phone.state().no_surface = true;
+    run(&control, &calls, true).await;
+    check_clear(&control, &calls, false).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -310,4 +332,165 @@ async fn permission_cannot_outlive_the_verified_frame_or_listener() {
         assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
         assert!(!store.dir().join("fixed-layout.json").exists());
     }
+}
+
+async fn interrupted_clear(phone: &Fake, control: &Control, case: &str) {
+    let how = Read {
+        reader: "cli".into(),
+        keep_out: vec!["protected.app".into()],
+        ..Read::default()
+    };
+    let result = control
+        .read_tree(Read {
+            is_result: true,
+            ..how.clone()
+        })
+        .await
+        .unwrap();
+    result.told.set();
+    phone.state().actions.clear();
+    let device = phone.clone();
+    if case == "turn" {
+        device.state().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+    }
+    phone.state().no_surface = matches!(case, "direct turn" | "direct switch");
+    let turn = matches!(case, "late turn" | "direct turn");
+    let frozen = case == "frozen";
+    let switch = matches!(case, "switch" | "direct switch");
+    let delayed_video = case == "switch";
+    let control = control.asking_first(move || {
+        let mut state = device.state();
+        if turn {
+            state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+        }
+        if switch {
+            state.front = Front::App("protected.app".into());
+        }
+        if frozen || delayed_video {
+            state.frozen_frame = Some(Instant::now());
+        }
+        Ok(())
+    });
+    let tap = TapRead {
+        how: Read { quick: true, ..how },
+        expect: Some(Expect::App(CALCULATOR.into())),
+        press: Press::Once,
+        wait: Wait::Sent,
+        seen: None,
+    };
+    let pick = elements::picker(Wanted::Named(Named::only(CLEAR.into(), None))).0;
+    let done = control.tap_read(tap, pick).await;
+    let downs = phone
+        .actions()
+        .iter()
+        .filter(|a| a.starts_with("down"))
+        .count();
+    assert_eq!(downs, 0, "{case}: {done:?}");
+    assert_eq!(done.outcome, Outcome::NotSent, "{case}: {done:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_cannot_use_video_from_before_permission() {
+    for case in ["switch", "frozen", "direct switch"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        run(&control, &calls, true).await;
+        interrupted_clear(&phone, &control, case).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_cannot_cross_a_silent_half_turn() {
+    for case in ["turn", "late turn", "direct turn"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        run(&control, &calls, true).await;
+        interrupted_clear(&phone, &control, case).await;
+    }
+}
+
+async fn interrupted_launch(case: &'static str) {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    run(&control, &calls, true).await;
+    phone.show(Front::Home);
+    sleep(60 * MS).await;
+    phone.state().actions.clear();
+    phone.state().no_surface = case == "height without feed";
+    if matches!(case, "height" | "height without feed") {
+        phone.state().tree.as_mut().unwrap().size = Some((428., 866.));
+    }
+    phone.state().moving_keypad = case == "moving";
+    let device = phone.clone();
+    let control = control.asking_first(move || {
+        let mut state = device.state();
+        if state.front == Front::App(CALCULATOR.into()) {
+            match case {
+                "switch" => {
+                    state.front = Front::App("protected.app".into());
+                    state.frozen_frame = Some(Instant::now());
+                }
+                "frozen" => state.frozen_frame = Some(Instant::now()),
+                _ => {}
+            }
+        }
+        Ok(())
+    });
+    let mut batch = open_sum();
+    batch.keep_out.push("protected.app".into());
+    calls.clear();
+    let began = Instant::now();
+    let report = control.tap_sequence(batch).await;
+    let ax = calls
+        .since(began)
+        .iter()
+        .filter(|c| c.call == "read elements")
+        .count();
+    let downs = phone
+        .actions()
+        .iter()
+        .filter(|a| a.starts_with("down"))
+        .count();
+    assert_eq!(downs, 0, "{case}, AX {ax}");
+    assert!(report.stopped.is_some(), "{case}: {report:?}");
+    if matches!(case, "height" | "height without feed" | "moving") {
+        assert!(ax > 0, "{case}");
+    }
+    assert!(!store.dir().join("fixed-layout.json").exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reopening_cannot_use_video_from_before_permission() {
+    for case in ["switch", "frozen"] {
+        interrupted_launch(case).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reopening_requires_an_unmoving_foreground() {
+    interrupted_launch("moving").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reopening_requires_the_same_logical_height_even_with_identical_video() {
+    interrupted_launch("height").await;
+    interrupted_launch("height without feed").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dynamic_english_clear_never_reaches_the_file() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    let mut tree = keyboard();
+    tree.elements
+        .iter_mut()
+        .find(|e| e.name.as_deref() == Some(CLEAR))
+        .unwrap()
+        .name = Some("AC".into());
+    phone.shows(tree);
+    run(&control, &calls, true).await;
+    let data = fs::read(store.dir().join("fixed-layout.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    assert!(json["keys"].get("AC").is_none());
+    assert_eq!(json["keys"].as_object().unwrap().len(), 17);
 }

@@ -72,16 +72,24 @@ impl Button {
     /// Only a delivered result can attest to AC after the last digit.
     /// map_ready has checked a new portrait frame after selection. The
     /// same picture, stream and listener are checked through dispatch.
-    pub(super) fn result_clear(&self) -> bool {
+    pub(super) fn result_clear(&self) -> Option<layout::Contact> {
         let tree = &self.screen.tree;
-        self.screen.result
-            && self.selected_at.is_some()
-            && self.screen.frame.is_some()
-            && tree.screen.direction() == Ok(Orientation::Portrait)
-            && tree
+        if !self.screen.result
+            || tree.screen.direction() != Ok(Orientation::Portrait)
+            || !tree
                 .elements
                 .iter()
                 .any(|e| self.id.as_ref() == Some(&e.id) && crate::elements::all_clear(tree, e))
+        {
+            return None;
+        }
+        Some(layout::Contact {
+            screen: tree.screen.clone(),
+            frame: self.screen.frame?,
+            after: self.selected_at?,
+            until: self.selected_at? + Duration::from_millis(60),
+            live: false,
+        })
     }
 }
 

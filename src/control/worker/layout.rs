@@ -19,7 +19,24 @@ struct Layout {
     keys: BTreeMap<String, [f64; 2]>,
 }
 
+/// Spent by the first actual down. No screen text or coordinates are kept here.
+pub(super) struct Contact {
+    pub(super) screen: tree::Size,
+    pub(super) frame: seen::FrameMark,
+    pub(super) after: Instant,
+    pub(super) until: Instant,
+    pub(super) live: bool,
+}
+
 impl Layout {
+    fn screen(&self) -> tree::Size {
+        tree::Size {
+            width: Some(self.width),
+            height: Some(self.height),
+            orientation: Some(self.orientation),
+        }
+    }
+
     fn read(tree: &Tree) -> Option<Self> {
         if !tree.is_known_screen()
             || tree.screen.direction().ok()? != Orientation::Portrait
@@ -90,6 +107,11 @@ struct Verified {
     history: batch::TapEvents,
 }
 
+enum Recheck {
+    Stop,
+    Compare(tree::Size),
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     file: Option<LayoutFile>,
@@ -99,7 +121,7 @@ pub(super) struct Cache {
     listing: Option<Instant>,
     sequence: bool,
     hit: bool,
-    pub(super) first: Option<Instant>,
+    recheck: Option<Recheck>,
 }
 
 fn calculator_version(apps: &[App]) -> Option<&str> {
@@ -109,6 +131,14 @@ fn calculator_version(apps: &[App]) -> Option<&str> {
 }
 
 impl Cache {
+    pub(super) fn accepts_reading(&self, tree: &Tree) -> bool {
+        match &self.recheck {
+            None => true,
+            Some(Recheck::Stop) => false,
+            Some(Recheck::Compare(screen)) => tree.screen == *screen,
+        }
+    }
+
     pub(super) fn check_version(&mut self, apps: &[App]) {
         if let Some(old) = &self.known
             && calculator_version(apps) != Some(old.version.as_str())
@@ -145,7 +175,7 @@ impl Cache {
         self.version = None;
         self.listing = None;
         self.hit = false;
-        self.first = None;
+        self.recheck = None;
         if blocked.iter().any(|id| id.eq_ignore_ascii_case(CALCULATOR)) {
             self.invalidate();
             self.file = None;
@@ -158,7 +188,6 @@ impl Cache {
         }
         self.known = None;
         self.hit = false;
-        self.first = None;
     }
 
     pub(super) fn before_launch(&mut self, rev: Option<&FrontRevision>, origin: &Front) {
@@ -188,7 +217,6 @@ impl Cache {
             file.save(&new.layout);
         }
         self.hit = false;
-        self.first = None;
     }
 }
 
@@ -298,21 +326,48 @@ impl<C: Connect> Worker<C> {
             self.reader.state.layouts.invalidate();
             return Ok(None);
         };
+        if self.still_frame_after(None) != Some(old.frame) {
+            self.reader.state.layouts.invalidate();
+            return Ok(None);
+        }
+        let view = self.monitored();
+        let current = self.device.as_ref().and_then(Device::input_surface);
+        if let Some((front, _)) = &current {
+            self.judge(front.clone(), expect)?;
+        }
+        // An arrival can start a scan during animation. Only a settled,
+        // reconciled publication can authorize using older coordinates.
+        // Equal encoded dimensions say nothing about the app's AX bounds.
+        if view.is_none()
+            || current
+                .as_ref()
+                .is_none_or(|(_, screen)| *screen != old.layout.screen())
+        {
+            let cache = &mut self.reader.state.layouts;
+            cache.invalidate();
+            cache.recheck = Some(if current.is_some() {
+                Recheck::Stop
+            } else {
+                Recheck::Compare(old.layout.screen())
+            });
+            return Ok(None);
+        }
         if events.opening(Some(&rev), expect)?
             || self.armed_at.is_none()
             || self
                 .news()
                 .is_none_or(|h| !is_expected(&h.front, expect) || h.asked <= h.since)
-            || self.still_frame_after(None) != Some(old.frame)
         {
             self.reader.state.layouts.invalidate();
             return Ok(None);
         }
-        // A fresh unlock beat and an exact frame after this launch plus
-        // the verified arrival are required even if the list has caught up.
         if self.prepared_view.is_none() {
             self.prepare(Input::Touch).await?;
+            self.prepared_view = view;
+        } else if self.prepared_view != view {
+            return Err(Reason::Interrupted);
         }
+        self.check_prepared_view()?;
         let read = Instant::now();
         let way = self.orientation_now().await;
         if self.pin_direction(way)? != old.layout.orientation {
@@ -334,12 +389,18 @@ impl<C: Connect> Worker<C> {
         events.update(rev.as_ref())?;
         old.history = batch::TapEvents::before_launch(rev.as_ref(), Some(expected_front(expect)));
         let app_mark = old.app_mark;
-        self.prepared_view = self.monitored();
+        self.check_prepared_view()?;
         self.pending_tap = Some(events);
+        self.keypad_contact = Some(Contact {
+            screen: old.layout.screen(),
+            frame: old.frame,
+            after: selected,
+            until,
+            live: true,
+        });
         let cache = &mut self.reader.state.layouts;
         cache.known = Some(old);
         cache.hit = true;
-        cache.first = Some(selected);
         self.check_layout()?;
         self.opened = None;
         Ok(Some((
@@ -352,24 +413,92 @@ impl<C: Connect> Worker<C> {
         )))
     }
 
-    pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
-        if !self.reader.state.layouts.hit {
-            return Ok(());
-        }
-        let front = Front::App(CALCULATOR.into());
-        self.allowed(&front)?;
-        if self.news().is_none_or(|h| h.front != front)
-            || self
+    // The permission callback can block while both streams lag behind the
+    // foreground. A frame already in flight when it returned is not proof.
+    // A delayed first poll renews permission and must pass this gate again.
+    pub(super) async fn verify_keypad_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
+        let after = Instant::now();
+        let contact = self.keypad_contact.as_ref().ok_or(Reason::Interrupted)?;
+        let (frame, live, expected) = (contact.frame, contact.live, contact.screen.clone());
+        let until = contact.until;
+        self.check_prepared_view()?;
+        if live {
+            let (front, screen) = self
                 .device
                 .as_ref()
-                .and_then(Device::front_revision)
-                .is_none_or(|r| r.provisional || r.unclear || r.last.as_deref() != Some(&front))
-        {
-            return Err(Reason::Interrupted);
+                .and_then(Device::input_surface)
+                .ok_or(Reason::Interrupted)?;
+            self.judge(front, expect)?;
+            if screen != expected {
+                if screen.orientation != Some(Orientation::Portrait) {
+                    // Observe a silent turn without retrying this input.
+                    self.recheck_direction(expect).await?;
+                }
+                return Err(Reason::ScreenMoved);
+            }
         }
-        if let Some(after) = self.reader.state.layouts.first {
-            let expected = self.reader.state.layouts.known.as_ref().map(|k| k.frame);
-            if expected.is_none() || self.still_frame_after(Some(after)) != expected {
+        loop {
+            self.go_on()?;
+            if Instant::now() >= until {
+                return Err(Reason::Interrupted);
+            }
+            if let Some(mark) = self.calculator_frame_after(Some(after)) {
+                if mark != frame || Instant::now() >= until {
+                    return Err(Reason::ScreenMoved);
+                }
+                break;
+            }
+            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                .await?;
+            self.check_prepared_view()?;
+        }
+        if !live {
+            // The current native stream has no logical bounds or interface
+            // direction. Only a just-delivered result can take this branch.
+            self.ask_for(expect).await?;
+            self.recheck_direction(expect).await?;
+        }
+        self.keypad_contact
+            .as_mut()
+            .ok_or(Reason::Interrupted)?
+            .after = after;
+        self.check_layout()
+    }
+
+    pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
+        let cache = &self.reader.state.layouts;
+        let expected = if cache.hit {
+            Some(
+                cache
+                    .known
+                    .as_ref()
+                    .ok_or(Reason::Interrupted)?
+                    .layout
+                    .screen(),
+            )
+        } else {
+            self.keypad_contact
+                .as_ref()
+                .filter(|c| c.live)
+                .map(|c| c.screen.clone())
+        };
+        if let Some(expected) = expected {
+            let (front, screen) = self
+                .device
+                .as_ref()
+                .and_then(Device::input_surface)
+                .ok_or(Reason::Interrupted)?;
+            self.judge(front, &Expect::App(CALCULATOR.into()))?;
+            if screen != expected
+                || self.prepared_view.is_none()
+                || self.monitored() != self.prepared_view
+            {
+                return Err(Reason::Interrupted);
+            }
+        }
+        if let Some(contact) = &self.keypad_contact {
+            let (after, frame) = (contact.after, contact.frame);
+            if self.calculator_frame_after(Some(after)) != Some(frame) {
                 return Err(Reason::Interrupted);
             }
         }

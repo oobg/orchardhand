@@ -1051,6 +1051,20 @@ impl Device for Line {
         Some((phone.video_since?, phone.video_until?))
     }
 
+    fn input_surface(&self) -> Option<(Front, orchardhand::control::tree::Size)> {
+        let p = at(&self.0);
+        let tree = p.tree.as_ref().ok()?;
+        let (width, height) = tree.size?;
+        Some((
+            p.front.clone(),
+            orchardhand::control::tree::Size {
+                width: Some(width),
+                height: Some(height),
+                orientation: Some(tree.orientation?),
+            },
+        ))
+    }
+
     fn tap_frame(&self) -> orchardhand::control::TapFrame {
         let p = at(&self.0);
         p.tap_frame

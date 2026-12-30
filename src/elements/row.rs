@@ -50,24 +50,16 @@ pub(crate) fn fixed_keys(tree: &Tree) -> Option<Vec<(&str, &Element)>> {
     }
     let mut keys = Vec::new();
     for (symbol, names) in &PAD.keys {
-        let clear = symbol == "clear";
-        let key = if clear {
-            let Some(key) = only(tree, names).filter(|key| all_clear(tree, key)) else {
-                continue;
-            };
-            key
-        } else {
-            only(tree, names)?
-        };
-        let name = key.name.as_deref()?;
-        // The general risk policy includes localized deletion verbs.
-        // Such a label stays out of learning even on a safe Calculator pad.
-        if clear && risk::asks(name) != Asks::Never {
+        // The same location can silently switch between C and AC.
+        // No spelling of either belongs in the learned layout.
+        if symbol == "clear" {
             continue;
         }
+        let key = only(tree, names)?;
+        let name = key.name.as_deref()?;
         if risk::asks(name) != Asks::Never
             || key.value.is_some()
-            || (!clear && super::is_read_twice(tree, key, true))
+            || super::is_read_twice(tree, key, true)
             || super::find(tree, &super::Named::only(name.into(), None))
                 .ok()?
                 .id
@@ -76,8 +68,7 @@ pub(crate) fn fixed_keys(tree: &Tree) -> Option<Vec<(&str, &Element)>> {
             return None;
         }
         keys.push((name, key));
-        if !clear
-            && name != symbol
+        if name != symbol
             && operator(tree, symbol).is_some()
             && tree
                 .elements

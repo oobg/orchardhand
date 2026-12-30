@@ -275,6 +275,11 @@ impl<C: Connect> Worker<C> {
                 self.read_for_tap(&row.how, &mut expect, opening.as_mut())
                     .await?
             };
+            // A positive contradiction spends this request. The fresh
+            // reading is for observation only, never a retry of the row.
+            if opening.is_some() && !self.reader.state.layouts.accepts_reading(&shown.tree) {
+                return Err(Reason::ScreenMoved);
+            }
             let expected = expect.as_ref().ok_or(Reason::NoExpectedApp)?;
             let changed = self
                 .check_row_reading(&shown, expected, opening.as_mut())

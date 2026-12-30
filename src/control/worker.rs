@@ -576,6 +576,8 @@ pub(super) struct Worker<C: Connect> {
     pending_tap: Option<batch::TapEvents>,
     // Survives the row's preflight updates until the first actual down.
     verify_launch: bool,
+    // First contact from a learned row or a delivered All Clear result.
+    keypad_contact: Option<layout::Contact>,
     // One AX check covers a run of points only until the listener reports a change.
     point_watch: Option<batch::TapEvents>,
     choice_watch: Option<ChoiceWatch>,
@@ -742,6 +744,7 @@ impl<C: Connect> Worker<C> {
             prepared_view: None,
             pending_tap: None,
             verify_launch: false,
+            keypad_contact: None,
             point_watch: None,
             choice_watch: None,
             sequence_end: None,
@@ -1503,6 +1506,9 @@ impl<C: Connect> Worker<C> {
                 if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent
                     && r.reason.is_none() && r.front_changed != Some(true) && !self.protected_seen)
                 {
+                    if self.keypad_contact.is_some() {
+                        self.reader.state.layouts.invalidate();
+                    }
                     self.button = None;
                     self.reader.state.ax = None;
                 }
@@ -1628,6 +1634,7 @@ impl<C: Connect> Worker<C> {
 
     /// Forget what the input before this one did.
     fn start_input(&mut self) {
+        self.keypad_contact = None;
         self.point_watch = None;
         self.prepared_direction = None;
         self.touched = false;
@@ -1657,7 +1664,7 @@ impl<C: Connect> Worker<C> {
 
     fn invalidate_input(&mut self, at: Instant) {
         self.reader.state.ax = None;
-        self.reader.state.layouts.first = None;
+        self.keypad_contact = None;
         if let Some(button) = &mut self.button {
             // From here on, a repeat needs coverage across our own input.
             button.selected_at = None;
@@ -3852,6 +3859,9 @@ impl<C: Connect> Worker<C> {
         };
         last = last.on_phone(way);
         self.permitted()?;
+        if self.keypad_contact.is_some() {
+            Box::pin(self.verify_keypad_permit(expect)).await?;
+        }
         // A launch notification can start a scan. An unmanaged caller
         // lacks the independent root check, so sample once after permission.
         if std::mem::take(&mut self.verify_launch) {
@@ -3869,6 +3879,9 @@ impl<C: Connect> Worker<C> {
             if deferred.load(Ordering::Relaxed) {
                 self.go_on()?;
                 self.has_permit()?;
+                if self.keypad_contact.is_some() {
+                    Box::pin(self.verify_keypad_permit(expect)).await?;
+                }
             }
             self.check_down(expect, &before)?;
             self.goes_out()?;
@@ -4143,16 +4156,29 @@ impl<C: Connect> Worker<C> {
             {
                 let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
                 let way = self.pin_direction(button.screen.tree.screen.orientation)?;
-                let result_clear = from_map
-                    && tap.wait == Wait::Sent
-                    && self.tracks.batch.is_none()
-                    && button.result_clear();
+                let clear = (from_map && tap.wait == Wait::Sent && self.tracks.batch.is_none())
+                    .then(|| button.result_clear())
+                    .flatten();
                 self.button = previous.take();
                 // Requesting a key frame breaks the continuous coverage
                 // that authorizes this repeat, even if it arrives at once.
                 let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
-                if result_clear {
+                if let Some(mut contact) = clear {
                     self.get_ready(&expect, tap.press, None).await?;
+                    if let Some((front, screen)) =
+                        self.device.as_ref().and_then(Device::input_surface)
+                    {
+                        self.judge(front, &expect)?;
+                        if screen != contact.screen {
+                            self.reader.state.layouts.invalidate();
+                            self.recheck_direction(&expect).await?;
+                            return Err(Reason::ScreenMoved);
+                        }
+                        contact.live = true;
+                    }
+                    self.keypad_contact = Some(contact);
+                    // Confirm again after permission, including a direct
+                    // orientation request if there is no local display feed.
                     self.prepared_direction = Some(way);
                 } else if let Some(report) = self
                     .ready_for_reading(&how, &expect, tap.press, None)
