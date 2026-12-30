@@ -574,19 +574,28 @@ function showPicture() {
 
 /** Splits a stream into frames: a byte for key frames, four for the length. */
 function frames(take) {
-  let rest = new Uint8Array();
+  const header = new Uint8Array(5);
+  const view = new DataView(header.buffer);
+  let used = 0, body = null;
   return (data) => {
-    const all = new Uint8Array(rest.length + data.length);
-    all.set(rest);
-    all.set(data, rest.length);
     let at = 0;
-    while (all.length - at >= 5) {
-      const length = new DataView(all.buffer, at + 1).getUint32(0);
-      if (all.length - at < 5 + length) break;
-      if (length) take(all[at], all.subarray(at + 5, at + 5 + length));
-      at += 5 + length;
+    while (at < data.length) {
+      const part = body || header;
+      const n = Math.min(part.length - used, data.length - at);
+      part.set(data.subarray(at, at + n), used);
+      used += n;
+      at += n;
+      if (used < part.length) return;
+      used = 0;
+      if (body) {
+        body = null;
+        take(header[0], part);
+      } else {
+        const length = view.getUint32(1);
+        if (length > 64 * 1024 * 1024) throw new RangeError("video frame too large");
+        if (length) body = new Uint8Array(length);
+      }
     }
-    rest = all.slice(at);
   };
 }
 

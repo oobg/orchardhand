@@ -1548,14 +1548,15 @@ impl Session {
         let name = format!("{}-{}", self.id, shot.id.0);
         answer.app = name_of(&after);
         answer.capture = Some(name.clone());
-        answer.png = Some(shot.png.clone());
+        let png = Arc::from(shot.png.as_slice());
+        answer.png = Some(shot.png);
         self.seen = Some(Seen {
             name,
             shot: shot.id,
             watch: self.control.picture_watch(shot.id),
             orientation: shot.orientation,
             front: after,
-            png: shot.png.into(),
+            png,
             delivered_at: tokio::time::Instant::now(),
             is_used: false,
         });

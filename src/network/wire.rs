@@ -117,6 +117,7 @@ pub(super) struct Wire {
     piece: Vec<u8>,
     /// What arrived and was not read yet.
     waiting: Vec<u8>,
+    cursor: usize,
     /// How much of a message that is too large is still to come.
     skip: usize,
     /// The beginning of a message that comes in parts.
@@ -134,6 +135,7 @@ impl Wire {
             form,
             piece: vec![0; PIECE],
             waiting: Vec::new(),
+            cursor: 0,
             skip: 0,
             parts: Vec::new(),
             parts_dropped: false,
@@ -157,7 +159,7 @@ impl Wire {
                     None => wire.fill().await?,
                 }
             };
-            let answer = small(&answer).ok_or_else(broken)?;
+            let answer = small(&wire.waiting[answer]).ok_or_else(broken)?;
             let request = answer.get("Request").and_then(Value::as_string);
             if answer.contains_key("Error") || request != Some(expected) {
                 return Err(Error::Device("the inspector service did not start".into()));
@@ -171,7 +173,7 @@ impl Wire {
         loop {
             match self.frame(LARGEST) {
                 Some(Ok(Some(frame))) => {
-                    if let Some(incoming) = self.read(&frame) {
+                    if let Some(incoming) = self.read(frame) {
                         return Ok(incoming);
                     }
                 }
@@ -225,32 +227,40 @@ impl Wire {
         }
         let skipped = n.min(self.skip);
         self.skip -= skipped;
+        // Compact only when an incomplete frame needs more input.
+        if self.cursor != 0 {
+            self.waiting.copy_within(self.cursor.., 0);
+            self.waiting.truncate(self.waiting.len() - self.cursor);
+            self.cursor = 0;
+        }
         self.waiting.extend_from_slice(&self.piece[skipped..n]);
         Ok(())
     }
 
     /// The next message among the bytes that arrived. `Ok(None)` stands for one
     /// that is larger than `most`.
-    fn frame(&mut self, most: usize) -> Option<Result<Option<Vec<u8>>>> {
-        let head = self.waiting.first_chunk::<4>()?;
+    fn frame(&mut self, most: usize) -> Option<Result<Option<std::ops::Range<usize>>>> {
+        let waiting = &self.waiting[self.cursor..];
+        let head = waiting.first_chunk::<4>()?;
         let length = u32::from_be_bytes(*head) as usize;
         if length == 0 || length > IMPOSSIBLE {
             return Some(Err(broken()));
         }
         if length > most {
-            let here = (self.waiting.len() - 4).min(length);
-            self.waiting.drain(..4 + here);
+            let here = (waiting.len() - 4).min(length);
+            self.cursor += 4 + here;
             self.skip = length - here;
             return Some(Ok(None));
         }
-        let frame = self.waiting.get(4..4 + length)?.to_vec();
-        self.waiting.drain(..4 + length);
+        waiting.get(4..4 + length)?;
+        let frame = self.cursor + 4..self.cursor + 4 + length;
+        self.cursor = frame.end;
         Some(Ok(Some(frame)))
     }
 
     /// `None` for a part of a message, when more are to come.
-    fn read(&mut self, frame: &[u8]) -> Option<Incoming> {
-        let Some(Value::Dictionary(mut message)) = bounded::read(frame, MOST) else {
+    fn read(&mut self, frame: std::ops::Range<usize>) -> Option<Incoming> {
+        let Some(Value::Dictionary(mut message)) = bounded::read(&self.waiting[frame], MOST) else {
             return Some(Incoming::Broken);
         };
         let part = |value| match value {
@@ -359,4 +369,56 @@ fn broken() -> Error {
 
 pub(super) fn lost() -> Error {
     Error::Connect("the connection to the inspector service was lost".into())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn perf_t4_suite_network_wire_envelope() {
+    let message =
+        br#"{"method":"Network.dataReceived","params":{"requestId":"42","dataLength":42}}"#;
+    let data = [&(message.len() as u32).to_be_bytes()[..], message]
+        .concat()
+        .repeat(512);
+    let mut samples = vec![];
+    for i in 0..110 {
+        let mut wire = Wire {
+            socket: Box::new(tokio::io::duplex(1).0),
+            form: Form::Plain,
+            piece: vec![],
+            cursor: 0,
+            waiting: Vec::with_capacity(data.len()),
+            skip: 0,
+            parts: vec![],
+            parts_dropped: false,
+            unfamiliar: BTreeSet::new(),
+        };
+        let pending = std::collections::HashMap::new();
+        let mut log = super::Log::default();
+        let mut hider = super::Hider::new();
+        let start = std::time::Instant::now();
+        let mut count = 0;
+        for chunk in std::hint::black_box(&data).chunks(16381) {
+            wire.waiting.extend_from_slice(chunk);
+            while let Some(frame) = wire.frame(LARGEST) {
+                let frame = frame.unwrap().unwrap();
+                let head = super::Envelope::read(&wire.waiting[frame], &pending).unwrap();
+                std::hint::black_box(
+                    log.take(
+                        "42",
+                        head.header.method.as_ref().unwrap(),
+                        head.event,
+                        &mut hider,
+                    )
+                    .unwrap(),
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, 512);
+        if i >= 10 {
+            samples.push(start.elapsed());
+        }
+    }
+    crate::cli::wire::timings("network", samples);
 }

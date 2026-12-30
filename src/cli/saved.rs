@@ -113,7 +113,7 @@ fn fill_new(file: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> 
     done
 }
 
-fn open_private(options: &mut fs::OpenOptions, file: &Path) -> io::Result<fs::File> {
+pub(super) fn open_private(options: &mut fs::OpenOptions, file: &Path) -> io::Result<fs::File> {
     options.write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);

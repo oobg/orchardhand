@@ -248,17 +248,16 @@ fn main() -> ExitCode {
             if wants_plain() {
                 plain::turn_on();
             }
-            let root = help::dress(Cli::command());
-            let cli = root
-                .clone()
+            let root = || help::dress(Cli::command());
+            let cli = root()
                 .try_get_matches()
                 .and_then(|matches| Cli::from_arg_matches(&matches))
-                .unwrap_or_else(|e| wrong::exit(&e, &root));
+                .unwrap_or_else(|e| wrong::exit(&e, &root()));
             if let Some(Command::Phone(command)) = &cli.command
                 && let Err(e) = command.check()
             {
-                let e = root.clone().error(ErrorKind::MissingRequiredArgument, e);
-                wrong::exit(&e, &root);
+                let e = root().error(ErrorKind::MissingRequiredArgument, e);
+                wrong::exit(&e, &root());
             }
             // Not after what the background process or `update` itself does.
             let may_tell = !matches!(
@@ -267,7 +266,7 @@ fn main() -> ExitCode {
                     cli::Command::Keep | cli::Command::Update { .. }
                 ))
             );
-            let code = start(cli, &root);
+            let code = start(cli, root);
             if may_tell && let Ok(dir) = saved::folder() {
                 versions::tell_once(&dir);
             }
@@ -299,7 +298,7 @@ fn start(
         plain: _,
         command,
     }: Cli,
-    root: &clap::Command,
+    root: impl Fn() -> clap::Command,
 ) -> ExitCode {
     let command = command.unwrap_or(Command::Help {
         topic: Vec::new(),
@@ -315,7 +314,7 @@ fn start(
             if all {
                 topic.push("--all".into());
             }
-            return match show_help(root, &topic, json) {
+            return match show_help(&root(), &topic, json) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     why::say(&e);
@@ -323,7 +322,7 @@ fn start(
                 }
             };
         }
-        Command::Other(words) => match cli::aliased(&words, root) {
+        Command::Other(words) => match cli::aliased(&words, &root()) {
             Ok(command) => Command::Phone(command),
             Err(e) => {
                 why::say(&e);
@@ -504,6 +503,11 @@ impl Target {
 
     /// Whether it is the iPhone from `ohand use`, also when its address was given.
     fn is_saved(&self, dir: &Path) -> bool {
+        // After the wait, recheck permissions and the current proxy. Without
+        // an explicit host this fresh address is itself the saved one.
+        if self.host.is_none() {
+            return self.saved().is_ok_and(|address| address.is_some());
+        }
         let address = self.over_network().ok().flatten();
         address.is_some_and(|address| address.is_saved_in(dir))
     }
@@ -1228,4 +1232,23 @@ mod tests {
             assert!(!told.contains("영어로"), "{line}: {told}");
         }
     }
+}
+
+#[test]
+#[ignore]
+fn perf_t4_suite_cli_parse_startup() {
+    let mut times = vec![];
+    for i in 0..110 {
+        let start = std::time::Instant::now();
+        let root = help::dress(Cli::command());
+        let args = root
+            .try_get_matches_from(std::hint::black_box(["ohand", "status"]))
+            .unwrap();
+        std::hint::black_box(Cli::from_arg_matches(&args).unwrap());
+        if i >= 10 {
+            times.push(start.elapsed());
+        }
+    }
+    times.sort_unstable();
+    println!("cli p50={:?} p95={:?}", times[49], times[94]);
 }

@@ -25,9 +25,35 @@ pub(super) const LARGEST_BODY: usize = 1024 * 1024;
 
 // What arrives still has its secrets, so nothing here can be printed.
 
-#[derive(Deserialize)]
-struct Event<T> {
-    params: T,
+pub(super) struct Event(Details);
+enum Details {
+    WillBeSent(WillBeSent),
+    Received(Received),
+    Data(Data),
+    Finished(Finished),
+    Failed(Failed),
+    FromMemory(FromMemory),
+    Other,
+}
+
+impl Event {
+    pub(super) fn read<'de, A: MapAccess<'de>>(
+        map: &mut A,
+        method: &str,
+    ) -> Result<Self, A::Error> {
+        Ok(Self(match method {
+            "Network.requestWillBeSent" => Details::WillBeSent(map.next_value()?),
+            "Network.responseReceived" => Details::Received(map.next_value()?),
+            "Network.dataReceived" => Details::Data(map.next_value()?),
+            "Network.loadingFinished" => Details::Finished(map.next_value()?),
+            "Network.loadingFailed" => Details::Failed(map.next_value()?),
+            "Network.requestServedFromMemoryCache" => Details::FromMemory(map.next_value()?),
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+                Details::Other
+            }
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -231,9 +257,9 @@ impl Log {
         &mut self,
         target: &str,
         method: &str,
-        message: &[u8],
+        details: Option<Event>,
         hider: &mut Hider,
-    ) -> Result<Option<Ready>, serde_json::Error> {
+    ) -> Result<Option<Ready>, ()> {
         let Some(event) = method.strip_prefix("Network.") else {
             return Ok(None);
         };
@@ -241,7 +267,9 @@ impl Log {
         let key = |id: String| (target.to_owned(), id);
         match event {
             "requestWillBeSent" => {
-                let event: WillBeSent = params(message)?;
+                let Some(Event(Details::WillBeSent(event))) = details else {
+                    return Err(());
+                };
                 let key = key(event.request_id);
                 let mut cause = None;
                 if let Some(before) = self.going.remove(&key) {
@@ -275,7 +303,9 @@ impl Log {
                 }
             }
             "responseReceived" => {
-                let event: Received = params(message)?;
+                let Some(Event(Details::Received(event))) = details else {
+                    return Err(());
+                };
                 if let Some(going) = self.going.get(&key(event.request_id)) {
                     let request = &mut self.requests[going.at];
                     request.answered(event.response, hider);
@@ -287,14 +317,18 @@ impl Log {
                 }
             }
             "dataReceived" => {
-                let event: Data = params(message)?;
+                let Some(Event(Details::Data(event))) = details else {
+                    return Err(());
+                };
                 if let Some(going) = self.going.get_mut(&key(event.request_id)) {
                     going.encoded += event.encoded_data_length.unwrap_or(0.0).max(0.0);
                     going.decoded += event.data_length.unwrap_or(0.0).max(0.0);
                 }
             }
             "loadingFinished" => {
-                let event: Finished = params(message)?;
+                let Some(Event(Details::Finished(event))) = details else {
+                    return Err(());
+                };
                 let id = event.request_id.clone();
                 let Some(going) = self.going.remove(&key(event.request_id)) else {
                     return Ok(None);
@@ -314,7 +348,9 @@ impl Log {
                 return Ok(Some(Ready { at: going.at, id }));
             }
             "loadingFailed" => {
-                let event: Failed = params(message)?;
+                let Some(Event(Details::Failed(event))) = details else {
+                    return Err(());
+                };
                 if let Some(going) = self.going.remove(&key(event.request_id)) {
                     let request = &mut self.requests[going.at];
                     request.state = if event.canceled == Some(true) {
@@ -329,7 +365,9 @@ impl Log {
                 }
             }
             "requestServedFromMemoryCache" => {
-                let event: FromMemory = params(message)?;
+                let Some(Event(Details::FromMemory(event))) = details else {
+                    return Err(());
+                };
                 self.going.remove(&key(event.request_id));
                 if let Some(at) = self.add(event.resource.r#type.as_deref()) {
                     let request = &mut self.requests[at];
@@ -382,10 +420,6 @@ impl Log {
             stays
         });
     }
-}
-
-fn params<'a, T: Deserialize<'a>>(message: &'a [u8]) -> Result<T, serde_json::Error> {
-    serde_json::from_slice::<Event<T>>(message).map(|event| event.params)
 }
 
 /// One of the plain words of the protocol, such as `XHR` or `disk-cache`.
@@ -534,4 +568,29 @@ fn moment(number: f64) -> Option<String> {
     let time = time::OffsetDateTime::from_unix_timestamp(seconds as i64).ok()?;
     time.format(&time::format_description::well_known::Rfc3339)
         .ok()
+}
+
+#[cfg(test)]
+#[test]
+fn event_order_keeps_repeated_headers_and_ignores_unknown_payloads() {
+    let pending = HashMap::new();
+    for text in [
+        r#"{"params":{"requestId":"42","response":{"headers":{"X":"1","X":"2"}}},"method":"Network.responseReceived"}"#,
+        r#"{"method":"Network.responseReceived","params":{"requestId":"42","response":{"headers":{"X":"1","X":"2"}}}}"#,
+    ] {
+        let envelope = super::Envelope::read(text.as_bytes(), &pending).unwrap();
+        let Some(Event(Details::Received(event))) = envelope.event else {
+            panic!()
+        };
+        assert_eq!(
+            event.response.headers.0,
+            [("X".into(), "1".into()), ("X".into(), "2".into())]
+        );
+    }
+    let unknown = super::Envelope::read(
+        br#"{"method":"Network.unknown","params":[1,null]}"#,
+        &pending,
+    )
+    .unwrap();
+    assert!(matches!(unknown.event, Some(Event(Details::Other))));
 }
