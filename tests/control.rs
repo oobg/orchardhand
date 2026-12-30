@@ -5816,8 +5816,8 @@ async fn an_unfinished_cover_check_cannot_authorize_a_point() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_a_few_quick_taps_go_out_after_the_app_has_gone() {
-    // How slow the answers are, and the most taps after the change.
+async fn direct_answers_limit_quick_taps_after_the_app_has_gone() {
+    // This phone has no listener. Only direct answers can advance the row.
     for (delay, most) in [(50, 0), (300, 3), (1100, 3), (2500, 3)] {
         for lifted in 1..=8 {
             let phone = phone();
@@ -5951,8 +5951,8 @@ async fn quick_taps_end_at_once_when_paused_or_without_an_answer() {
             1 => assert_eq!(stopped.report.reason, Some(Reason::Interrupted)),
             _ => {
                 assert_eq!(stopped.report.outcome, Outcome::Unknown);
-                // One good answer from before, then three on trust at most.
-                assert!(stopped.more_sent < 3, "{}", stopped.more_sent);
+                // With no listener, a stalled direct check also stalls pacing.
+                assert!(stopped.more_sent < Limits::default().quick_taps);
             }
         }
     }

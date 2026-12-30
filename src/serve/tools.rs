@@ -1351,8 +1351,8 @@ impl Tools {
                        the lock screen, and when the user takes control. Nothing is repeated or taken \
                        back. The answer says how many steps were done and why it stopped. \
                        `more_uncertain` is how many taps after the one that stopped may have arrived \
-                       too. Only the last picture counts as a look for your next input. Up to 3 \
-                       quick taps can still reach an app that suddenly comes to the front. Do not \
+                       too. Only the last picture counts as a look for your next input. A late app \
+                       switch notice can let all remaining quick taps reach the new app. Do not \
                        send, pay, delete or confirm anything in a batch: look at the screen first \
                        and do that in a request of its own. Outside of Calculator, a key \
                        with one digit is left to the user: ask them to tap it on the iPhone.",

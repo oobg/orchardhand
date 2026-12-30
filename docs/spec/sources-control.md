@@ -146,15 +146,15 @@ Consecutive single point taps share that check. The listener can veto a later do
 without another dump. A change that the listener misses can still go unnoticed. This check does not apply
 to Home, whose own AX name can be blank, or to devices that already report coverage in the screen reading.
 
-On a real iPhone, one check of the app in front took 1.5 to 2.0 seconds, so waiting at every tap made 6 taps take 14 seconds. So when steps that each tap a point once follow each other, only the first tap waits for the answer before it and the last one for the answer after it. In between, the checks run at the same time as the taps.
+On a real iPhone, one check of the app in front took 1.5 to 2.0 seconds, so waiting at every tap made 6 taps take 14 seconds. Consecutive point taps can overlap those checks. A monitored fixed row (`tap_sequence` or `tap_row`) can run at about 0.1 seconds per tap with no screen reads or direct foreground queries between taps.
 
 | Rule | Value |
 |---|---|
-| Taps that can still go out after the app changed | At most 3 (`Limits::quick_taps`). Before, it was 1, when the change came between the check and the tap |
-| Waits for the answer when the last check that said the app is right is older than this | 3 seconds (`Limits::fresh`) |
+| Taps before waiting for another foreground signal | 3 by default (`Limits::quick_taps`). A listener heartbeat can let the row continue |
+| Maximum age of the signal used to pace taps | 3 seconds (`Limits::fresh`) |
 | Time between taps | 150 ms for point batches by default. A monitored Calculator row assumes a 40 ms gap. Explicit nondefault gaps are preserved |
 
-Only taps that were followed by an answer that the app is right are noted as sent. The others are unknown. The batch is reported as stopped at the first of them, and `Stopped::more_sent` has the number of the rest. On devices where the screen tells about Control Center, and on those that hide the app in front, every tap is checked as before.
+Heartbeats can still report the old app while an iOS switch notification is delayed. All remaining taps could reach the new app, even a protected one. A heartbeat alone cannot settle a tap mid-row. If a switch stops the row, taps still unconfirmed since the last direct check stay out of `done`. The first has `Outcome::Unknown` and `Stopped::more_sent` counts the rest. A row that finishes with the expected app still reported counts as sent. A late or lost event can therefore go undetected. On devices where the screen tells about Control Center, and on those that hide the app in front, every tap is checked as before.
 
 A batch of 6 taps was measured twice on a real iPhone (2026-12-24, relayed connection, when the limit was still 6).
 
@@ -164,7 +164,7 @@ A batch of 6 taps was measured twice on a real iPhone (2026-12-24, relayed conne
 | From the request to the capture at the end | 4.6 s | 7.7 s |
 | 6 single taps without a batch and without captures | 9.0 s | 11.5 s |
 
-Then the limit was lowered to 3, and the app was checked while the stream opens. Measured again over the same kind of connection (2026-12-24):
+Then the pacing threshold was lowered to 3, and the app was checked while the stream opens. Measured again over the same kind of connection (2026-12-24):
 
 | Measured | Screen stream open | Closed |
 |---|---|---|
@@ -298,7 +298,7 @@ So it decides like this:
 - From the first news until there was no more for 1.5 seconds, the app counts as changing. Within one change, up to 0.8 seconds passed between two pieces of news. What comes during that time is not used as proof, and the iPhone is asked.
 - Ordinary foreground requests, quick text reads and single named taps trust a live, settled listener by default. Its foreground must agree with a reconciled process list. An app or lock event invalidates that baseline immediately. A new accessibility root prompts a direct check even if the monitor is quiet. Text entry, explicit screen comparisons and identifier reads keep their direct checks.
 - This trades detection of silent switches for lower latency. A delayed or lost notification can let a command expose text from a protected app or touch another app. A heartbeat cannot rule this out. The screen cache has no time limit while the listener stays active and unchanged. Use Face ID for sensitive apps and Tailscale access controls for the controlling computer. The app filter alone cannot enforce that boundary.
-- After an input and within a batch it asks at once, and uses what comes first: that answer, or the news once 2 seconds have passed.
+- During [quick taps](#quick-taps-in-a-row), a foreground answer or listener news can pace the next tap. A monitored row can use the next heartbeat without querying the app directly.
 
 Even short text entry can stop if the app changes or its history is lost. Before the first app list arrives, an unrelated process leaving the foreground or a system window appearing can stop typing even if the intended app stays open. Check the app and read the field again. Enter only what is missing. Notifications may arrive late or never arrive. A separate Return has its own checks.
 
