@@ -1,7 +1,7 @@
 //! Where a request spends its time. Only durations are kept, nothing about what was
 //! asked for or what is on the screen.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::Serialize;
 use tokio::time::{Duration, Instant};
@@ -232,6 +232,15 @@ impl<C: Connect> Connect for Timed<C> {
 }
 
 impl<D: Device> Timed<D> {
+    fn tree_call(&mut self, start: impl FnOnce(&mut D) -> TreeReading) -> TreeReading {
+        let tree = start(&mut self.inner);
+        let running = self.clock.begin(Phase::Other);
+        Box::pin(async move {
+            let _running = running;
+            tree.await
+        })
+    }
+
     fn front_call(&mut self, confirm: bool) -> Asking {
         let answer = if confirm {
             self.inner.confirm_front()
@@ -298,12 +307,11 @@ impl<D: Device> Device for Timed<D> {
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
-        let tree = self.inner.read_tree(quick);
-        let running = self.clock.begin(Phase::Other);
-        Box::pin(async move {
-            let _running = running;
-            tree.await
-        })
+        self.tree_call(|inner| inner.read_tree(quick))
+    }
+
+    fn refresh_tree(&mut self, turned: Arc<OnceLock<Instant>>) -> TreeReading {
+        self.tree_call(|inner| inner.refresh_tree(turned))
     }
 
     async fn clear(&mut self) {

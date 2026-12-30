@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     pin::Pin,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -530,6 +530,35 @@ impl<C: Connect> Connect for Watched<C> {
 }
 
 impl<D: Device> Watched<D> {
+    fn tree_call(&mut self, start: impl FnOnce(&mut D) -> TreeReading) -> TreeReading {
+        let watch = self.watch.clone();
+        let asked = watch.shown.asks();
+        // Notes it when a change can go unnoticed.
+        self.is_flickering();
+        let reading = start(&mut self.inner);
+        Box::pin(async move {
+            let tree = reading.await?;
+            if !asked.is_open && tree.is_app_list() {
+                // Latch before any further await, even on an unattended
+                // scan or if the caller leaves during the foreground check.
+                let saved = watch.mark_open();
+                if tree.has_ended {
+                    watch.shown.saw_cover(Overlay::AppSwitcher, asked);
+                    saved.map_err(|_| {
+                        Unread::Refused(Reason::Refused(
+                            "cannot remember that the app switcher is open".into(),
+                        ))
+                    })?;
+                }
+            } else if asked.is_open
+                && let Some(surface) = tree.surface()
+            {
+                watch.shown.was_read(surface, tree.orientation, asked);
+            }
+            Ok(tree)
+        })
+    }
+
     fn front_call(&mut self, confirm: bool) -> Asking {
         let (watch, pressed) = (self.watch.clone(), *self.watch.home());
         let asked = self.watch.shown.asks();
@@ -637,32 +666,11 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
-        let watch = self.watch.clone();
-        let asked = watch.shown.asks();
-        // Notes it when a change can go unnoticed.
-        self.is_flickering();
-        let reading = self.inner.read_tree(quick);
-        Box::pin(async move {
-            let tree = reading.await?;
-            if !asked.is_open && tree.is_app_list() {
-                // Latch before any further await, even on an unattended
-                // scan or if the caller leaves during the foreground check.
-                let saved = watch.mark_open();
-                if tree.has_ended {
-                    watch.shown.saw_cover(Overlay::AppSwitcher, asked);
-                    saved.map_err(|_| {
-                        Unread::Refused(Reason::Refused(
-                            "cannot remember that the app switcher is open".into(),
-                        ))
-                    })?;
-                }
-            } else if asked.is_open
-                && let Some(surface) = tree.surface()
-            {
-                watch.shown.was_read(surface, tree.orientation, asked);
-            }
-            Ok(tree)
-        })
+        self.tree_call(|inner| inner.read_tree(quick))
+    }
+
+    fn refresh_tree(&mut self, turned: Arc<OnceLock<Instant>>) -> TreeReading {
+        self.tree_call(|inner| inner.refresh_tree(turned))
     }
 
     async fn clear(&mut self) {

@@ -879,6 +879,159 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn measured_refresh_keeps_the_direction_reply_for_only_the_joining_read() {
+        use crate::{
+            cli::{calls::Calls, session},
+            control::{
+                Say,
+                iphone::{
+                    Bench, IPhone,
+                    synthetic::{CALC, Phone},
+                },
+            },
+            serve::desk,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        // The synthetic service supplies one direction with every AX dump.
+        // Calls records any additional standalone orientation request.
+        struct Delayed(Phone, Arc<AtomicUsize>);
+        impl Connect for Delayed {
+            type Device = IPhone;
+
+            async fn connect(&mut self, say: Say<'_>) -> Result<IPhone, Fault> {
+                let mut phone = self.0.connect(say).await?;
+                phone.bench = Some(Box::new(Bench {
+                    turns: self.1.clone(),
+                    delay: Duration::from_millis(100),
+                    ..Default::default()
+                }));
+                Ok(phone)
+            }
+        }
+
+        async fn check(mut connect: impl Connect, calls: Calls, turns: Arc<AtomicUsize>) {
+            let mut device = connect.connect(&|_| {}).await.unwrap();
+            device.resume_screen_events();
+            device
+                .fronts()
+                .unwrap()
+                .wait_for(Option::is_some)
+                .await
+                .unwrap();
+            sleep(Duration::from_millis(500)).await;
+            let stamp = Arc::new(OnceLock::new());
+            let reading = device.refresh_tree(stamp.clone());
+            assert!(stamp.get().is_none());
+            assert_eq!(
+                reading.await.unwrap().orientation,
+                Some(Orientation::Portrait)
+            );
+            assert_eq!(stamp.get(), Some(&Instant::now()));
+            assert_eq!(turns.swap(0, Ordering::Relaxed), 1);
+            calls.clear();
+
+            let (_close, closing) = watch::channel(false);
+            let mut w = Worker::new(
+                connect,
+                Limits::default(),
+                watch::Sender::new(Link::Connecting),
+                closing,
+                Arc::new(Mutex::new(true)),
+                Arc::new(Hub::new()),
+            );
+            w.device = Some(device);
+            w.reader.managed = true;
+            w.trust_events = true;
+            w.deadline = Instant::now() + Duration::from_secs(10);
+            let scope = Arc::new(Refresh {
+                reader: "42".into(),
+                rules: Box::new(|| Some(vec![])),
+            });
+            w.follow_screen(Some(scope.clone()), false);
+            let how = Read {
+                quick: true,
+                reader: scope.reader.clone(),
+                ..Default::default()
+            };
+            let (tx, mut jobs) = mpsc::channel(1);
+            let (_rests, mut rests) = mpsc::unbounded_channel();
+            let (answer, _rx) = oneshot::channel();
+            let start = Instant::now();
+            {
+                let mut refresh = Box::pin(w.refresh_screen(&mut jobs, &mut rests));
+                assert!(futures_util::poll!(&mut refresh).is_pending());
+                tokio::time::advance(Duration::from_millis(50)).await;
+                tx.send(read_job(how.clone(), scope, answer)).await.unwrap();
+                refresh.await;
+            }
+            w.turn = Some(w.waiting.pop_front().unwrap().turn);
+            let (first, _) = w.read_view(how.clone(), false).await.unwrap();
+            assert_eq!(first.screen.orientation, Some(Orientation::Portrait));
+            assert!(!first.told.is_set());
+            first.told.set();
+            let log = calls.since(start);
+            assert_eq!(log.iter().filter(|c| c.call == "read elements").count(), 1);
+            assert!(!log.iter().any(|c| c.call == "ask orientation"));
+            assert_eq!(turns.load(Ordering::Relaxed), 1);
+
+            // A later delivery still has to recheck the direction.
+            w.turn = Some(Arc::new(Turn::new(Arc::default())));
+            let (next, _) = w.read_view(how, false).await.unwrap();
+            assert_eq!(turns.load(Ordering::Relaxed), 2);
+            assert_ne!(first.screen_id, next.screen_id);
+            assert!(!next.told.is_set());
+            let log = calls.since(start);
+            assert!(!log.iter().any(|c| c.call == "read elements"));
+            assert_eq!(
+                log.iter().filter(|c| c.call == "ask orientation").count(),
+                1
+            );
+            w.device.as_mut().unwrap().release().await;
+        }
+
+        let calls = Calls::default();
+        let phone = Phone::new(Some(CALC));
+        let turns = Arc::new(AtomicUsize::new(0));
+        let cli = session::measured(
+            Delayed(phone.clone(), turns.clone()),
+            Default::default(),
+            calls.clone(),
+        );
+        check(cli, calls, turns).await;
+        assert_eq!(phone.counts().input, 0);
+
+        let calls = Calls::default();
+        let phone = Phone::new(Some(CALC));
+        let turns = Arc::new(AtomicUsize::new(0));
+        let server = desk::measured(
+            Delayed(phone.clone(), turns.clone()),
+            Default::default(),
+            Default::default(),
+            calls.clone(),
+        );
+        check(server, calls, turns).await;
+        assert_eq!(phone.counts().input, 0);
+    }
+
+    fn read_job(
+        how: Read,
+        scope: Arc<Refresh>,
+        answer: oneshot::Sender<crate::control::TreeReply>,
+    ) -> Job {
+        Job {
+            ask: Ask::Tree(how, TreeUse::Screen, answer),
+            refresh: Some(scope),
+            learning: None,
+            layouts: None,
+            connection: 0,
+            permit: None,
+            keep_out: vec![],
+            turn: Arc::new(Turn::new(Arc::default())),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     #[ignore]
     async fn perf_t3_suite_synthetic_rtt_rpc_savings() {
         use crate::control::iphone::{
@@ -935,16 +1088,7 @@ mod tests {
                     ..Default::default()
                 };
                 let (answer, _rx) = oneshot::channel();
-                let job = Job {
-                    ask: Ask::Tree(how.clone(), TreeUse::Screen, answer),
-                    refresh: Some(scope.clone()),
-                    learning: None,
-                    layouts: None,
-                    connection: 0,
-                    permit: None,
-                    keep_out: vec![],
-                    turn: Arc::new(Turn::new(Arc::default())),
-                };
+                let job = read_job(how.clone(), scope.clone(), answer);
                 let start = Instant::now();
                 {
                     let mut refresh = Box::pin(w.refresh_screen(&mut jobs, &mut rests));
@@ -963,7 +1107,7 @@ mod tests {
                 assert!(!tree.told.is_set());
                 tree.told.set();
                 let b = w.device.as_mut().unwrap().bench.as_mut().unwrap();
-                let reads = (b.ax, b.turns);
+                let reads = (b.ax, b.turns.load(Ordering::Relaxed));
                 let scene = watch::Sender::new(Scene {
                     is_still: true,
                     changed: Some(Instant::now()),
@@ -993,7 +1137,7 @@ mod tests {
                             Duration::ZERO
                         },
                 );
-                let current = (reads, b.confirms, b.turns - reads.1);
+                let current = (reads, b.confirms, b.turns.load(Ordering::Relaxed) - reads.1);
                 assert_eq!(current, ((1, 1), 2, 1));
                 if let Some(old) = counts {
                     assert_eq!(old, current);

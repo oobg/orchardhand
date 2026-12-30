@@ -247,7 +247,7 @@ fn route_to(host: IpAddr, port: u16) -> Option<IpAddr> {
 pub(super) struct Bench {
     pub delay: Duration,
     pub ax: usize,
-    pub turns: usize,
+    pub turns: Arc<std::sync::atomic::AtomicUsize>,
     pub confirms: usize,
     pub scene: Option<watch::Sender<Scene>>,
 }
@@ -1401,7 +1401,7 @@ impl Device for IPhone {
     fn ask_orientation(&mut self, ready: oneshot::Receiver<()>) -> Turning {
         #[cfg(test)]
         if let Some(b) = &mut self.bench {
-            b.turns += 1;
+            b.turns.fetch_add(1, Ordering::Relaxed);
             let delay = b.delay;
             return Box::pin(async move {
                 let _ = ready.await;
