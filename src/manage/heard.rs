@@ -7,6 +7,32 @@ use orchardhand::{
     serve::state::Rights,
 };
 
+pub fn give(language: Language) -> String {
+    match language {
+        English => "Let agents use your iPhone again? [y/N] ",
+        Korean => {
+            "에이전트가 아이폰을 다시 쓰게 할까요? 허용하려면 y를 입력하고 Return을 누르세요. "
+        }
+    }
+    .into()
+}
+
+pub fn guide(language: Language) -> String {
+    match language {
+        English => "Let agents open Settings and read part of it? [y/N] ",
+        Korean => "에이전트가 설정 앱을 열고 일부를 읽게 할까요? 허용하려면 y를 입력하고 Return을 누르세요. ",
+    }.into()
+}
+
+pub fn remove(app: &str, language: Language) -> String {
+    match language {
+        English => format!("Stop protecting {app} and let agents use it? [y/N] "),
+        Korean => format!(
+            "{app} 앱의 보호를 풀고 에이전트가 쓰게 할까요? 허용하려면 y를 입력하고 Return을 누르세요. "
+        ),
+    }
+}
+
 /// Before the key, which is on the next line.
 pub fn shortcut_key(language: Language) -> &'static str {
     match language {

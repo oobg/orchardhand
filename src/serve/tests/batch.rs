@@ -366,10 +366,34 @@ async fn a_batch_needs_the_same_permissions_as_its_steps() {
     let done = result(server.call_as(Some(&blind), "iphone_batch", steps)).await;
     assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
     assert_eq!(images(&done), 0);
-    let steps = json!({ "steps": [act("home"), act("picture")] });
-    let refused = result(server.call_as(Some(&blind), "iphone_batch", steps)).await;
-    assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+    for step in [
+        act("picture"),
+        json!({"action": "wait_for_app", "app": OTHER}),
+    ] {
+        let steps = json!({ "steps": [act("home"), step] });
+        let refused = result(server.call_as(Some(&blind), "iphone_batch", steps)).await;
+        let report = &refused["structuredContent"];
+        assert_eq!(report["outcome"], "not_sent");
+        assert_eq!(
+            report["stopped"]["reason"],
+            access::NO_PERMISSION,
+            "{report}"
+        );
+    }
     assert_eq!(server.phone.actions(), ["home"]);
+}
+
+#[tokio::test]
+async fn a_batch_reports_a_picture_failure_in_its_own_words() {
+    let server = start(Fake::with(Trouble::Look)).await;
+    let steps = json!({ "steps": [act("home"), act("picture")], "show": false });
+    let answer = result(server.call("iphone_batch", steps)).await;
+    assert_eq!(
+        answer["structuredContent"]["stopped"]["reason"],
+        "the iPhone could not complete the request",
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("Account 1234"));
 }
 
 #[tokio::test]

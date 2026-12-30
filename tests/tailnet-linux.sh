@@ -63,7 +63,7 @@ done
 
 "$ohand" take | grep "nothing is held down" > /dev/null || fail "taking control was not confirmed"
 call | grep '"outcome":"not_sent","reason":"taken_over"' > /dev/null || fail "worked while the owner had control"
-"$ohand" give
+if "$ohand" give <<< y; then fail "expected a terminal confirmation"; fi
 "$ohand" disconnect --all
 [ "$(code)" = 401 ] || fail "worked after disconnecting"
 "$ohand" activity | grep 'iphone_open_app  sent' > /dev/null || fail "the activity log is wrong"

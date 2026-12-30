@@ -511,12 +511,9 @@ impl Target {
     /// The iPhone for `ohand serve`.
     fn to_serve(&self) -> Result<Address> {
         let iphone = match (self.host, &self.pairing_file, &self.runner) {
-            (Some(host), Some(file), None) => Some(Address {
-                host,
-                port: self.host_port,
-                pairing_file: file.clone(),
-                proxy: self.proxy_to(host)?,
-            }),
+            (Some(host), Some(file), None) => {
+                Some(Address::new(host, self.host_port, file)?.through(self.proxy_to(host)?))
+            }
             (None, None, None) => self.saved()?,
             _ => None,
         };
@@ -914,6 +911,43 @@ async fn pair(file: PathBuf, cable: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_checks_the_pairing_file_for_an_explicit_host() {
+        let dir = std::env::temp_dir().join(format!("ohand-serve-{}", uuid::Uuid::new_v4()));
+        saved::secure(&dir).unwrap();
+        let file = dir.join("pairing.plist");
+        saved::write_private(&file, b"pairing").unwrap();
+        let target = Target {
+            host: Some("100.64.0.1".parse().unwrap()),
+            host_port: 1056,
+            pairing_file: Some(file.clone()),
+            proxy: Some("127.0.0.1:1055".into()),
+            proxy_trusted: false,
+            runner: None,
+        };
+        let address = target.to_serve().unwrap();
+        assert_eq!(address.port, 1056);
+        assert!(address.proxy.is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("icacls")
+                .arg(&file)
+                .args(["/grant", "*S-1-5-32-545:R"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let why = target.to_serve().err().unwrap().to_string();
+        assert!(why.contains("pairing file must be private"), "{why}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn root() -> clap::Command {
         help::dress(Cli::command())

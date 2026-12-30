@@ -120,7 +120,10 @@ fewer.
 
 ## Commands
 
-They work on local files, so nothing on the network, including MCP, can use them. They take effect without a restart.
+These commands work on local files, so nothing on the network, including MCP, can use them. They take effect without a restart.
+
+Run `ohand approve`, `ohand give`, `ohand protected guide` and `ohand protected remove` at a terminal.
+Read the question and answer there. A piped answer cannot grant access.
 
 ```sh
 ohand invite                         # let one agent in; --text only prints the text for it
@@ -237,9 +240,9 @@ what was said.
 
 `ohand view` prints an address. Open it in a browser on the computer that runs `ohand serve`. The address works once and
 for 2 minutes. The page opens with activity and the buttons to take and return control. To see the picture, choose
-**Start viewing**. Anyone who can see this browser can see the screen, including the keyboard, the lock screen and
-notification banners, even from protected apps. The page gets no microphone audio. Starting the picture gives agents
-no new permissions.
+**Start viewing**. Anyone who can see this browser can see the screen, including the keyboard and notification
+banners, even from protected apps. The picture stops when the iPhone locks. The page gets no microphone audio.
+Starting the picture gives agents no new permissions.
 
 **Stop viewing** is the first button while viewing. The page moves keyboard focus there and announces the viewing
 state. Press **Esc** with the page in focus to stop. This clears the picture on this page. Activity stays open and

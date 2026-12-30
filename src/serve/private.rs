@@ -39,25 +39,7 @@ pub fn check_file(file: &Path) -> io::Result<()> {
         no_access_list(file)
     }
     #[cfg(windows)]
-    {
-        const TRUSTED: [&str; 3] = [
-            "S-1-5-18",     // SYSTEM
-            "S-1-5-32-544", // Administrators
-            "S-1-3-4",      // the owner of the file
-        ];
-        let me = my_sid()?;
-        let others: Vec<String> = who_may_use(file)?
-            .into_iter()
-            .filter(|sid| *sid != me && !TRUSTED.contains(&sid.as_str()))
-            .collect();
-        if others.is_empty() {
-            return Ok(());
-        }
-        Err(io::Error::other(format!(
-            "others have access to it: {}. Remove that in its security settings",
-            others.join(", ")
-        )))
-    }
+    check_access(file)
 }
 
 /// macOS keeps a second list of permissions, which `chmod 700` does not change.
@@ -108,26 +90,109 @@ fn my_sid() -> io::Result<String> {
         .ok_or_else(|| io::Error::other("cannot tell who the current user is"))
 }
 
-/// The SIDs that a file's list allows something. `icacls` shows names only, which
-/// depend on the language of the system.
+/// Every command checks the pairing file, including while it holds a lock. Starting
+/// PowerShell here can take longer than other commands have to wait for that lock.
 #[cfg(windows)]
-fn who_may_use(file: &Path) -> io::Result<Vec<String>> {
-    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-        [IO.File]::GetAccessControl($env:OHAND_CHECKED_FILE).GetAccessRules($true, $true, \
-        [Security.Principal.SecurityIdentifier]) | Where-Object AccessControlType -eq Allow | \
-        ForEach-Object { $_.IdentityReference.Value }; 'end'";
-    let list =
-        std::process::Command::new(system32()?.join(r"WindowsPowerShell\v1.0\powershell.exe"))
-            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-            .env("OHAND_CHECKED_FILE", std::path::absolute(file)?)
-            .env_remove("PSModulePath") // another PowerShell's modules do not work here
-            .output()?;
-    let text = String::from_utf8_lossy(&list.stdout);
-    let mut sids: Vec<String> = text.lines().map(|line| line.trim().to_owned()).collect();
-    if !list.status.success() || sids.pop().as_deref() != Some("end") {
-        return Err(io::Error::other("cannot tell who has access to it"));
+fn check_access(file: &Path) -> io::Result<()> {
+    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER,
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+            DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, IsValidAcl,
+            IsWellKnownSid, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+            WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinLocalSystemSid,
+        },
+        System::{
+            SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+    };
+
+    let file = fs::File::open(file)?;
+    // TokenUser writes both the structure and its SID into the caller's buffer.
+    #[repr(C)]
+    struct User {
+        token: TOKEN_USER,
+        sid: [u8; SECURITY_MAX_SID_SIZE as usize],
     }
-    Ok(sids)
+    let mut user = User {
+        token: TOKEN_USER::default(),
+        sid: [0; SECURITY_MAX_SID_SIZE as usize],
+    };
+    let (mut token, mut size) = (null_mut(), 0);
+    // SAFETY: The handle is owned until CloseHandle. The SID stays in user until
+    // the comparisons below are done. No pointer is read on a failed call.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let got = GetTokenInformation(
+            token,
+            TokenUser,
+            (&raw mut user).cast(),
+            size_of::<User>() as u32,
+            &mut size,
+        );
+        let error = (got == 0).then(io::Error::last_os_error);
+        windows_sys::Win32::Foundation::CloseHandle(token);
+        if let Some(e) = error {
+            return Err(e);
+        }
+    }
+
+    let (mut acl, mut descriptor) = (null_mut(), null_mut());
+    // SAFETY: GetSecurityInfo returns a descriptor containing the ACL. The file
+    // stays open, and we free the descriptor only after reading all its entries.
+    let private = unsafe {
+        let status = GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut descriptor,
+        );
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        // A missing or null DACL gives everyone access. Only accept ordinary
+        // allow entries with a known SID. A deny entry grants nothing.
+        let private = !acl.is_null()
+            && IsValidAcl(acl) != 0
+            && (0..(*acl).AceCount).all(|i| {
+                let mut entry = null_mut();
+                if GetAce(acl, i.into(), &mut entry) == 0 {
+                    return false;
+                }
+                match u32::from((*entry.cast::<ACE_HEADER>()).AceType) {
+                    ACCESS_DENIED_ACE_TYPE => true,
+                    ACCESS_ALLOWED_ACE_TYPE => {
+                        let sid = (&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+                        EqualSid(sid, user.token.User.Sid) != 0
+                            || [
+                                WinLocalSystemSid,
+                                WinBuiltinAdministratorsSid,
+                                WinCreatorOwnerRightsSid,
+                            ]
+                            .into_iter()
+                            .any(|kind| IsWellKnownSid(sid, kind) != 0)
+                    }
+                    _ => false,
+                }
+            });
+        LocalFree(descriptor);
+        private
+    };
+    if !private {
+        return Err(io::Error::other(
+            "others have access to it. Remove that in its security settings",
+        ));
+    }
+    Ok(())
 }
 
 /// Drop what the folder inherits and allow only the current user. Files made in
@@ -225,6 +290,16 @@ mod tests {
         let mut open = options();
         open.write(true).create(true).open(&file).unwrap();
         check_file(&file).unwrap();
+        #[cfg(windows)]
+        {
+            let trusted = std::process::Command::new("icacls")
+                .arg(&file)
+                .args(["/grant", "*S-1-5-18:R", "*S-1-5-32-544:R"])
+                .output()
+                .unwrap();
+            assert!(trusted.status.success());
+            check_file(&file).unwrap();
+        }
         #[cfg(unix)]
         let open_up = {
             use std::os::unix::fs::PermissionsExt;

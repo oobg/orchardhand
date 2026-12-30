@@ -201,8 +201,7 @@ async fn after_the_owner_had_control_it_starts_anew() {
     run(&folder, &["take"]).await;
     run(&folder, &["status"]).await;
     assert_eq!(state(&folder).await["reason"]["code"], "taken_over");
-    let given = run(&folder, &["give"]).await;
-    assert!(given.status.success(), "{}", text(&given.stderr));
+    folder.give();
     let now = state(&folder).await;
     assert_eq!(now["reason"], json!(null));
     assert_eq!(parts(&now), unknown().each_ref());
@@ -248,7 +247,7 @@ async fn whoever_watches_hears_what_changes() {
     );
     run(&folder, &["take"]).await;
     assert_eq!(next().await["reason"]["code"], "taken_over");
-    run(&folder, &["give"]).await;
+    folder.give();
     assert_eq!(parts(&next().await), unknown().each_ref());
     assert_eq!(phone.at().trees, read);
 }

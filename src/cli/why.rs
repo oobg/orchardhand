@@ -82,6 +82,9 @@ whys! { ALL:
     LINK_WEB
         "web addresses cannot be allowed, and browsers get no link"
         "웹 주소는 허용할 수 없고, 브라우저에서는 어떤 링크도 열지 않습니다.";
+    OWNER_AT_TERMINAL
+        "the owner must confirm this at a terminal"
+        "아이폰 주인이 터미널에서 직접 확인해야 합니다.";
     LINK_NEEDS_PERSON
         "only the owner allows links, at a terminal, because this asks a question"
         "링크는 폰 주인이 터미널에서만 허용할 수 있습니다. 답해야 하는 질문이 있기 때문입니다.";
@@ -368,8 +371,8 @@ whys! { UPDATES:
         "nothing was changed. Cannot get {0}: {1}"
         "새 버전을 내려받지 못해 아무것도 바꾸지 않았습니다. {1!}";
     NOT_PROVEN
-        "nothing was changed, because this cannot prove who built {0}: {1}. If that stays so, look at {2} and use the install script"
-        "아무것도 바꾸지 않았습니다. 새 버전을 누가 만들었는지 확인하지 못했습니다. 계속 이러면 처음 설치할 때 쓴 명령을 다시 실행하세요. 이 버전의 주소는 {2} 입니다. {1!}";
+        "the file may have been tampered with, so nothing was changed. This cannot prove who built {0}: {1}. Check the release signature yourself at {2} or build from trusted source"
+        "파일이 변조되었을 수 있습니다. 새 버전을 누가 만들었는지 확인하지 못해 아무것도 바꾸지 않았습니다. {2}에서 서명을 직접 확인하거나 신뢰할 수 있는 소스 코드로 빌드하세요. {1!}";
     CANNOT_UNPACK
         "nothing was changed. Cannot unpack it"
         "내려받은 파일을 풀지 못해 아무것도 바꾸지 않았습니다.";
@@ -542,6 +545,25 @@ pub fn say(error: &Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_guidance_includes_both_ways_to_check_a_release() {
+        let error = NOT_PROVEN.error(&["release.zip", "no proof", "https://example.org"]);
+        for (language, warning, signature, source, install) in [
+            (
+                Language::English,
+                "tampered",
+                "signature",
+                "build from trusted source",
+                "install script",
+            ),
+            (Language::Korean, "변조", "서명", "소스 코드", "설치"),
+        ] {
+            let text = told_in(&error, language);
+            assert!(text.find(warning).unwrap() < text.find(signature).unwrap());
+            assert!(text.contains(source) && !text.contains(install), "{text}");
+        }
+    }
 
     #[test]
     fn every_reason_is_found_again_and_whole_in_korean() {
