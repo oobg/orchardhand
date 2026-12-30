@@ -107,7 +107,9 @@ impl<C: Connect> Worker<C> {
                 .and_then(|e| e.replied)
                 .ok_or(Reason::Interrupted)?;
             if self.reader.state.layouts.checking_version() {
-                Box::pin(self.reconcile_keypad(&expect)).await?;
+                Box::pin(self.reconcile_keypad(&expect))
+                    .await
+                    .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Reconcile)))?;
             }
             // Include time already spent confirming the app and arming. An
             // early notification alone does not end the launch animation.
@@ -118,7 +120,10 @@ impl<C: Connect> Worker<C> {
                 // its layout notifications arrive before pinning AX.
                 self.wait_until_still().await?;
             }
-            if let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect)).await? {
+            if let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect))
+                .await
+                .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Layout)))?
+            {
                 // Display handles belong only to the scan that produced them.
                 return Ok((ground, points, None));
             }
@@ -167,7 +172,8 @@ impl<C: Connect> Worker<C> {
         };
         let ready = self
             .ready_row(&row, &mut select, &mut Vec::new(), kind)
-            .await?;
+            .await
+            .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Row)))?;
         let points: Vec<_> = ready.keys.into_iter().map(|(_, point)| point).collect();
         if points
             .iter()
@@ -371,7 +377,7 @@ impl<C: Connect> Worker<C> {
                     // scan's display name to a bundle for the result read.
                     // No further launch exceptions, including during the
                     // permit callback and before the first actual down.
-                    self.verify_launch = !self.reader.managed && events.watched_origin();
+                    self.verify_launch |= !self.reader.managed && events.watched_origin();
                     self.pending_tap = Some(events);
                 }
                 if readings == 1

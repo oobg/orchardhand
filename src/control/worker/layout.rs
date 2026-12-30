@@ -152,6 +152,7 @@ struct Verified {
 
 enum Recheck {
     Stop,
+    FreshPad,
     Compare(tree::Size),
 }
 
@@ -194,6 +195,7 @@ impl Cache {
         match &self.recheck {
             None => true,
             Some(Recheck::Stop) => false,
+            Some(Recheck::FreshPad) => Layout::read(tree).is_some(),
             Some(Recheck::Compare(screen)) => tree.screen == *screen,
         }
     }
@@ -400,10 +402,46 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .is_some_and(|e| e.saw_arrival(&rev, expect))
         {
-            self.ask_for(expect).await?;
-            let until = Instant::now() + PICTURE_AFTER;
+            let until = self
+                .opened
+                .as_ref()
+                .and_then(|e| e.replied)
+                .unwrap_or_else(Instant::now)
+                + self.limits.settle;
+            // The process call has its own, potentially longer timeout.
+            // Expiry cannot replace an observed Home with a service fault.
+            let mut result = Err(Reason::Interrupted);
+            while Instant::now() < until {
+                let query = Box::pin(self.ask_for_until(expect, until));
+                let Ok(answer) = tokio::time::timeout_at(until, query).await else {
+                    break;
+                };
+                result = answer;
+                // An arrival notification can beat the process list. Only
+                // the original Home launch can explain that discrepancy.
+                if !matches!(
+                    result,
+                    Err(Reason::WrongApp {
+                        actual: Front::Home,
+                        ..
+                    })
+                ) || Instant::now() + POLL >= until
+                    || !self
+                        .device
+                        .as_ref()
+                        .and_then(Device::front_revision)
+                        .zip(self.opened.as_mut())
+                        .is_some_and(|(rev, events)| events.retry_home(&rev, expect))
+                {
+                    break;
+                }
+                self.hold(POLL).await?;
+            }
+            result?;
+            let until = until.min(Instant::now() + PICTURE_AFTER);
             while Instant::now() < until && self.monitored().is_none() {
-                self.hold(NOTICE).await?;
+                self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                    .await?;
             }
         }
         Ok(())
@@ -439,8 +477,13 @@ impl<C: Connect> Worker<C> {
             && self.lost_keypad_video(true)
         {
             self.skip(CalculatorSkip::Layout(SkipReason::Frame));
-            self.reader.state.layouts.invalidate();
-            return Err(Reason::Interrupted);
+            // No cached point has been selected. Require a new keypad
+            // scan and independent foreground checks through first down.
+            self.discard_screen();
+            self.reader.state.layouts.recheck = Some(Recheck::FreshPad);
+            self.verify_launch = true;
+            self.ask_for(expect).await?;
+            return Ok(None);
         }
         let cache = &self.reader.state.layouts;
         if cache.restore
@@ -622,6 +665,16 @@ impl<C: Connect> Worker<C> {
             },
             points,
         )))
+    }
+
+    pub(super) async fn verify_launch_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
+        // Without video a silent half-turn during permission can leave
+        // the app and the dimensions unchanged. Keep the AX direction pinned.
+        if matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad)) {
+            let way = self.orientation_now().await;
+            self.pin_direction(way)?;
+        }
+        self.ask_for(expect).await
     }
 
     // The permission callback can block while both streams lag behind the

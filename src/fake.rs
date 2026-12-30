@@ -163,6 +163,8 @@ struct State {
     #[cfg(test)]
     list_faults: std::collections::VecDeque<Fault>,
     #[cfg(test)]
+    launch_samples: std::collections::VecDeque<Result<Front, Fault>>,
+    #[cfg(test)]
     dated_video: Option<tokio::time::Instant>,
     #[cfg(test)]
     listener_front: Option<Front>,
@@ -261,6 +263,8 @@ impl Default for Fake {
             reel: None,
             #[cfg(test)]
             list_faults: Default::default(),
+            #[cfg(test)]
+            launch_samples: Default::default(),
             #[cfg(test)]
             dated_video: None,
             #[cfg(test)]
@@ -768,6 +772,12 @@ impl Device for Fake {
             let front = phone.state().front.clone();
             tokio::time::sleep(pace.front / 2).await;
             let mut state = phone.state();
+            #[cfg(test)]
+            if matches!(front, Front::App(_))
+                && let Some(sample) = state.launch_samples.pop_front()
+            {
+                return sample;
+            }
             #[cfg(test)]
             if state.pending_keypad_list && state.front == front {
                 state.pending_keypad_list = false;
