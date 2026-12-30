@@ -5,7 +5,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
 };
 
 use serde::{Deserialize, Serialize};
@@ -171,39 +171,49 @@ fn choices_where(
     find::check(tree)?;
     // Judge danger, overlap and duplicate names against the entire reading.
     // Only what may be shown can take a number or affect the ranking.
-    let is_risky = needs_name(tree);
+    let (plain, dangerous) = dangers(tree);
+    let care = care(tree, &plain, &dangerous);
     let allowed = |point: Point| point.y() >= TOP_EDGE && allowed(point);
-    let mut found: Vec<&Element> = tree
-        .elements
-        .iter()
-        .filter(|e| takes_taps(e) || is_nameless_field(tree, e))
-        .filter(|e| tree.point_of(e).is_ok_and(allowed))
-        .collect();
+    let point = tree.batch_points();
     let goal = words(goal);
-    let fit = |e: &&Element| fit(name_of(e), &goal);
-    found.sort_by_cached_key(|e| Reverse(fit(e)));
-    let best = found.first().map_or(0, fit);
-    let equal_fits = found.iter().take_while(|e| best > 0 && fit(e) == best);
-    let equal_fits = Some(equal_fits.count()).filter(|count| *count > 1);
-    let mut looks: HashMap<String, usize> = HashMap::new();
-    for element in &found {
-        *looks.entry(short(name_of(element))).or_default() += 1;
+    let mut labels = HashMap::new();
+    let mut looks = HashMap::new();
+    let mut found = Vec::new();
+    for e in &tree.elements {
+        if !(takes_taps(e) || is_nameless_field(tree, e)) || !point(e).is_ok_and(allowed) {
+            continue;
+        }
+        let name = name_of(e);
+        let (score, _, count) = labels
+            .entry(name)
+            .or_insert_with(|| (fit(name, &goal), short(name), 0usize));
+        *count += 1;
+        found.push((*score, e));
     }
-    found.truncate(MOST);
-    let named: Vec<Named> = found.iter().map(|e| Named::of(tree, e)).collect();
+    for (_, label, count) in labels.values() {
+        *looks.entry(label.as_str()).or_insert(0usize) += *count;
+    }
+    found.sort_by_key(|&(score, _)| Reverse(score));
+    let best = found.first().map_or(0, |item| item.0);
+    let equal_fits = found
+        .iter()
+        .take_while(|item| best > 0 && item.0 == best)
+        .count();
+    let found: Vec<_> = found.iter().take(MOST).map(|&(_, e)| e).collect();
+    let named = Named::for_choices(tree, &found);
     let items = found.iter().zip(&named).zip(1..);
     let items = items.map(|((e, named), number)| {
-        let name = short(name_of(e));
-        let is_one_of_several = named.number.is_some() || looks[&name] > 1;
+        let name = labels[name_of(e)].1.clone();
+        let is_one_of_several = named.number.is_some() || looks[name.as_str()] > 1;
         Item {
             number,
             kind: e.kind.into(),
             name,
             at: e.tap.filter(|_| is_one_of_several).map(|p| (p.x, p.y)),
-            needs_name: is_risky(e),
+            needs_name: care(e).is_some(),
         }
     });
-    let (questions, more_questions) = questions_where(tree, &dangers(tree).1, |e| {
+    let (questions, more_questions) = questions_where(tree, &dangerous, |e| {
         tree.place_of(e, false).is_ok_and(allowed)
     });
     let list = List {
@@ -211,18 +221,11 @@ fn choices_where(
         app: tree.app.name.as_deref().map(short),
         questions,
         more_questions,
-        equal_fits: equal_fits.unwrap_or_default(),
+        equal_fits: if equal_fits > 1 { equal_fits } else { 0 },
         items: items.collect(),
         more: tree.elements.len() - found.len(),
     };
     Ok((list, named))
-}
-
-/// Tells for each element whether a tap may do something that is hard to undo, so that a
-/// number is not enough for it.
-pub(super) fn needs_name(tree: &Tree) -> impl Fn(&Element) -> bool {
-    let care = care(tree);
-    move |e: &Element| care(e).is_some()
 }
 
 /// Why a number is not enough for an element.
@@ -240,15 +243,19 @@ pub(super) enum Care {
 }
 
 /// The reason that says the most.
-pub(super) fn care(tree: &Tree) -> impl Fn(&Element) -> Option<Care> {
+pub(super) fn care<'a>(
+    tree: &'a Tree,
+    plain: &'a [&'a str],
+    dangerous: &'a [&'a str],
+) -> impl Fn(&Element) -> Option<Care> + 'a {
     let app = tree.app.bundle_id.as_deref();
     let has_risk = has_risk(tree);
-    let (plain, dangerous) = dangers(tree);
+    let has_danger = !dangerous.is_empty();
     let all: Vec<&str> = texts(tree).collect();
-    let around = [&plain[..], &dangerous].concat();
+    let around = [plain, dangerous].concat();
     move |e: &Element| {
         let is_risky = || {
-            risk::ends_what_is_asked(name_of(e), &all, &plain).is_some()
+            risk::ends_with_dangers(name_of(e), &all, plain, Some(dangerous)).is_some()
                 || labels_of(e).any(|label| match risk::asks(label) {
                     Asks::Always => true,
                     Asks::NearRisk => has_risk,
@@ -261,7 +268,7 @@ pub(super) fn care(tree: &Tree) -> impl Fn(&Element) -> Option<Care> {
             Some(Care::Foreign)
         } else if is_risky() {
             Some(Care::HardToUndo)
-        } else if !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around) {
+        } else if has_danger && !risk::only_leaves(name_of(e), &around) {
             Some(Care::Answer)
         } else if app == Some(SETTINGS)
             || e.kind == tree::Kind::Switch
@@ -387,13 +394,25 @@ fn questions_where(
     allowed: impl Fn(&Element) -> bool,
 ) -> (Vec<String>, usize) {
     let elements = tree.elements.iter().filter(|e| is_plain(e) && allowed(e));
-    let texts = elements.map(name_of);
-    let mut texts: Vec<_> = texts
-        .filter(|t| dangerous.contains(t) || risk::is_question(t) || risk::is_risky(t))
+    let dangerous: HashSet<_> = dangerous.iter().copied().collect();
+    let mut ranks = HashMap::new();
+    let mut texts = Vec::new();
+    for text in elements.map(name_of) {
+        let rank = ranks.entry(text).or_insert_with(|| {
+            let danger = dangerous.contains(text);
+            let risky = risk::is_risky(text);
+            (danger || risky || risk::is_question(text)).then_some((!danger, !risky))
+        });
+        if let Some(rank) = *rank {
+            texts.push((rank, text));
+        }
+    }
+    texts.sort_by_key(|&(rank, _)| rank);
+    let shown: Vec<_> = texts
+        .iter()
+        .take(QUESTIONS)
+        .map(|&(_, text)| cut(text, ASKED))
         .collect();
-    texts.sort_by_key(|text| (!dangerous.contains(text), !risk::is_risky(text)));
-    let shown = texts.iter().take(QUESTIONS);
-    let shown: Vec<_> = shown.map(|text| cut(text, ASKED)).collect();
     let more = texts.len() - shown.len();
     (shown, more)
 }

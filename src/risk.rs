@@ -1,6 +1,8 @@
 //! What the name of a button says about pressing it, in English and Korean. No list
 //! knows every name, so [`Asks::Never`] does not mean that a button is harmless.
 
+use std::collections::{HashMap, HashSet};
+
 use unicode_normalization::UnicodeNormalization;
 
 use crate::check::is_hidden;
@@ -744,7 +746,7 @@ pub enum Asks {
 pub fn asks(name: &str) -> Asks {
     let words = Words::of(name);
     // The short list too, so that no text can be risky next to a button but not on it.
-    if is_foreign(name) || words.are_risky() || is_risky(name) || words.agree() {
+    if is_foreign(name) || words.are_risky() || risky_words(name, &words) || words.agree() {
         Asks::Always
     } else if words.depend() {
         Asks::NearRisk
@@ -759,7 +761,10 @@ pub fn asks(name: &str) -> Asks {
 /// is mostly what the button answers, so all words of [`asks`] count in one. For the name
 /// of a button use [`asks`].
 pub fn is_risky(text: &str) -> bool {
-    let words = Words::of(text);
+    risky_words(text, &Words::of(text))
+}
+
+fn risky_words(text: &str, words: &Words) -> bool {
     words.are_risky_nearby()
         || has_question_mark(text) && words.are_risky()
         || words.have_price()
@@ -791,27 +796,38 @@ fn has_question_mark(text: &str) -> bool {
 /// titles such as "Cancel Subscription", which need no question. Any button there may be
 /// the answer, whatever it is called. `plain` are the texts that are no buttons.
 pub fn dangerous_texts<'a>(texts: &[&'a str], plain: &[&'a str]) -> Vec<&'a str> {
-    let ends = |words: &Words| words.speak_of(&ENDS);
-    let is_title = |text: &str| {
-        let words = Words::of(text);
-        is_short(text)
-            && !text.trim_end().ends_with(['.', '!'])
-            && ends(&words)
-            && words.are_risky()
-    };
-    let titles: Vec<_> = plain.iter().filter(|text| is_title(text)).collect();
-    // "Continue?" is about what stands beside it.
-    let is_end = |text: &&str| is_short(text) && ends(&Words::of(text));
-    let has_risk = texts.iter().any(|text| is_risky(text)) || plain.iter().any(is_end);
-    let is_dangerous = |text: &&str| {
-        let words = Words::of(text);
-        let is_unsure =
-            || words.have(&UNSURE) || words.begin(&UNSURE_WORDS) || words.contain(&UNSURE_KOREAN);
-        titles.contains(&text)
-            || is_question(text)
-                && (words.are_risky() || is_risky(text) || ends(&words) || has_risk && is_unsure())
-    };
-    texts.iter().filter(|t| is_dangerous(t)).copied().collect()
+    // Only the membership checks are unordered. Preserve every occurrence
+    // and its original position when returning questions and titles.
+    let plain: HashSet<_> = plain.iter().copied().collect();
+    let mut verdicts = HashMap::new();
+    let mut has_risk = false;
+    for (i, &text) in texts.iter().chain(&plain).enumerate() {
+        verdicts.entry(text).or_insert_with(|| {
+            let words = Words::of(text);
+            let title = plain.contains(text) && is_short(text);
+            let question = is_question(text);
+            let ends = (title || question) && words.speak_of(&ENDS);
+            let risky = (question || title && ends) && words.are_risky();
+            let nearby = i < texts.len() && (question || !has_risk) && risky_words(text, &words);
+            has_risk |= nearby || title && ends;
+            let always = title && !text.trim_end().ends_with(['.', '!']) && ends && risky
+                || question && (risky || nearby || ends);
+            let unsure = question
+                && !always
+                && (words.have(&UNSURE)
+                    || words.begin(&UNSURE_WORDS)
+                    || words.contain(&UNSURE_KOREAN));
+            (always, unsure)
+        });
+    }
+    texts
+        .iter()
+        .copied()
+        .filter(|text| {
+            let (always, unsure) = verdicts[text];
+            always || has_risk && unsure
+        })
+        .collect()
 }
 
 /// Whether this button agrees to nothing: it only leaves, or it is a search or a menu.
@@ -844,8 +860,11 @@ pub fn asks_on(name: &str, texts: &[&str], plain: &[&str]) -> bool {
 /// Whether a button leaves or ends something, or says no to a question.
 pub fn ends_something(name: &str) -> bool {
     let words = Words::of(name);
-    words.refuse()
-        || LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
+    words.refuse() || can_end(&words)
+}
+
+fn can_end(words: &Words) -> bool {
+    LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
         || words.begin(&STOPS)
         || words.contain(&STOPS_KOREAN)
 }
@@ -854,14 +873,32 @@ pub fn ends_something(name: &str) -> bool {
 /// question or a warning speaks of cancelling, and "No" when a question is about keeping
 /// something. See [`dangerous_texts`] for the texts.
 pub fn ends_what_is_asked<'a>(name: &str, texts: &[&'a str], plain: &[&'a str]) -> Option<&'a str> {
-    if Words::of(name).refuse() {
+    ends_with_dangers(name, texts, plain, None)
+}
+
+/// Reuse the verdicts for this exact reading when a list is already being built.
+pub(crate) fn ends_with_dangers<'a>(
+    name: &str,
+    texts: &[&'a str],
+    plain: &[&'a str],
+    known: Option<&[&'a str]>,
+) -> Option<&'a str> {
+    let words = Words::of(name);
+    if words.refuse() {
         return asks_to_keep(texts, plain);
     }
-    if !ends_something(name) {
+    if !can_end(&words) {
         return None;
     }
-    let dangerous = dangerous_texts(texts, plain);
-    let only_leaves = only_leaves(name, &[plain, &dangerous].concat());
+    let computed;
+    let dangerous = match known {
+        Some(dangerous) => dangerous,
+        None => {
+            computed = dangerous_texts(texts, plain);
+            &computed
+        }
+    };
+    let only_leaves = only_leaves(name, &[plain, dangerous].concat());
     let asked = dangerous.first().copied().filter(|_| !only_leaves);
     asked.or_else(|| {
         let warning = plain.iter().copied().find(|text| warns(text))?;
@@ -957,6 +994,54 @@ pub fn is_vague(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perf_t1_danger_order_and_context() {
+        let texts = [
+            "Continue?",
+            "Cancel Subscription",
+            "Delete?",
+            "계속할까요?",
+            "Continue?",
+            "Ｄｅｌｅｔｅ?",
+            "취소",
+            "No",
+        ];
+        for mask in 0..(1 << texts.len()) {
+            let plain: Vec<_> = texts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &text)| (mask & (1 << i) != 0).then_some(text))
+                .collect();
+            let found = dangerous_texts(&texts, &plain);
+            let expected: Vec<_> = texts
+                .iter()
+                .copied()
+                .filter(|text| {
+                    let words = Words::of(text);
+                    let title = plain.contains(text)
+                        && is_short(text)
+                        && !text.trim_end().ends_with(['.', '!'])
+                        && words.speak_of(&ENDS)
+                        && words.are_risky();
+                    let has_risk = texts.iter().any(|t| is_risky(t))
+                        || plain
+                            .iter()
+                            .any(|t| is_short(t) && Words::of(t).speak_of(&ENDS));
+                    title
+                        || is_question(text)
+                            && (words.are_risky()
+                                || is_risky(text)
+                                || words.speak_of(&ENDS)
+                                || has_risk
+                                    && (words.have(&UNSURE)
+                                        || words.begin(&UNSURE_WORDS)
+                                        || words.contain(&UNSURE_KOREAN)))
+                })
+                .collect();
+            assert_eq!(found, expected);
+        }
+    }
 
     #[test]
     fn a_name_that_ends_something_counts_when_a_question_is_about_that() {
