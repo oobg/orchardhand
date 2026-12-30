@@ -4,7 +4,16 @@
 use super::VideoFrame;
 use crate::control::TapFrame;
 use rusty_h265::Decoder;
-use tokio::sync::{mpsc, watch};
+use std::sync::Arc;
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
+
+struct Sample {
+    data: Arc<[u8]>,
+    began: Instant,
+}
 
 /// A new receiver on each restart prevents a late decode from filling a gap.
 pub(in crate::control::iphone) type Current = watch::Receiver<Option<watch::Receiver<TapFrame>>>;
@@ -12,7 +21,7 @@ pub(in crate::control::iphone) type Current = watch::Receiver<Option<watch::Rece
 #[derive(Default)]
 pub(super) struct Decode {
     current: watch::Sender<Option<watch::Receiver<TapFrame>>>,
-    queue: Option<mpsc::Sender<VideoFrame>>,
+    queue: Option<mpsc::Sender<Sample>>,
     generation: u64,
 }
 
@@ -27,7 +36,7 @@ impl Decode {
         }
     }
 
-    pub(super) fn offer(&mut self, frame: &VideoFrame) -> bool {
+    pub(super) fn offer(&mut self, frame: &VideoFrame, began: Instant) -> bool {
         if self.queue.as_ref().is_some_and(mpsc::Sender::is_closed) {
             self.reset();
         }
@@ -41,7 +50,12 @@ impl Decode {
             tokio::task::spawn_blocking(move || decode(receive, publish, generation));
         }
         if let Some(queue) = &self.queue
-            && queue.try_send(frame.clone()).is_ok()
+            && queue
+                .try_send(Sample {
+                    data: frame.data.clone(),
+                    began,
+                })
+                .is_ok()
         {
             return true;
         }
@@ -50,11 +64,7 @@ impl Decode {
     }
 }
 
-fn decode(
-    mut frames: mpsc::Receiver<VideoFrame>,
-    latest: watch::Sender<TapFrame>,
-    generation: u64,
-) {
+fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, generation: u64) {
     let mut decoder = Decoder::new();
     decoder.max_luma_samples = 4096 * 2160;
     let mut start = None;
@@ -63,9 +73,13 @@ fn decode(
             return;
         }
         // Presentation order need not be packet order. Carry the receipt
-        // time through the decoder instead of dating a picture on output.
-        let origin = *start.get_or_insert(frame.came);
-        let pts = frame.came.duration_since(origin).as_nanos() as i64;
+        // of the earliest packet through the decoder. Fail closed if
+        // reordering would clamp an older sample to a later origin.
+        let origin = *start.get_or_insert(frame.began);
+        let Some(age) = frame.began.checked_duration_since(origin) else {
+            return;
+        };
+        let pts = age.as_nanos() as i64;
         if decoder.push_annexb(&frame.data, Some(pts)).is_err()
             || decoder.stats.errors != 0
             || decoder.stats.generated_refs != 0

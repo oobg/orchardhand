@@ -444,6 +444,7 @@ pub enum TapFrame {
     Unsupported,
     Missing,
     Current {
+        /// Earliest packet receipt, before reassembly and decoding.
         came: Instant,
         generation: u64,
         picture: Arc<rusty_h265::Picture>,
@@ -534,6 +535,10 @@ impl Interruption {
 }
 
 impl FrontRevision {
+    fn epoch(&self) -> (u64, u64, u64) {
+        (self.source, self.changes, self.foreground_events)
+    }
+
     // Even an identified departure cannot establish which app stayed.
     fn needs_first_list(&self) -> bool {
         self.provisional || (self.gaps != 0 && self.observed == 0)
@@ -791,8 +796,22 @@ impl FrontLog {
     // A direct question can disprove the listener but cannot publish news.
     // Before its first list, repeated answers about the same app are not
     // additional switches. Retain contradictory answers in the history.
+    #[cfg(test)]
     fn answered(&self, answer: Option<&Front>) {
+        self.answer_at(answer, self.revision().epoch()).unwrap();
+    }
+
+    // Compare and record under one lock. A direct answer can itself
+    // advance the epoch, so return the exact revision it established.
+    fn answer_at(
+        &self,
+        answer: Option<&Front>,
+        expected: (u64, u64, u64),
+    ) -> Option<FrontRevision> {
         let mut rev = self.0.lock().unwrap();
+        if rev.epoch() != expected {
+            return None;
+        }
         let latest = match rev.transitions.back() {
             Some((_, AppState::Foreground(front))) => Some(front),
             _ => None,
@@ -821,6 +840,7 @@ impl FrontLog {
                 rev.interrupt(Interruption::List);
             }
         }
+        Some(rev.clone())
     }
 
     /// Record a full list inside the watch write, including a return to the

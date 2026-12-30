@@ -428,6 +428,9 @@ impl IPhone {
         #[cfg(not(test))]
         let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
         let pending = self.accessibility.wait_for_open();
+        // A question issued without this listener cannot cover its events.
+        // Keep completed list timing for the listener's startup backoff.
+        self.front.new_generation();
         self.front.listener = Some(Listener::begin(
             async move {
                 pending.await?;
@@ -804,7 +807,7 @@ struct Got {
 const NEXT_QUESTION: Duration = Duration::from_secs(2);
 
 impl Questions {
-    async fn front(&mut self) -> Result<Front, Fault> {
+    async fn front(&mut self, epoch: &front::Epoch) -> Result<Front, Fault> {
         let asked = Instant::now();
         let keyboard_asked = KeyboardOrder::next();
         let service = Processes::rsd_service_name();
@@ -828,6 +831,8 @@ impl Questions {
             async { retried!(try_locked, &self.adapter, &self.rsd, &mut self.settings) },
         );
         let (list, locked) = (list?, locked?);
+        // Reject stale replies before updating either shared process cache.
+        epoch.check()?;
         if locked.is_none() {
             // Not `Unclear`, because an app may still be opened over that.
             return Err(Fault::Failed(
@@ -1449,6 +1454,7 @@ impl Device for IPhone {
 
     fn protect_apps(&mut self, apps: &[String]) {
         if self.keep_out.as_ref() != apps {
+            self.front.invalidate();
             self.keep_out = apps.into();
             if let Some(listener) = &self.front.listener {
                 listener.log.protect_apps(self.keep_out.clone());

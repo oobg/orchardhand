@@ -1343,8 +1343,7 @@ async fn reopening_from_monitored_home_uses_only_the_current_launch_history() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_monitored_arrival_before_launch_reply_starts_one_scan_without_a_list() {
+fn watched_launch() -> Shared {
     let phone = watched();
     telling(&phone);
     {
@@ -1358,21 +1357,85 @@ async fn a_monitored_arrival_before_launch_reply_starts_one_scan_without_a_list(
             tell(heard, p.front.clone());
             heard.log.reconciled();
         });
-        p.launch_reply_delay = Duration::from_millis(231);
-        p.front_delay = Duration::from_secs(1);
-        p.read_delay = Duration::from_millis(1597);
-        p.orientation_delay = Duration::from_millis(145);
         show_keys(&mut p);
     }
-    let began = Instant::now();
-    let report = start(&phone).tap_sequence(open_sum()).await;
-    let p = at(&phone);
-    assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
-    assert_eq!(
-        (p.tree_requests, p.questions, p.orientation_requests),
-        (1, 0, 1)
-    );
-    assert_eq!(p.times[0] - began, Duration::from_millis(231 + 1597 + 145));
+    phone
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watched_launch_and_protected_result_need_two_lists() {
+    for managed in [false, true] {
+        let phone = watched_launch();
+        {
+            let mut p = at(&phone);
+            p.launch_reply_delay = Duration::from_millis(231);
+            p.front_delay = Duration::from_secs(1);
+            p.read_delay = Duration::from_millis(1597);
+            p.orientation_delay = Duration::from_millis(145);
+            p.after_touches = Some((SUM.len(), write_display));
+        }
+        let how = keep_out(BANK);
+        let mut control = start(&phone);
+        if managed {
+            control = control.synchronizing(&how.reader, || Some(vec![BANK.into()]));
+        }
+        let began = Instant::now();
+        let report = control.tap_sequence(open_sum()).await;
+        {
+            let p = at(&phone);
+            assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
+            assert_eq!(
+                (p.tree_requests, p.questions, p.orientation_requests),
+                (1, 1, 1),
+                "managed={managed}"
+            );
+            assert_eq!(
+                p.times[0] - began,
+                Duration::from_millis(231 + 1597 + 145 + 1000)
+            );
+        }
+        let result = control
+            .read_tree(Read {
+                is_result: true,
+                quick: false,
+                ..how
+            })
+            .await
+            .unwrap();
+        assert!(result.complete);
+        let p = at(&phone);
+        assert_eq!((p.tree_requests, p.questions), (2, 2), "managed={managed}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_unmanaged_launch_rechecks_before_the_first_contact() {
+    for at_permit in [false, true] {
+        let phone = watched_launch();
+        let mut control = start(&phone);
+        fn switch(p: &mut Phone) {
+            p.lags = Some((
+                Front::App(BANK.into()),
+                Instant::now() + Duration::from_secs(5),
+            ));
+        }
+        if at_permit {
+            let phone = phone.clone();
+            control = control.asking_first(move || {
+                let mut p = at(&phone);
+                if p.orientation_requests != 0 {
+                    switch(&mut p);
+                }
+                Ok(())
+            });
+        } else {
+            at(&phone).during_orientation = Some(switch);
+        }
+        let report = control.tap_sequence(open_sum()).await;
+        let p = at(&phone);
+        assert!(p.downs.is_empty(), "{} taps: {report:?}", p.downs.len());
+        assert!(report.stopped.is_some());
+    }
 }
 
 fn launching_phone() -> Shared {
@@ -2881,6 +2944,65 @@ async fn a_delayed_notification_cannot_send_a_cached_clear_to_another_target() {
         sent.is_empty(),
         "unexpected (target, video, extra AX, first down): {sent:?}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_clear_rejects_a_picture_already_in_flight_during_a_switch() {
+    let ms = Duration::from_millis;
+    let mut sent = Vec::new();
+    for decoded in [65, 75, 85, 90, 95, 100] {
+        for case in [
+            "silent bank",
+            "silent lock",
+            "bank",
+            "lock",
+            "touch",
+            "return",
+            "layout",
+            "unclear",
+            "departure",
+        ] {
+            let (phone, control, tap) = delivered_clear(true).await;
+            let began = Instant::now();
+            {
+                let mut p = at(&phone);
+                p.video_until = Some(began - ms(50));
+                p.tap_frame = Some(old_picture);
+            }
+            let switch = async {
+                let received = began + ms(5);
+                sleep(ms(10)).await;
+                {
+                    let mut p = at(&phone);
+                    let heard = p.heard.as_ref().unwrap();
+                    let bank = Front::App(BANK.into());
+                    match case {
+                        "silent bank" => p.lags = Some((bank, began + ms(5000))),
+                        "silent lock" => p.lags = Some((Front::Locked, began + ms(5000))),
+                        "bank" => tell(heard, bank),
+                        "lock" => tell(heard, Front::Locked),
+                        "touch" => heard.log.changed(true),
+                        "return" => {
+                            tell(heard, bank);
+                            tell(heard, Front::App(CALC.into()));
+                            heard.log.reconciled();
+                        }
+                        "layout" => heard.log.changed(false),
+                        "unclear" => tell(heard, Front::Unclear("moving".into())),
+                        _ => heard.log.app_state(Front::App(CALC.into()), false, false),
+                    }
+                }
+                sleep(ms(decoded - 10)).await;
+                at(&phone).video_until = Some(received);
+            };
+            let (report, ()) = tokio::join!(control.tap_read(tap, clear_picker()), switch);
+            let p = at(&phone);
+            if !p.events.is_empty() || !p.downs.is_empty() || report.outcome != Outcome::NotSent {
+                sent.push((case, decoded, p.times.first().map(|at| *at - began)));
+            }
+        }
+    }
+    assert!(sent.is_empty(), "{} of 54 sent: {sent:?}", sent.len());
 }
 
 #[tokio::test(start_paused = true)]

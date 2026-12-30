@@ -324,6 +324,7 @@ impl<C: Connect> Worker<C> {
                 if let Some(events) = opening {
                     // No further launch exceptions, including during the
                     // permit callback and before the first actual down.
+                    self.verify_launch = !self.reader.managed && events.watched_origin();
                     self.pending_tap = Some(events);
                 }
                 let read = shown.began;

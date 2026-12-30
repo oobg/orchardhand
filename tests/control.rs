@@ -7200,6 +7200,17 @@ async fn a_key_goes_to_the_right_app_only_and_gives_the_keyboard_back() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn interrupted_home_rechecks_lock_even_with_an_unreconciled_heartbeat() {
+    let phone = phone();
+    telling_as(&phone, Front::App(APP.into()));
+    at(&phone).at_arm.push_back(|p| p.front = Front::Locked);
+    let result = start(&phone).go(Go::Home, vec![]).await;
+    let p = at(&phone);
+    assert!(p.events.is_empty(), "{:?}", p.events);
+    assert_eq!(result.outcome, Outcome::NotSent);
+}
+
+#[tokio::test(start_paused = true)]
 async fn monitored_home_uses_the_lock_service_and_stops_if_locked_during_arming() {
     for lock in [false, true] {
         let phone = phone();

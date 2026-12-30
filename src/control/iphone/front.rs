@@ -3,13 +3,19 @@
 //! security boundary, even if an earlier answer is still on the wire.
 
 use super::*;
-use futures_util::{FutureExt, future::WeakShared};
+use crate::control::FrontLog;
+use futures_util::{
+    FutureExt,
+    future::{BoxFuture, Shared, WeakShared},
+};
+use std::sync::atomic::AtomicU64;
 
 pub(super) struct FrontState {
     pub(super) listener: Option<Listener>,
     pub(super) questions: OneByOne<Questions>,
     pub(super) last_list: LastList,
     pending: Option<Flight>,
+    generation: Arc<AtomicU64>,
     recent: Arc<std::sync::Mutex<Option<Verified>>>,
 }
 
@@ -20,10 +26,69 @@ struct Verified {
     front: Front,
 }
 
+type Query = BoxFuture<'static, Result<(Front, Epoch), Fault>>;
+
 struct Flight {
-    answer: WeakShared<Asking>,
+    answer: WeakShared<Query>,
     sent: Arc<AtomicBool>,
-    revision: Option<(u64, u64)>,
+    revision: Option<Revision>,
+}
+
+// The connection can be reset without a running listener. While it is
+// live, also pin its monotonic change and foreground event counters.
+// A return to the original app cannot restore an earlier epoch.
+type Revision = (u64, u64, u64);
+
+fn revision(log: &FrontLog) -> Revision {
+    log.revision().epoch()
+}
+
+#[derive(Clone)]
+pub(super) struct Epoch {
+    generation: Arc<AtomicU64>,
+    started: u64,
+    log: Option<FrontLog>,
+    revision: Option<Revision>,
+    live: Option<Fronts>,
+}
+
+fn changed() -> Fault {
+    Fault::Failed("the foreground changed during the question".into())
+}
+
+// Either caller can drive the shared query to completion. Validate every
+// consumer, including the original caller if it resumes last.
+fn receive(query: Shared<Query>) -> Asking {
+    Box::pin(async move {
+        let (front, epoch) = query.await?;
+        epoch.check()?;
+        Ok(front)
+    })
+}
+
+impl Epoch {
+    fn new(generation: Arc<AtomicU64>, log: Option<FrontLog>, live: Option<Fronts>) -> Self {
+        Self {
+            started: generation.load(Ordering::Acquire),
+            generation,
+            revision: log.as_ref().map(revision),
+            log,
+            live,
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), Fault> {
+        if self.started != self.generation.load(Ordering::Acquire)
+            || self.revision != self.log.as_ref().map(revision)
+            || self
+                .live
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().is_err())
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
 }
 
 impl FrontState {
@@ -33,13 +98,19 @@ impl FrontState {
             last_list: questions.last_list.clone(),
             questions: OneByOne::new(questions, Pace::new(LIST_AGAIN, LIST_AGAIN_MOST)),
             pending: None,
+            generation: Arc::default(),
             recent: Arc::default(),
         }
     }
 
-    pub(super) fn invalidate(&mut self) {
+    pub(super) fn new_generation(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
         self.pending = None;
         self.recent = Arc::default();
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.new_generation();
         *self
             .last_list
             .lock()
@@ -69,16 +140,18 @@ impl FrontState {
     }
 
     pub(super) fn direct(&mut self) -> Asking {
-        let revision = self.listener.as_ref().map(|l| {
-            let r = l.revision();
-            (r.source, r.changes)
-        });
+        let mut epoch = Epoch::new(
+            self.generation.clone(),
+            self.listener.as_ref().map(|l| l.log.clone()),
+            self.listener.as_ref().and_then(Listener::heard),
+        );
+        let revision = epoch.revision;
         if let Some(flight) = &self.pending
             && flight.revision == revision
             && let Some(answer) = flight.answer.upgrade()
             && !flight.sent.load(Ordering::Acquire)
         {
-            return Box::pin(answer);
+            return receive(answer);
         }
 
         let questions = self.questions.clone();
@@ -86,14 +159,14 @@ impl FrontState {
         // finish late but can no longer populate this slot.
         self.recent = Arc::default();
         let recent = self.recent.clone();
-        let log = self.listener.as_ref().map(|l| l.log.clone());
+        let sample = epoch.clone();
         let after_end = self
             .listener
             .as_mut()
             .and_then(Listener::question_after_end);
         let sent = Arc::new(AtomicBool::new(false));
         let dispatch = sent.clone();
-        let query: Asking = Box::pin(async move {
+        let query: Query = Box::pin(async move {
             // Coalesce callers in the same turn and while waiting for the
             // previous DTX request. Never lend a pre-scan sample to a
             // post-scan check, or a pre-contact sample to delivery.
@@ -102,15 +175,20 @@ impl FrontState {
             let answer = questions
                 .ask(move |q| {
                     dispatch.store(true, Ordering::Release);
-                    Box::pin(q.front())
+                    Box::pin(async move { q.front(&sample).await })
                 })
                 .await;
-            if let Some(log) = log {
-                log.answered(answer.as_ref().ok());
-                let now = log.revision();
+            // The service runs on a separate task. Check again when
+            // publishing to callers and the listener after that handoff.
+            epoch.check()?;
+            if let (Some(log), Some(start)) = (&epoch.log, revision) {
+                let now = log
+                    .answer_at(answer.as_ref().ok(), start)
+                    .ok_or_else(changed)?;
+                epoch.revision = Some(now.epoch());
                 if let Ok(front @ (Front::App(_) | Front::Home)) = &answer
                     && let Some(layout) = now.screen
-                    && revision == Some((now.source, layout))
+                    && revision == Some((now.source, layout, now.foreground_events))
                     && !now.unclear
                     && !now.provisional
                     && now.last.as_deref() == Some(front)
@@ -126,7 +204,7 @@ impl FrontState {
             if let (Some(slot), Ok(front)) = (after_end, &answer) {
                 let _ = slot.set((asked, front.clone()));
             }
-            answer
+            answer.map(|front| (front, epoch))
         });
         let answer = query.shared();
         self.pending = answer.downgrade().map(|answer| Flight {
@@ -134,7 +212,7 @@ impl FrontState {
             sent,
             revision,
         });
-        Box::pin(answer)
+        receive(answer)
     }
 
     pub(super) async fn locked(&mut self) -> Result<bool, Fault> {
@@ -161,7 +239,10 @@ impl FrontState {
         let Some(check) = self.listener.as_ref().and_then(Listener::check) else {
             return self.direct();
         };
-        let log = self.listener.as_ref().unwrap().log.clone();
+        let listener = self.listener.as_ref().unwrap();
+        let log = listener.log.clone();
+        let live = listener.heard();
+        let generation = self.generation.clone();
         let questions = self.questions.clone();
         Box::pin(async move {
             if let Some(front) = check.await {
@@ -170,7 +251,10 @@ impl FrontState {
             // Never keep a screen across a missed beat, even if a direct
             // question later finds the same app.
             log.interrupted(crate::control::Interruption::Listener);
-            questions.ask(|q| Box::pin(q.front())).await
+            let epoch = Epoch::new(generation, Some(log), live);
+            questions
+                .ask(move |q| Box::pin(async move { q.front(&epoch).await }))
+                .await
         })
     }
 }

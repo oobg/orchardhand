@@ -370,21 +370,40 @@ impl<C: Connect> Worker<C> {
         if button.screen.frame.is_none() {
             return Ok(false);
         }
-        let after = Instant::now();
-        button.selected_at = Some(after);
-        // A quiet screen can take longer than 60 ms to supply a complete
-        // decoded frame. The wait grows, never the allowed age of a frame.
-        let until = after + PICTURE_AFTER;
-        while Instant::now() < until
-            && let Some(crate::control::TapFrame::Current { came, .. }) =
-                self.device.as_ref().map(Device::tap_frame)
-            && came <= after
-        {
-            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
-                .await?;
+        // A quiet stream can take 300 ms to start a new frame. Never give
+        // an in-flight picture that long to finish. Reset the lower bound
+        // every 60 ms even if the switch notification has not arrived.
+        const WINDOW: Duration = Duration::from_millis(60);
+        let selected = Instant::now();
+        let mut epoch = selected;
+        let until = selected + PICTURE_AFTER;
+        loop {
             self.check_prepared_view()?;
+            let now = Instant::now();
+            if now >= until {
+                return Ok(false);
+            }
+            while epoch + WINDOW <= now {
+                epoch += WINDOW;
+            }
+            let Some(crate::control::TapFrame::Current { came, .. }) =
+                self.device.as_ref().map(Device::tap_frame)
+            else {
+                return Ok(false);
+            };
+            if came > epoch {
+                // Keep this exact receive boundary through permission and down.
+                button.selected_at = Some(epoch);
+                return Ok(self.can_repeat(button));
+            }
+            if came > selected {
+                // A newly decoded frame from an expired interval cannot
+                // be rescued by waiting for another one on this map.
+                return Ok(false);
+            }
+            let left = (epoch + WINDOW).min(until).saturating_duration_since(now);
+            self.hold(NOTICE.min(left)).await?;
         }
-        Ok(self.can_repeat(button))
     }
 
     /// The listener can still say Calculator at both ends of an AX scan

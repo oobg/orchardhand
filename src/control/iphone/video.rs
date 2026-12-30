@@ -206,6 +206,7 @@ impl Reel {
             self.frame = Some(Frame {
                 timestamp: piece.timestamp,
                 made: piece.made,
+                began: piece.came,
                 came: piece.came,
                 is_whole,
                 units: Vec::new(),
@@ -215,6 +216,8 @@ impl Reel {
         }
         if let Some(frame) = &mut self.frame {
             frame.made = frame.made.min(piece.made);
+            // RTP packets may be reordered before assembly.
+            frame.began = frame.began.min(piece.came);
             frame.came = frame.came.max(piece.came);
             frame.is_whole &= frame.add(&piece.payload).is_some();
         }
@@ -260,7 +263,7 @@ impl Reel {
             came: frame.came,
         };
         if let Some(decoder) = &mut self.decoder
-            && !decoder.offer(&video)
+            && !decoder.offer(&video, frame.began)
         {
             self.wants_key = true;
         }
@@ -475,6 +478,8 @@ fn several(payload: &[u8]) -> Option<Vec<&[u8]>> {
 struct Frame {
     timestamp: u32,
     made: Option<Instant>,
+    /// Earliest receipt is the input boundary, even for a fragmented frame.
+    began: Instant,
     /// When its last packet came.
     came: Instant,
     is_whole: bool,
@@ -725,6 +730,11 @@ mod tests {
         for data in [light.as_slice(), dark.as_slice(), light.as_slice()] {
             for unit in rusty_h265::nal::split_annex_b(data) {
                 phone.sends(unit);
+                // The remaining packets can arrive after a switch. The
+                // tap sample must keep the first packet's receipt time.
+                if phone.now == first {
+                    phone.now += Duration::from_millis(90);
+                }
             }
             phone.next_frame();
         }

@@ -573,6 +573,8 @@ pub(super) struct Worker<C: Connect> {
     prepared_view: Option<snapshot::View>,
     // Veto only, while a batch tap has no prepared view.
     pending_tap: Option<batch::TapEvents>,
+    // Survives the row's preflight updates until the first actual down.
+    verify_launch: bool,
     // One AX check covers a run of points only until the listener reports a change.
     point_watch: Option<batch::TapEvents>,
     choice_watch: Option<ChoiceWatch>,
@@ -736,6 +738,7 @@ impl<C: Connect> Worker<C> {
             earliest_dump: None,
             prepared_view: None,
             pending_tap: None,
+            verify_launch: false,
             point_watch: None,
             choice_watch: None,
             sequence_end: None,
@@ -1316,6 +1319,7 @@ impl<C: Connect> Worker<C> {
         let sequence_end = self.sequence_end.take();
         self.prepared_view = None;
         self.pending_tap = None;
+        self.verify_launch = false;
         self.choice_watch = None;
         self.trust_events = false;
         if !matches!(job.ask, Ask::Front(_) | Ask::TapRead(..)) {
@@ -3796,6 +3800,11 @@ impl<C: Connect> Worker<C> {
         };
         last = last.on_phone(way);
         self.permitted()?;
+        // A launch notification can start a scan. An unmanaged caller
+        // lacks the independent root check, so sample once after permission.
+        if std::mem::take(&mut self.verify_launch) {
+            Box::pin(self.ask_for(expect)).await?;
+        }
         self.check_down(expect, &before)?;
 
         // select! may yield before polling either branch. Renew the permit only
@@ -5014,12 +5023,6 @@ impl<C: Connect> Worker<C> {
         // Check the lock independently even when the monitor is current.
         let watched = home.then(|| self.monitored_screen()).flatten();
         let before = if let Some(view) = &watched {
-            if ask!(self, self.limits.call, ask_lock()).map_err(Reason::Phone)? {
-                return Err(locked());
-            }
-            if self.monitored_screen().as_ref() != Some(view) {
-                return Err(Reason::Interrupted);
-            }
             self.saw(view.front.clone(), asked);
             view.front.clone()
         } else {
@@ -5033,7 +5036,7 @@ impl<C: Connect> Worker<C> {
         let front = match how {
             Leave::Recents => return self.recents().await,
             Leave::Home => {
-                self.push_home(hold).await?;
+                self.push_home(hold, watched.as_ref()).await?;
                 // Give an already active listener the opportunity to
                 // publish Home before queueing a list. A lock, departure
                 // or stalled monitor still goes through normal arrival.
@@ -5049,7 +5052,7 @@ impl<C: Connect> Worker<C> {
                 let front = self.arrive(&Front::Home, HOME_AGAIN).await?;
                 if front == before && front != Front::Home && front != Front::Hidden {
                     // The first press only closed the app switcher.
-                    self.push_home(hold).await?;
+                    self.push_home(hold, None).await?;
                     self.arrive(&Front::Home, self.limits.settle).await?
                 } else if matches!(front, Front::Home | Front::Hidden) {
                     front
@@ -5085,11 +5088,35 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Not as the second half of a double press.
-    async fn push_home(&mut self, time: Duration) -> Result<(), Reason> {
+    async fn push_home(
+        &mut self,
+        time: Duration,
+        watched: Option<&snapshot::View>,
+    ) -> Result<(), Reason> {
         if let Some(up) = self.home_up {
             self.hold(HOME_APART.saturating_sub(up.elapsed())).await?;
         }
-        self.push(Button::Home, time).await
+        let before = self.before_down();
+        self.permitted()?;
+        // A heartbeat can still name the old app after a lock. Check
+        // independently after arming, spacing and permission, also on retry.
+        let asked = Instant::now();
+        if ask!(self, self.limits.call, ask_lock()).map_err(Reason::Phone)? {
+            return Err(Reason::WrongApp {
+                expected: Expect::Home,
+                actual: Front::Locked,
+            });
+        }
+        self.go_on()?;
+        if asked.elapsed() > self.limits.fresh {
+            return Err(Reason::TooSlow);
+        }
+        let latest = self.device.as_ref().and_then(Device::front_revision);
+        self.check_dispatch(&before, latest.as_ref())?;
+        if watched.is_some() && self.monitored_screen().as_ref() != watched {
+            return Err(Reason::Interrupted);
+        }
+        self.push_permitted(Button::Home, time).await
     }
 
     async fn recents(&mut self) -> Result<Report, Reason> {
@@ -5099,7 +5126,7 @@ impl<C: Connect> Worker<C> {
         self.hides_switcher =
             !self.keep_out.is_empty() || self.switcher.is_some() && self.hides_switcher;
         self.switcher = self.front.as_ref().map(|(front, _)| front.clone());
-        let first = self.push_home(DOUBLE_PRESS_HOLD).await;
+        let first = self.push_home(DOUBLE_PRESS_HOLD, None).await;
         // Once anything may have gone out, it counts as open.
         if first.is_err() && !self.touched {
             (self.switcher, self.hides_switcher) = before;
@@ -5158,6 +5185,10 @@ impl<C: Connect> Worker<C> {
 
     async fn push(&mut self, button: Button, time: Duration) -> Result<(), Reason> {
         self.permitted()?;
+        self.push_permitted(button, time).await
+    }
+
+    async fn push_permitted(&mut self, button: Button, time: Duration) -> Result<(), Reason> {
         self.begin_input();
         let mut result = ask!(self, self.limits.event, button(button, true)).map_err(Reason::Phone);
         if result.is_ok() {
