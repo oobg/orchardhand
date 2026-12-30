@@ -107,6 +107,14 @@ impl<C: Connect> Worker<C> {
             };
             return self.end_step(batch, first, last, report);
         };
+        // Do not wait for foreground reconciliation on Stop or handover.
+        if result.is_err()
+            && let Err(reason) = self.finish_row_lift().await
+        {
+            // A late foreground answer cannot settle this contact.
+            watch.cut = watch.open.pop_back().map(|(step, _)| step);
+            result = Err(reason);
+        }
         // From here on, the steps are settled by their numbers.
         self.track = None;
         // An answer may already be waiting when the row stops.
@@ -139,7 +147,9 @@ impl<C: Connect> Worker<C> {
             } else {
                 After::Front
             };
-            match self.aftermath(&watch.expect, before.as_ref(), after).await {
+            let seen = self.aftermath(&watch.expect, before.as_ref(), after).await;
+            let released = self.finish_row_lift().await;
+            match seen.and_then(|seen| released.map(|()| seen)) {
                 // One tap may open another app, like any last input.
                 Ok(seen) if seen.front_changed == Some(false) || watch.open.len() == 1 => {
                     let alone = watch.open.pop_back().map(|(step, _)| step);
@@ -197,6 +207,20 @@ impl<C: Connect> Worker<C> {
                 }
             }
         }
+    }
+
+    /// A stopped row or a failed delivery check still owes an independent
+    /// reply. Keep the up for retry if the phone has gone away.
+    async fn finish_row_lift(&mut self) -> Result<(), Reason> {
+        if let Some(up) = self.row_lift.take()
+            && let Err(fault) = self.check_release().await
+        {
+            self.held.push(up);
+            self.lift_failures = 0;
+            self.lift_at = Instant::now() + self.limits.retry_first;
+            return Err(Reason::Phone(fault));
+        }
+        Ok(())
     }
 
     async fn quick_tap(
@@ -296,6 +320,7 @@ impl<C: Connect> Worker<C> {
                 TapPoint::Direct(point),
                 self.limits.tap_hold,
                 Some(&mut watched),
+                run.ground.is_some(),
             )
             .await
         {
@@ -561,6 +586,7 @@ impl<C: Connect> Worker<C> {
                 TapPoint::Direct(point),
                 self.limits.tap_hold,
                 Some(&mut watched),
+                false,
             )
             .await?;
             self.follow(watched, None);

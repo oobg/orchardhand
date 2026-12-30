@@ -268,8 +268,10 @@ pub trait Device: Send + 'static {
         let answer = self.ask_front();
         async move { answer.await.map(|front| front == Front::Locked) }
     }
-    /// Check connectivity when idle or after lift. A heartbeat can miss an
-    /// app switch. Use `ask_front` to authorize input or release content.
+    /// Check connectivity when idle or after lift. Request a fresh reply
+    /// even with a live listener, since this can confirm the last up in a
+    /// row of taps. A heartbeat can miss an app switch. Use `ask_front`
+    /// to authorize input or release content.
     fn confirm_front(&mut self) -> Asking {
         self.ask_front()
     }

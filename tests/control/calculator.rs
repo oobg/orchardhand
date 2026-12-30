@@ -1375,6 +1375,19 @@ async fn a_warm_calculator_batch_and_home_outlast_a_burst_of_notifications() {
     }
 }
 
+fn heartbeat(phone: &Shared) -> tokio::task::JoinHandle<()> {
+    let ms = Duration::from_millis;
+    let beat = phone.clone();
+    tokio::spawn(async move {
+        loop {
+            sleep(ms(250)).await;
+            at(&beat).heard.as_ref().unwrap().send_modify(|now| {
+                now.as_mut().unwrap().asked = Instant::now();
+            });
+        }
+    })
+}
+
 async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) {
     use orchardhand::cli::calls::{Calls, Measured};
 
@@ -1397,6 +1410,7 @@ async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) 
         tell(heard, Front::Home);
         heard.log.reconciled();
         p.launch_reply_delay = ms(242);
+        p.check_release_delay = ms(163);
         p.front_delay = ms(1030);
         p.arm_delay = ms(75);
         p.read_delay = ms(1597);
@@ -1405,15 +1419,7 @@ async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) 
     sleep(ms(1)).await;
     calls.clear();
     let began = Instant::now();
-    let beat = phone.clone();
-    let listener = tokio::spawn(async move {
-        loop {
-            sleep(ms(250)).await;
-            at(&beat).heard.as_ref().unwrap().send_modify(|now| {
-                now.as_mut().unwrap().asked = Instant::now();
-            });
-        }
-    });
+    let listener = heartbeat(&phone);
     // Like the AX listener, publish the change immediately but mark it
     // moving until 1.5 seconds after the last notification.
     let transition = |front: Front| async {
@@ -1447,15 +1453,26 @@ async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) 
         sleep(ms(242)).await;
         transition(Front::App(CALC.into())).await;
     };
-    let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), launch);
+    let timed = async {
+        let report = control.tap_sequence(open_sum()).await;
+        (report, began.elapsed())
+    };
+    let ((report, elapsed), ()) = tokio::join!(timed, launch);
+    let first = calls
+        .since(began)
+        .into_iter()
+        .find(|c| c.call == "read elements")
+        .unwrap();
+    assert_eq!(first.at_ms, 242 + 300);
     assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
+    assert!(elapsed - (at(&phone).times[0] - began) <= ms(1100));
+    assert!(at(&phone).release_checks.is_empty());
     assert!(report.done.iter().all(|step| step.outcome == Outcome::Sent));
     {
         let mut p = at(&phone);
         check_sum(&p);
         assert_eq!(p.questions, 1, "{:?}", calls.since(began));
         p.ask_lock_delay = ms(391);
-        p.check_release_delay = ms(163);
         // A live listener can still be settling when the next command starts.
         let heard = p.heard.as_ref().unwrap();
         heard.log.app_state(p.front.clone(), true, false);
@@ -1474,7 +1491,15 @@ async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) 
         sleep(ms(391 + 200 + 163)).await;
         transition(Front::Home).await;
     };
-    let (report, ()) = tokio::join!(control.go(Go::Home, vec![]), home);
+    let timed = async {
+        let report = control.go(Go::Home, vec![]).await;
+        (report, began.elapsed())
+    };
+    let ((report, elapsed), ()) = tokio::join!(timed, home);
+    assert!(
+        elapsed <= ms(500 + 391 + 200 + 163 + 300 + 250),
+        "{elapsed:?}"
+    );
     assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
     assert_eq!(report.front, Some(Front::Home));
     let calls = calls.since(began);
@@ -1497,6 +1522,138 @@ async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) 
         ]
     );
     listener.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stale_app_or_home_heartbeat_cannot_authorize_home_while_locked() {
+    for front in [Front::Home, Front::App(CALC.into())] {
+        for reconciled in [false, true] {
+            let phone = phone();
+            telling_as(&phone, front.clone());
+            {
+                let mut p = at(&phone);
+                p.front = front.clone();
+                if reconciled {
+                    p.heard.as_ref().unwrap().log.reconciled();
+                }
+                p.at_arm.push_back(|p| p.front = Front::Locked);
+            }
+            let report = start(&phone).go(Go::Home, vec![]).await;
+            assert_eq!(report.outcome, Outcome::NotSent, "{front:?} {reconciled}");
+            assert!(at(&phone).events.is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconciled_home_does_not_need_another_transition() {
+    let phone = watched_launch();
+    let ms = Duration::from_millis;
+    at(&phone).check_release_delay = ms(171);
+    let began = Instant::now();
+    let report = start(&phone).go(Go::Home, vec![]).await;
+    assert_eq!(report.front, Some(Front::Home));
+    assert_eq!(began.elapsed(), ms(200 + 171));
+    let p = at(&phone);
+    assert_eq!(p.questions, 0);
+    assert_eq!(p.release_checks, [2]);
+    assert_eq!(p.lock_checks, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn taking_over_between_row_taps_still_needs_a_reply_after_lift() {
+    for stalled in [false, true] {
+        let (phone, control, how) = keypad().await;
+        at(&phone).release_stalled = stalled;
+        let take = async {
+            let began = Instant::now();
+            while at(&phone).events.len() < 2 {
+                assert!(began.elapsed() < Duration::from_secs(5));
+                sleep(Duration::from_millis(5)).await;
+            }
+            control.hand_over("taken_over").await
+        };
+        let (report, hand) = tokio::join!(sequence(&control, how, true), take);
+        assert!(report.stopped.is_some());
+        assert_eq!(hand.lifted, !stalled);
+        if stalled {
+            assert_eq!(report.stopped.unwrap().report.outcome, Outcome::Unknown);
+        }
+        let p = at(&phone);
+        assert_eq!(p.events, [Event::Down, Event::Up]);
+        assert_eq!(p.release_checks, [2]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_managed_launch_can_start_ax_during_motion_and_keep_the_checked_root() {
+    let ms = Duration::from_millis;
+    for protected in [false, true] {
+        let phone = watched();
+        let mut how = keep_out(BANK);
+        let mut batch = open_sum();
+        if !protected {
+            how.keep_out.clear();
+            batch.keep_out.clear();
+        }
+        let keep = how.keep_out.clone();
+        let control = start(&phone).synchronizing(&how.reader, move || Some(keep.clone()));
+        {
+            let mut p = at(&phone);
+            p.heard = Some(Publisher::default());
+            p.front = Front::Home;
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, Front::Home);
+            heard.log.reconciled();
+            show_keys(&mut p);
+            p.launch_reply_delay = ms(231);
+            p.read_delay = ms(1582);
+            p.front_delay = ms(1059);
+            p.orientation_delay = ms(124);
+            p.check_release_delay = ms(163);
+            p.after_touches = Some((SUM.len(), write_display));
+        }
+        let began = Instant::now();
+        let listener = async {
+            sleep(ms(231 + 200)).await;
+            {
+                let p = at(&phone);
+                let heard = p.heard.as_ref().unwrap();
+                heard.log.app_state(p.front.clone(), true, false);
+                publish_front(heard, p.front.clone(), FrontLog::record_cached);
+                heard.send_modify(|h| h.as_mut().unwrap().moving_since = Some(Instant::now()));
+            }
+            // An independent list reconciles the listener while the
+            // post-dump foreground check is in flight.
+            sleep(ms(2500)).await;
+            let p = at(&phone);
+            assert_eq!((p.tree_requests, p.questions), (1, 1));
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, p.front.clone());
+            heard.log.reconciled();
+        };
+        let beat = heartbeat(&phone);
+        let (report, ()) = tokio::join!(control.tap_sequence(batch), listener);
+        assert_eq!(report.done.len(), 11, "{report:?}");
+        {
+            let p = at(&phone);
+            assert_eq!(p.times[0] - began, ms(231 + 200 + 1582 + 1059 + 124));
+            assert!(p.release_checks.is_empty());
+            assert_eq!(p.questions, 1);
+        }
+        control
+            .read_tree(Read {
+                quick: false,
+                is_result: true,
+                ..how
+            })
+            .await
+            .unwrap();
+        let p = at(&phone);
+        beat.abort();
+        assert_eq!(p.questions, 1 + usize::from(protected));
+        assert_eq!(p.lock_checks, usize::from(!protected));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -2046,6 +2203,7 @@ async fn interrupted_keypads_stop_before_the_next_down() {
             at(&phone).after_touches = Some((1, change));
             let report = sequence(&control, how, batch).await;
             assert!(report.stopped.is_some(), "case {case}, batch {batch}");
+            assert_eq!(at(&phone).release_checks, [2]);
             assert_eq!(
                 at(&phone).events,
                 [Event::Down, Event::Up],

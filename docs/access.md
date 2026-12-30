@@ -171,9 +171,11 @@ turn off Tailscale on the iPhone.
 3. `ohand` tries to stop the running input and lift the finger or key. Part of the input may have arrived.
 4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
-After lifting a finger, releasing a button or finishing a run of keys, `ohand` asks the iPhone for its lock state
-and waits up to one second for a fresh reply. Either lock state confirms that the connection works.
-The reply cannot show which keys or touches iOS still sees.
+After lifting a finger, releasing a button or finishing a run of keys, `ohand` checks that the iPhone
+still answers. For a row of taps on one screen, the app monitor can supply that reply after the last lift.
+When you take control between taps, `ohand` asks for the lock state and waits up to one second for a fresh
+reply. Either lock state confirms that the connection works. The reply cannot show which keys or touches
+iOS still sees.
 
 If a report failed to go out or the iPhone did not answer, restart the iPhone or look at its screen.
 Something may still be pressed. The same goes when `ohand` was killed during an input. `ohand take` keeps failing like this, also after a

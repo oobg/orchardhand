@@ -322,6 +322,16 @@ impl<C: Connect> Worker<C> {
                     || self.may_go(&shown, readings))
             {
                 if let Some(events) = opening {
+                    // If the listener adopted the independent closing list
+                    // after AX returned, bind this checked root to that same
+                    // launch generation. A result must still match it.
+                    if self.reader.managed
+                        && events.watched_origin()
+                        && let Some(view) = &self.prepared_view
+                    {
+                        self.app_label =
+                            Some((view.source, view.app_changes, shown.tree.app_mark()));
+                    }
                     // No further launch exceptions, including during the
                     // permit callback and before the first actual down.
                     self.verify_launch = !self.reader.managed && events.watched_origin();
