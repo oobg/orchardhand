@@ -1586,74 +1586,109 @@ async fn taking_over_between_row_taps_still_needs_a_reply_after_lift() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_managed_launch_can_start_ax_during_motion_and_keep_the_checked_root() {
-    let ms = Duration::from_millis;
+async fn a_managed_launch_can_start_ax_during_motion_but_must_check_a_late_root() {
     for protected in [false, true] {
-        let phone = watched();
-        let mut how = keep_out(BANK);
-        let mut batch = open_sum();
-        if !protected {
-            how.keep_out.clear();
-            batch.keep_out.clear();
+        for motion_ms in [1500, 2500] {
+            let result = late_launch_result(protected, motion_ms, None).await;
+            assert!(result.unwrap().complete);
         }
-        let keep = how.keep_out.clone();
-        let control = start(&phone).synchronizing(&how.reader, move || Some(keep.clone()));
-        {
-            let mut p = at(&phone);
-            p.heard = Some(Publisher::default());
-            p.front = Front::Home;
-            let heard = p.heard.as_ref().unwrap();
-            tell(heard, Front::Home);
-            heard.log.reconciled();
-            show_keys(&mut p);
-            p.launch_reply_delay = ms(231);
-            p.read_delay = ms(1582);
-            p.front_delay = ms(1059);
-            p.orientation_delay = ms(124);
-            p.check_release_delay = ms(163);
-            p.after_touches = Some((SUM.len(), write_display));
-        }
-        let began = Instant::now();
-        let listener = async {
-            sleep(ms(231 + 200)).await;
-            {
-                let p = at(&phone);
-                let heard = p.heard.as_ref().unwrap();
-                heard.log.app_state(p.front.clone(), true, false);
-                publish_front(heard, p.front.clone(), FrontLog::record_cached);
-                heard.send_modify(|h| h.as_mut().unwrap().moving_since = Some(Instant::now()));
-            }
-            // An independent list reconciles the listener while the
-            // post-dump foreground check is in flight.
-            sleep(ms(2500)).await;
-            let p = at(&phone);
-            assert_eq!((p.tree_requests, p.questions), (1, 1));
-            let heard = p.heard.as_ref().unwrap();
-            tell(heard, p.front.clone());
-            heard.log.reconciled();
-        };
-        let beat = heartbeat(&phone);
-        let (report, ()) = tokio::join!(control.tap_sequence(batch), listener);
-        assert_eq!(report.done.len(), 11, "{report:?}");
-        {
-            let p = at(&phone);
-            assert_eq!(p.times[0] - began, ms(231 + 200 + 1582 + 1059 + 124));
-            assert!(p.release_checks.is_empty());
-            assert_eq!(p.questions, 1);
-        }
-        control
-            .read_tree(Read {
-                quick: false,
-                is_result: true,
-                ..how
-            })
-            .await
-            .unwrap();
-        let p = at(&phone);
-        beat.abort();
-        assert_eq!(p.questions, 1 + usize::from(protected));
-        assert_eq!(p.lock_checks, usize::from(!protected));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_launch_root_cannot_hide_a_silent_switch_to_another_bundle_with_the_same_name() {
+    fn switch(p: &mut Phone) {
+        // Only the direct process list sees this switch. Neither
+        // the listener nor the AX display name changes.
+        p.front = Front::App(APP.into());
+        let tree = tree_of(p);
+        assert_eq!(tree.app_name.as_deref(), Some("Calculator"));
+        tree.elements.last_mut().unwrap().identifier = Some("other app text".into());
+    }
+    let result = late_launch_result(false, 1500, Some(switch)).await;
+    assert!(matches!(result, Err(Unread::Refused(Reason::ScreenMoved))));
+}
+
+async fn late_launch_result(
+    protected: bool,
+    motion_ms: u64,
+    during_result: Option<Then>,
+) -> Result<Tree, Unread> {
+    let ms = Duration::from_millis;
+    let phone = watched();
+    let mut how = keep_out(BANK);
+    let mut batch = open_sum();
+    if !protected {
+        how.keep_out.clear();
+        batch.keep_out.clear();
+    }
+    let keep = how.keep_out.clone();
+    let control = start(&phone).synchronizing(&how.reader, move || Some(keep.clone()));
+    {
+        let mut p = at(&phone);
+        p.heard = Some(Publisher::default());
+        p.front = Front::Home;
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, Front::Home);
+        heard.log.reconciled();
+        show_keys(&mut p);
+        p.launch_reply_delay = ms(231);
+        p.read_delay = ms(1582);
+        p.front_delay = ms(1059);
+        p.orientation_delay = ms(124);
+        p.check_release_delay = ms(163);
+        p.after_touches = Some((SUM.len(), write_display));
+    }
+    let began = Instant::now();
+    let listener = async {
+        sleep(ms(231 + 200)).await;
+        {
+            let p = at(&phone);
+            let heard = p.heard.as_ref().unwrap();
+            heard.log.app_state(p.front.clone(), true, false);
+            publish_front(heard, p.front.clone(), FrontLog::record_cached);
+            heard.send_modify(|h| h.as_mut().unwrap().moving_since = Some(Instant::now()));
+        }
+        // Motion may clear before AX returns. The process list only
+        // reconciles during the independent closing check.
+        sleep(ms(motion_ms)).await;
+        if motion_ms < 2500 {
+            at(&phone).heard.as_ref().unwrap().send_modify(|h| {
+                h.as_mut().unwrap().moving_since = None;
+            });
+            sleep(ms(2500 - motion_ms)).await;
+        }
+        let p = at(&phone);
+        assert_eq!((p.tree_requests, p.questions), (1, 1));
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, p.front.clone());
+        heard.log.reconciled();
+    };
+    let beat = heartbeat(&phone);
+    let (report, ()) = tokio::join!(control.tap_sequence(batch), listener);
+    assert_eq!(report.done.len(), 11, "{report:?}");
+    {
+        let p = at(&phone);
+        assert_eq!(p.times[0] - began, ms(231 + 200 + 1582 + 1059 + 124));
+        assert!(p.release_checks.is_empty());
+        assert_eq!(p.questions, 1);
+    }
+    at(&phone).during_tree = during_result;
+    let result = control
+        .read_tree(Read {
+            quick: false,
+            is_result: true,
+            ..how
+        })
+        .await;
+    beat.abort();
+    let p = at(&phone);
+    assert_eq!(
+        (p.tree_requests, p.questions, p.lock_checks),
+        (2, 2, 0),
+        "result: {result:?}"
+    );
+    result
 }
 
 #[tokio::test(start_paused = true)]

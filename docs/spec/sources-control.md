@@ -602,8 +602,8 @@ and key positions at the end and reports an uncertain result if they differ. A t
 For the initial keypad scan, a managed reader needs an independent closing list when the monitor
 has no trusted AX root yet. A question before the scan cannot detect an unreported switch during it.
 Once the reader knows the root, the same reconciled monitor can cover a quick scan on its own.
-When the listener finishes reconciling during the closing query or orientation check, the worker
-retains the checked root for the same launch generation.
+If the listener reconciles only after the keypad scan, the result still needs its own closing
+process list even without exclusions. Two bundles can share the same AX display name.
 
 For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
 opening app check. A direct question closes the scan under protection rules. Only with no excluded
