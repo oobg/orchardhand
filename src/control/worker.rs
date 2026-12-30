@@ -928,7 +928,7 @@ impl<C: Connect> Worker<C> {
         while let Some(&event) = self.held.last() {
             let input = match event {
                 Event::Touch(_) => Input::Touch,
-                Event::Key(_) => Input::Keys,
+                Event::Key(_) | Event::KeysUp => Input::Keys,
                 Event::Button(_) => Input::Buttons,
             };
             self.armed_at = Some(Instant::now());
@@ -957,6 +957,7 @@ impl<C: Connect> Worker<C> {
         match event {
             Event::Touch(t) => call!(self, self.limits.event, touch(t)),
             Event::Key(k) => call!(self, self.limits.event, key(k, false)),
+            Event::KeysUp => call!(self, self.limits.event, keys(&[])),
             Event::Button(b) => call!(self, self.limits.event, button(b, false)),
         }
     }
@@ -964,7 +965,7 @@ impl<C: Connect> Worker<C> {
     async fn check_release(&mut self) -> Result<(), Fault> {
         // An up report has no reply of its own. Keep checking even on Stop.
         let limit = self.limits.event.min(Duration::from_secs(1));
-        call!(self, limit, confirm_release()).map(|_| ())
+        call!(self, limit, confirm_release())
     }
 
     fn pause_after(&self, failures: u32) -> Duration {
@@ -5942,6 +5943,7 @@ enum Leave {
 enum Event {
     Touch(Touch),
     Key(u8),
+    KeysUp,
     Button(Button),
 }
 

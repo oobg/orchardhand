@@ -656,6 +656,17 @@ impl Connect for Fake {
 }
 
 impl Device for Fake {
+    async fn confirm_release(&mut self) -> Result<(), Fault> {
+        // Silence stalls the action itself. The separate lock query can
+        // still answer after an interrupted action, unless the lift failed.
+        let trouble = self.state().trouble;
+        match trouble {
+            Trouble::Unreachable => Err(Fault::Lost("the connection was lost".into())),
+            Trouble::Lift => std::future::pending().await,
+            _ => Ok(()),
+        }
+    }
+
     fn ask_power(&mut self) -> Powering {
         let power = self.state().power;
         Box::pin(async move { power })

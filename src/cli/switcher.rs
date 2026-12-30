@@ -600,9 +600,9 @@ impl<D: Device> Device for Watched<D> {
         self.front_call(true)
     }
 
-    fn confirm_release(&mut self) -> Asking {
+    async fn confirm_release(&mut self) -> Result<(), Fault> {
         // A reply proves connectivity only. It cannot establish which app arrived.
-        self.inner.confirm_release()
+        self.inner.confirm_release().await
     }
 
     fn ask_power(&mut self) -> Powering {

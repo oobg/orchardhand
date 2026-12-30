@@ -678,15 +678,17 @@ impl Page {
 }
 
 impl Device for Line {
-    fn confirm_release(&mut self) -> Asking {
-        let mut p = at(&self.0);
-        let events = p.events.len();
-        p.release_checks.push(events);
-        if p.release_stalled {
-            return Box::pin(std::future::pending());
+    async fn confirm_release(&mut self) -> Result<(), Fault> {
+        let stalled = {
+            let mut p = at(&self.0);
+            let events = p.events.len();
+            p.release_checks.push(events);
+            p.release_stalled
+        };
+        if stalled {
+            return std::future::pending().await;
         }
-        let front = p.front.clone();
-        Box::pin(async move { Ok(front) })
+        Ok(())
     }
 
     fn confirm_front(&mut self) -> Asking {
@@ -5111,6 +5113,29 @@ async fn a_touch_without_an_answer_does_not_delay_stopping_or_leaving() {
             assert!(began.elapsed() < Duration::from_millis(100));
         }
         assert_eq!(at(&phone).events, [Event::Up]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_written_key_up_needs_a_reply_before_handing_over() {
+    for stalled in [false, true] {
+        let phone = phone();
+        let control = start(&phone);
+        at(&phone).release_stalled = stalled;
+        let report = control.press_key(key(Key::Down)).await;
+        assert_eq!(
+            at(&phone).events,
+            [Event::Key(0x51, true), Event::Key(0x51, false)]
+        );
+        assert_eq!(at(&phone).release_checks, [2]);
+        assert_eq!(report.reason, stalled.then_some(Reason::Phone(Fault::Slow)));
+        assert_eq!(control.hand_over("taken_over").await.lifted, !stalled);
+        if stalled {
+            at(&phone).release_stalled = false;
+            sleep(Duration::from_secs(5)).await;
+            assert!(control.stop().await);
+            assert_eq!(at(&phone).release_checks, [2, 2]);
+        }
     }
 }
 

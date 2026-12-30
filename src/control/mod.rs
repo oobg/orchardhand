@@ -260,8 +260,9 @@ pub trait Device: Send + 'static {
     }
     /// Wait for a fresh reply after sending the last up report. This checks
     /// connectivity, not the physical state of a finger or key.
-    fn confirm_release(&mut self) -> Asking {
-        self.confirm_front()
+    fn confirm_release(&mut self) -> impl Future<Output = Result<(), Fault>> + Send {
+        let reply = self.confirm_front();
+        async move { reply.await.map(|_| ()) }
     }
     /// Start asking for the battery. It never fails, because nothing depends on it,
     /// and what the phone does not say stays unknown.

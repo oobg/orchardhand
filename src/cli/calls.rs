@@ -162,13 +162,9 @@ impl<D: Device> Device for Measured<D> {
         self.front_call(true)
     }
 
-    fn confirm_release(&mut self) -> Asking {
-        let running = self.calls.begin("check release");
-        let answer = self.inner.confirm_release();
-        Box::pin(async move {
-            let _running = running;
-            answer.await
-        })
+    async fn confirm_release(&mut self) -> Result<(), Fault> {
+        let _running = self.calls.begin("check release");
+        self.inner.confirm_release().await
     }
 
     fn ask_power(&mut self) -> Powering {
