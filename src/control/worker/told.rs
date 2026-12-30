@@ -184,6 +184,43 @@ impl<C: Connect> Worker<C> {
         fronts.is_some_and(|fronts| fronts.has_changed().is_ok() && fronts.borrow().is_none())
     }
 
+    /// After launch or Home, allow one short interval for the origin to
+    /// leave. Once moving, wait for the listener to finish the burst while
+    /// its beats stay fresh. This supplies no evidence for the next input.
+    pub(super) async fn wait_for_transition(
+        &mut self,
+        origin: Option<&Front>,
+        until: Instant,
+    ) -> Result<(), Reason> {
+        let Some(mut channel) = self.device.as_mut().and_then(Device::fronts) else {
+            return Ok(());
+        };
+        let until = until.min(self.deadline);
+        let grace = until.min(Instant::now() + APP_KNOWN);
+        let baseline = until.min(Instant::now() + self.limits.fresh);
+        loop {
+            let latest = channel.borrow_and_update().clone();
+            let stop = match latest {
+                Some(h) if h.front == Front::Locked => break,
+                Some(h) if h.moving_since.is_some() => until.min(h.asked + self.limits.unseen),
+                Some(h) if Some(&h.front) == origin => grace.min(h.asked + self.limits.unseen),
+                // An active AX channel may still be getting its first list
+                // over the same serialized service a direct check would use.
+                None if self.requires_direct() => baseline,
+                _ => break,
+            };
+            if Instant::now() >= stop {
+                break;
+            }
+            tokio::select! {
+                () = over(self.turn.clone(), self.closing.clone()) => break,
+                () = sleep_until(stop) => break,
+                next = channel.changed() => if next.is_err() { break },
+            }
+        }
+        self.still_wanted()
+    }
+
     /// Since when nothing on the screen has moved. `None` while it moves, and when
     /// nobody can tell.
     fn still_since(&mut self) -> Option<Instant> {
@@ -407,5 +444,116 @@ impl<C: Connect> Worker<C> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+use crate::control::iphone::synthetic::{CALC, Phone};
+
+#[cfg(test)]
+async fn monitored_input(mut phone: Phone) -> Worker<Phone> {
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    device.resume_screen_events();
+    device
+        .fronts()
+        .unwrap()
+        .wait_for(Option::is_some)
+        .await
+        .unwrap();
+    let mut worker = Worker::new(
+        phone,
+        Limits::default(),
+        watch::Sender::new(Link::Connecting),
+        watch::channel(false).1,
+        Arc::new(Mutex::new(true)),
+        Arc::new(Hub::new()),
+    );
+    worker.device = Some(device);
+    worker.deadline = Instant::now() + Duration::from_secs(10);
+    sleep(Duration::from_millis(1)).await;
+    worker.begin_input();
+    worker
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_foreground_notification_cannot_hide_a_lost_tunnel_on_retry() {
+    let ms = Duration::from_millis;
+    let phone = Phone::new(None);
+    let mut worker = monitored_input(phone.clone()).await;
+    // Losing the reused socket and its replacement yields Slow. The worker's
+    // retry then loses the entire tunnel just after the listener settles.
+    phone.drop_lists_after([ms(100), ms(100), ms(2054)]);
+    let began = Instant::now();
+    let cut = async {
+        sleep(ms(600)).await;
+        assert_eq!(phone.counts().asks, 2);
+        assert_eq!(phone.counts().lists, 4);
+        phone.answer_calculator();
+        phone.change(3, CALC, 8);
+        tokio::time::sleep_until(began + ms(2250)).await;
+        phone.disconnect();
+    };
+    let expect = Expect::App(CALC.into());
+    let (result, ()) = tokio::join!(worker.aftermath(&expect, None, After::Front), cut);
+    let report = worker.conclude(result);
+    assert_eq!(
+        report.outcome,
+        Outcome::Unknown,
+        "{:?} {report:?}",
+        began.elapsed()
+    );
+    assert!(
+        matches!(report.reason, Some(Reason::Phone(Fault::Lost(_)))),
+        "{report:?}"
+    );
+    assert_eq!(began.elapsed(), ms(2254));
+    assert_eq!(phone.counts().asks, 2);
+    assert!(worker.device.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_questions_cross_successive_foreground_notifications() {
+    let ms = Duration::from_millis;
+    for home in [false, true] {
+        // The last case keeps moving past the settling deadline.
+        for count in [2, 3, 4, 6] {
+            let phone = Phone::new(home.then_some(CALC));
+            let mut worker = monitored_input(phone.clone()).await;
+            phone.delay_lists(ms(1030));
+            let events = async {
+                sleep(ms(300)).await;
+                assert_eq!(phone.counts().asks, 1);
+                for i in 0..count {
+                    if home {
+                        phone.answer_home();
+                        phone.change(3, CALC, 4);
+                    } else {
+                        phone.answer_calculator();
+                        phone.change(3, CALC, 8);
+                    }
+                    if i + 1 < count {
+                        sleep(ms(1000)).await;
+                    }
+                }
+            };
+            let began = Instant::now();
+            let observe = async { (worker.confirm().await, began.elapsed()) };
+            let ((answer, elapsed), ()) = tokio::join!(observe, events);
+            let expected = if count == 6 {
+                assert_eq!(elapsed, worker.limits.settle);
+                Err(Reason::Interrupted)
+            } else if home {
+                Ok(Front::Home)
+            } else {
+                Ok(Front::App(CALC.into()))
+            };
+            assert_eq!(answer, expected, "home={home}, count={count}");
+            assert_eq!(
+                phone.counts().asks,
+                1,
+                "no list during the rest of the burst"
+            );
+            worker.device.as_mut().unwrap().release().await;
+        }
     }
 }

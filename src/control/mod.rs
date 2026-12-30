@@ -126,6 +126,8 @@ pub enum Fault {
     Slow,
     /// This call failed. The connection itself is fine.
     Failed(String),
+    /// The foreground observation was invalidated before delivery.
+    ForegroundChanged,
     /// This device cannot do that at all.
     Unsupported,
 }
@@ -136,6 +138,7 @@ impl fmt::Display for Fault {
             Self::Lost(why) => write!(f, "the connection was lost: {why}"),
             Self::Slow => write!(f, "the iPhone did not answer in time"),
             Self::Failed(why) => write!(f, "{why}"),
+            Self::ForegroundChanged => write!(f, "the foreground changed during the question"),
             Self::Unsupported => write!(f, "this connection cannot do that"),
         }
     }

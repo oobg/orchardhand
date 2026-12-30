@@ -97,6 +97,8 @@ struct Phone {
     monitor_delay: Duration,
     release_checks: Vec<usize>,
     release_stalled: bool,
+    check_release_delay: Duration,
+    ask_lock_delay: Duration,
     /// The phone tells on its own what is in front.
     heard: Option<Publisher>,
     revision_delay: Option<Duration>,
@@ -681,18 +683,25 @@ impl Page {
 
 impl Device for Line {
     async fn ask_lock(&mut self) -> Result<bool, Fault> {
+        let delay = at(&self.0).ask_lock_delay;
+        if !delay.is_zero() {
+            sleep(delay).await;
+        }
         let mut p = at(&self.0);
         p.lock_checks += 1;
         Ok(p.front == Front::Locked)
     }
 
     async fn confirm_release(&mut self) -> Result<(), Fault> {
-        let stalled = {
+        let (stalled, delay) = {
             let mut p = at(&self.0);
             let events = p.events.len();
             p.release_checks.push(events);
-            p.release_stalled
+            (p.release_stalled, p.check_release_delay)
         };
+        if !delay.is_zero() {
+            sleep(delay).await;
+        }
         if stalled {
             return std::future::pending().await;
         }
@@ -1204,6 +1213,8 @@ fn phone() -> Shared {
         monitor_checks: 0,
         release_checks: Vec::new(),
         release_stalled: false,
+        check_release_delay: Duration::ZERO,
+        ask_lock_delay: Duration::ZERO,
         monitor_delay: Duration::from_millis(50),
         heard: None,
         revision_delay: None,

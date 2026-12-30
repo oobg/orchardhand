@@ -540,8 +540,10 @@ a heartbeat preceded the data, there was no earlier publication or gap, the gene
 and the same app is in front.
 
 When a reconciled listener covers the launch origin, the worker gives a foreground notification
-up to 100 ms after the launch reply to arrive. A positive arrival on that same channel can start
-the first keypad scan immediately. It must account for the entire transition and match the live
+up to 500 ms after the launch reply to arrive. While the listener reports a transition and its
+heartbeats stay fresh, the worker waits for the burst to settle within the five-second settling
+window. A positive arrival on that same channel can start the first keypad scan. It must
+account for the entire transition and match the live
 publication. A pending process list cannot authorize a tap. Without a reconciled view or a trusted
 root the managed reader still checks the app independently after the scan. An unmanaged
 row starting from a watched origin asks independently after permission, before its first down.
@@ -623,14 +625,19 @@ for the same dispatch share a request. The connection generation and listener co
 still match before updating the process cache and publishing the response. Both waiters check
 again when they consume the answer, including one that resumes late. A listener replacement,
 touch, lock, unresolved event or foreground change invalidates earlier samples.
+An invalidated answer is discarded. When confirming an action, the worker can observe again
+within the settling window without using the single retry for a service failure. This does
+not retry the action or relax any direct check before input.
 After dispatch a new security check cannot join it, because
 the answer may describe the screen before a later input or AX dump. A recent answer can serve a
 status or pre-launch observation for up to two seconds from submission on the same live, reconciled
 generation.
 Heartbeats never extend that time. Before preparing Home only the lock is needed. Home retains
 the old app for Back. Even without a reconciled view, each standalone Home press checks the
-lock independently after preparation, spacing and permission. A live view gives a new Home
-publication up to 100 ms to arrive before asking the phone for a list.
+lock independently after preparation, spacing and permission. An active listener may still
+be getting its first list or settling the previous transition when Home starts. After the
+press, the worker gives the first change up to 500 ms to arrive and waits for a moving
+publication to settle as for launch. Lock and release checks do not fetch a process list.
 
 The AX decoder processes one element at a time and borrows the nested archive bytes. It still
 checks the entire tree. Filtering the dump down to the requested keys would miss overlapping

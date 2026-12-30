@@ -1267,7 +1267,7 @@ impl<C: Connect> Worker<C> {
                     self.tell_lost("the iPhone stopped answering");
                 }
             }
-            Err(Fault::Failed(_) | Fault::Unsupported) => {}
+            Err(Fault::Failed(_) | Fault::ForegroundChanged | Fault::Unsupported) => {}
         }
     }
 
@@ -3466,12 +3466,24 @@ impl<C: Connect> Worker<C> {
     /// proves that the connection carried everything before it.
     async fn confirm(&mut self) -> Result<Front, Reason> {
         let asked = Instant::now();
-        let first = self.front_now().await;
-        let front = match first {
-            Err(Fault::Slow | Fault::Failed(_)) => self.front_now().await,
-            other => other,
+        let until = asked + self.limits.settle;
+        let mut retried = false;
+        let front = loop {
+            match self.front_now().await {
+                Ok((front, _)) => break front,
+                // An event can invalidate every sample during one transition.
+                // Discard it and observe again, without spending the retry
+                // for a real service failure or extending the settling limit.
+                Err(Fault::ForegroundChanged) => {
+                    self.wait_for_transition(None, until).await?;
+                    if Instant::now() >= until {
+                        return Err(Reason::Interrupted);
+                    }
+                }
+                Err(Fault::Slow | Fault::Failed(_)) if !retried => retried = true,
+                Err(fault) => return Err(Reason::Phone(fault)),
+            }
         };
-        let (front, _) = front.map_err(Reason::Phone)?;
         self.saw(front.clone(), asked);
         Ok(front)
     }
@@ -5032,6 +5044,10 @@ impl<C: Connect> Worker<C> {
         }
         self.still_wanted()?;
         self.prepare(Input::Buttons).await?;
+        if home {
+            self.wait_for_transition(None, Instant::now() + self.limits.settle)
+                .await?;
+        }
         let asked = Instant::now();
         // Home needs the old app only for Back and the switcher retry.
         // Check the lock independently even when the monitor is current.
@@ -5054,14 +5070,9 @@ impl<C: Connect> Worker<C> {
                 // Give an already active listener the opportunity to
                 // publish Home before queueing a list. A lock, departure
                 // or stalled monitor still goes through normal arrival.
-                if watched.is_some()
-                    && before != Front::Home
-                    && let Some(mut channel) = self.device.as_mut().and_then(Device::fronts)
-                {
-                    let arrival =
-                        channel.wait_for(|now| now.as_ref().is_none_or(|h| h.front != before));
-                    let _ = timeout(told::IN_HAND, arrival).await;
-                    self.still_wanted()?;
+                if home && before != Front::Home {
+                    self.wait_for_transition(Some(&before), Instant::now() + self.limits.settle)
+                        .await?;
                 }
                 let front = self.arrive(&Front::Home, HOME_AGAIN).await?;
                 if front == before && front != Front::Home && front != Front::Hidden {
@@ -5977,18 +5988,8 @@ impl<C: Connect> Worker<C> {
         let mut early = app.ready && self.armed_at.is_none();
         // A notification often follows the launch reply by a few ticks.
         // Coalesce that burst before putting a slow list on the wire.
-        if app.ready
-            && self.tracks.batch.is_some()
-            && launch_events.watched_origin()
-            && let Some(mut channel) = self.device.as_mut().and_then(Device::fronts)
-        {
-            let arrived = channel.wait_for(|latest| {
-                latest
-                    .as_ref()
-                    .is_none_or(|h| h.front != front || h.since >= began)
-            });
-            let _ = timeout(told::IN_HAND, arrived).await;
-            self.still_wanted()?;
+        if app.ready && self.tracks.batch.is_some() && launch_events.watched_origin() {
+            self.wait_for_transition(Some(&front), until).await?;
         }
         loop {
             let was_early = std::mem::take(&mut early);

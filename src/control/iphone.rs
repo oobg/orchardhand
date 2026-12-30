@@ -834,14 +834,14 @@ impl Questions {
             async { retried!(try_locked, &self.adapter, &self.rsd, &mut self.settings) },
         );
         let (list, locked) = (list?, locked?);
-        // Reject stale replies before updating either shared process cache.
-        epoch.check()?;
         if locked.is_none() {
             // Not `Unclear`, because an app may still be opened over that.
             return Err(Fault::Failed(
                 "the iPhone did not say if it is locked".into(),
             ));
         }
+        // Reject stale replies before updating either shared process cache.
+        epoch.check()?;
         let Some(list) = list else {
             return Ok(front_without_list(locked));
         };
