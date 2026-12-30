@@ -84,12 +84,22 @@ pub(super) struct FrameMark {
 
 impl<C: Connect> Worker<C> {
     pub(super) fn calculator_frame(&mut self) -> Option<FrameMark> {
+        self.calculator_frame_after(None)
+    }
+
+    pub(super) fn calculator_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
         if !matches!(self.monitored()?.front, Front::App(app) if app == crate::elements::CALCULATOR)
         {
             return None;
         }
         let (scene, _) = self.watched_still()?;
-        mark(current(self.device.as_ref()?, scene)?)
+        let frame = current(self.device.as_ref()?, scene)?;
+        if let (Some(after), TapFrame::Current { came, .. }) = (after, &frame)
+            && *came <= after
+        {
+            return None;
+        }
+        mark(frame)
     }
 }
 

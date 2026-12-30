@@ -2526,6 +2526,193 @@ async fn a_managed_full_read_supplies_the_next_run_or_fixed_row() {
     }
 }
 
+async fn delivered_clear(video: bool) -> (Shared, Control, TapRead) {
+    let (phone, control, mut tap) = clear_key().await;
+    tap.how.reader = "cli".into();
+    tap.wait = Wait::Sent;
+    let control = control.synchronizing(&tap.how.reader, || Some(vec![BANK.into()]));
+    {
+        let mut p = at(&phone);
+        p.front_delay = Duration::from_millis(20);
+        p.read_delay = Duration::from_millis(10);
+        p.orientation_delay = Duration::from_millis(35);
+        let mut clear = tree_of(&mut p).elements.pop().unwrap();
+        clear.handle = Some(vec![1, 2, 3]);
+        write_display(&mut p);
+        let tree = tree_of(&mut p);
+        tree.elements.last_mut().unwrap().frame = Some([10., 20., 200., 50.]);
+        tree.elements.push(clear);
+        if video {
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.tap_frame = Some(|_| video_picture(0));
+        }
+    }
+    let result = control
+        .read_tree(Read {
+            quick: false,
+            ..tap.how.clone()
+        })
+        .await
+        .unwrap();
+    result.told.set();
+    (phone, control, tap)
+}
+
+fn old_picture(p: &Phone) -> TapFrame {
+    let mut frame = video_picture(0);
+    if let TapFrame::Current { came, .. } = &mut frame {
+        *came = p.video_until.unwrap();
+    }
+    frame
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delayed_notification_cannot_send_a_cached_clear_to_another_target() {
+    let mut sent = Vec::new();
+    for video in [false, true] {
+        for case in [
+            "payment",
+            "send",
+            "delete",
+            "protected",
+            "locked",
+            "unclear",
+            "layout",
+        ] {
+            let (phone, control, tap) = delivered_clear(video).await;
+            {
+                let mut p = at(&phone);
+                // The listener still reports Calculator. A direct question
+                // and AX can already see the new foreground and controls.
+                let front = match case {
+                    "protected" => Front::App(BANK.into()),
+                    "locked" => Front::Locked,
+                    "unclear" => Front::Unclear("switching".into()),
+                    "layout" => {
+                        tree_of(&mut p).elements.last_mut().unwrap().frame =
+                            Some([250., 100., 80., 80.]);
+                        Front::App(CALC.into())
+                    }
+                    _ => {
+                        tree_of(&mut p).elements.last_mut().unwrap().name = Some(case.into());
+                        Front::App(APP.into())
+                    }
+                };
+                p.lags = Some((front, Instant::now() + Duration::from_secs(5)));
+                if video {
+                    p.video_until = Some(Instant::now() - Duration::from_millis(50));
+                    p.tap_frame = Some(old_picture);
+                }
+            }
+            let began = Instant::now();
+            let report = control.tap_read(tap, clear_picker()).await;
+            let p = at(&phone);
+            if !p.events.is_empty() || !p.downs.is_empty() || report.outcome != Outcome::NotSent {
+                sent.push((
+                    case,
+                    video,
+                    p.tree_requests - 1,
+                    p.times.first().map(|at| *at - began),
+                ));
+            }
+        }
+    }
+    assert!(
+        sent.is_empty(),
+        "unexpected (target, video, extra AX, first down): {sent:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_without_a_new_picture_requires_a_direct_check_and_a_fresh_map() {
+    for video in [false, true] {
+        let (phone, control, tap) = delivered_clear(video).await;
+        let questions = {
+            let mut p = at(&phone);
+            if video {
+                p.video_until = Some(Instant::now() - Duration::from_millis(50));
+                p.tap_frame = Some(old_picture);
+            }
+            p.questions
+        };
+        let report = control.tap_read(tap, clear_picker()).await;
+        let p = at(&phone);
+        assert_eq!(report.outcome, Outcome::Sent, "{video}: {report:?}");
+        assert_eq!(p.downs.len(), 1);
+        assert_eq!(p.tree_requests, 2);
+        assert_eq!(p.questions, questions + 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cached_clear_waits_for_matching_pixels_and_checks_them_through_permission() {
+    let ms = Duration::from_millis;
+    for case in [
+        "fresh",
+        "old",
+        "missing",
+        "pixels",
+        "decoder",
+        "touch",
+        "lock",
+        "protected",
+        "turn",
+    ] {
+        let (phone, control, tap) = delivered_clear(true).await;
+        let began = Instant::now();
+        let questions = {
+            let mut p = at(&phone);
+            p.video_until = Some(began - ms(50));
+            p.tap_frame = Some(|p| {
+                if p.video_until.unwrap().elapsed() < Duration::from_millis(60) {
+                    old_picture(p)
+                } else {
+                    video_picture(0)
+                }
+            });
+            if case == "turn" {
+                landscape_keys(&mut p);
+            }
+            p.questions
+        };
+        let other = phone.clone();
+        let guarded = control.asking_first(move || {
+            let mut p = at(&other);
+            match case {
+                "old" => p.tap_frame = Some(old_picture),
+                "missing" => p.tap_frame = Some(|_| TapFrame::Missing),
+                "pixels" => p.tap_frame = Some(|_| video_picture(255)),
+                "decoder" => {
+                    p.tap_frame = Some(|_| {
+                        let mut frame = video_picture(0);
+                        if let TapFrame::Current { generation, .. } = &mut frame {
+                            *generation += 1;
+                        }
+                        frame
+                    })
+                }
+                "touch" => p.heard.as_ref().unwrap().log.changed(true),
+                "lock" => tell(p.heard.as_ref().unwrap(), Front::Locked),
+                "protected" => tell(p.heard.as_ref().unwrap(), Front::App(BANK.into())),
+                _ => {}
+            }
+            Ok(())
+        });
+        let report = guarded.tap_read(tap, clear_picker()).await;
+        let p = at(&phone);
+        if case == "fresh" {
+            assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+            assert_eq!((p.tree_requests, p.questions), (1, questions));
+            assert_eq!(p.orientation_requests, 1);
+            assert_eq!(p.downs.len(), 1);
+            assert!((ms(45)..ms(100)).contains(&(p.times[0] - began)));
+        } else {
+            assert_eq!(report.outcome, Outcome::NotSent, "{case}: {report:?}");
+            assert!(p.events.is_empty(), "{case}");
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_delivered_result_can_supply_a_quick_screen_and_one_clear() {
     for case in ["direct", "screen", "changed", "undelivered", "gap"] {
@@ -2924,6 +3111,7 @@ async fn an_open_and_its_keypad_share_one_arm() {
     assert_eq!(p.times_armed, 1);
     assert_eq!(p.trees_read, 1);
     assert_eq!(p.questions, 1);
+    assert_eq!(p.orientation_requests, 1);
     println!("monitored open + ten taps: {:?}", began.elapsed());
     check_sum(&p);
 }

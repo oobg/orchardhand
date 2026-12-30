@@ -7,6 +7,8 @@ pub(super) struct Button {
     pub screen: Snapshot,
     /// None before the first tap on a screen delivered to this reader.
     pub id: Option<String>,
+    /// A frame from before the Clear selection cannot authorize its contact.
+    pub clear_after: Option<Instant>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -74,6 +76,22 @@ impl Snapshot {
             && self.tree.front == tree.front
             && self.tree.screen == tree.screen
             && self.tree.elements == tree.elements
+    }
+
+    pub(super) fn has_clear(&self, how: &Read, view: &View) -> bool {
+        self.delivered()
+            && self.matches(how)
+            && &self.view == view
+            && self
+                .tree
+                .elements
+                .iter()
+                .any(|e| crate::elements::calculator_clear(&self.tree, e))
+    }
+
+    pub(super) fn same_public_map(&self, tree: &Tree) -> bool {
+        // Device handles are stripped from delivered maps.
+        public_copy(tree).is_some_and(|copy| self.agrees(&copy))
     }
 
     pub(super) fn delivered(&self) -> bool {
@@ -265,6 +283,10 @@ impl<C: Connect> Worker<C> {
     }
 
     fn view_is_current(&mut self, cached: &Snapshot) -> bool {
+        self.current_since(cached, None)
+    }
+
+    fn current_since(&mut self, cached: &Snapshot, clear_after: Option<Instant>) -> bool {
         if self.look_after.is_some() || self.monitored_screen().as_ref() != Some(&cached.view) {
             return false;
         }
@@ -273,11 +295,13 @@ impl<C: Connect> Worker<C> {
         // report. Across inputs always require the original dated span.
         if cached.frame.is_some() && self.last_input.is_none_or(|at| at < cached.began) {
             return cached.began.elapsed() <= self.limits.seen
-                && self.calculator_frame() == cached.frame
+                && self.calculator_frame_after(clear_after) == cached.frame
                 && self.same_video(None, &cached.video)
                 && self.monitored_screen().as_ref() == Some(&cached.view);
         }
-        !self.is_flickering() && self.same_video(Some(cached.began), &cached.video)
+        clear_after.is_none()
+            && !self.is_flickering()
+            && self.same_video(Some(cached.began), &cached.video)
     }
 
     /// A fresh selection needs an unchanged scene through permission.
@@ -310,9 +334,30 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) fn can_repeat(&mut self, button: &Button) -> bool {
-        // The live channel, when present, supplies an additional veto.
-        // No new frame or extra wait is required after our own finger lifts.
-        self.view_is_current(&button.screen)
+        self.current_since(&button.screen, button.clear_after)
+    }
+
+    /// A recent pre-switch frame can match exactly while an app notification
+    /// is in flight. Wait briefly for the existing decoder, never request a
+    /// key frame or relax the lower bound during permission and dispatch.
+    pub(super) async fn clear_ready(&mut self, button: &Button) -> Result<bool, Reason> {
+        let Some(after) = button.clear_after else {
+            return Ok(true);
+        };
+        if button.screen.frame.is_none() {
+            return Ok(false);
+        }
+        let until = after + Duration::from_millis(60);
+        while Instant::now() < until
+            && let Some(crate::control::TapFrame::Current { came, .. }) =
+                self.device.as_ref().map(Device::tap_frame)
+            && came <= after
+        {
+            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                .await?;
+            self.check_prepared_view()?;
+        }
+        Ok(self.can_repeat(button))
     }
 
     pub(super) fn keypad_reading(
@@ -350,6 +395,7 @@ impl<C: Connect> Worker<C> {
         self.button = Some(Button {
             screen: cached,
             id: None,
+            clear_after: None,
         });
         Some(shown)
     }
@@ -391,6 +437,7 @@ impl<C: Connect> Worker<C> {
             return None;
         }
         button.id = Some(picked.id.clone());
+        button.clear_after = clear.then(Instant::now);
         Some((tree.point_of(&picked).ok()?, picked.tap?))
     }
 

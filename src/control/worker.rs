@@ -3983,14 +3983,19 @@ impl<C: Connect> Worker<C> {
         }
         let mut expect = tap.expect;
         self.keep_out = how.keep_out.clone();
-        let previous = self.button.take().or_else(|| {
+        let mut previous = self.button.take().or_else(|| {
             self.reader
                 .state
                 .ax
                 .take()
                 .filter(snapshot::Snapshot::delivered)
-                .map(|screen| snapshot::Button { screen, id: None })
+                .map(|screen| snapshot::Button {
+                    screen,
+                    id: None,
+                    clear_after: None,
+                })
         });
+        let mut check_clear = None;
         // Do not replace the previous down's generation if an event arrived
         // between the batch continuity check and this step.
         let view = self
@@ -4008,13 +4013,15 @@ impl<C: Connect> Worker<C> {
                 self.prepared_view = Some(view.clone());
             }
             self.check_prepared_view()?;
-            if let Some(mut button) = previous
-                && let Some((point, place)) = self.repeat_point(&mut button, &how, &mut pick)
+            let from_delivery = previous.as_ref().is_some_and(|button| button.id.is_none());
+            if let Some(button) = &mut previous
+                && let Some((point, place)) = self.repeat_point(button, &how, &mut pick)
                 && let Front::App(app) = &view.front
+                && self.clear_ready(button).await?
             {
                 let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
                 self.pin_direction(button.screen.tree.screen.orientation)?;
-                self.button = Some(button);
+                self.button = previous.take();
                 // Requesting a key frame breaks the continuous coverage
                 // that authorizes this repeat, even if it arrives at once.
                 let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
@@ -4040,6 +4047,18 @@ impl<C: Connect> Worker<C> {
                 }
                 return Ok(report);
             }
+            if from_delivery
+                && let Some(button) = previous
+                && button.screen.has_clear(&how, view)
+            {
+                // Notifications can lag behind the actual switch. A cache
+                // miss must not silently fall back to the same listener
+                // for both ends of the replacement scan.
+                self.ask_for(&Expect::App(crate::elements::CALCULATOR.into()))
+                    .await?;
+                self.check_prepared_view()?;
+                check_clear = Some(button.screen);
+            }
         }
         if pick.layout.is_some() {
             let device = self.device.as_mut().ok_or(Reason::Interrupted)?;
@@ -4055,6 +4074,9 @@ impl<C: Connect> Worker<C> {
             });
         }
         let mut shown = self.read_to_tap(&how, &mut expect).await?;
+        if check_clear.is_some_and(|screen| !screen.same_public_map(&shown.tree)) {
+            return Err(Reason::ScreenMoved);
+        }
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
         if let Some((of, shows, _)) = seen {
             // Another app may say the same.
@@ -4213,6 +4235,7 @@ impl<C: Connect> Worker<C> {
                     Some(snapshot::Button {
                         screen,
                         id: Some(picked.id.clone()),
+                        clear_after: None,
                     })
                 } else {
                     None
