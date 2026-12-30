@@ -74,6 +74,10 @@ fn assert_refused(answer: &Answer, code: &str) {
 }
 
 fn canvas(background: u8, button: bool) -> Vec<u8> {
+    canvas_png(&canvas_pixels(background, button))
+}
+
+fn canvas_pixels(background: u8, button: bool) -> Vec<u8> {
     let mut pixels = vec![24; 300 * 600];
     for row in pixels.as_chunks_mut::<300>().0 {
         row[..90].fill(background);
@@ -85,13 +89,17 @@ fn canvas(background: u8, button: bool) -> Vec<u8> {
             }
         }
     }
+    pixels
+}
+
+fn canvas_png(pixels: &[u8]) -> Vec<u8> {
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, 300, 600);
     encoder.set_color(png::ColorType::Grayscale);
     encoder
         .write_header()
         .unwrap()
-        .write_image_data(&pixels)
+        .write_image_data(pixels)
         .unwrap();
     png
 }
@@ -119,6 +127,133 @@ fn dismiss() -> Request {
         (*x, *y) = (0.89, 0.27);
     }
     request
+}
+
+// Paint text directly into the moving strip. It has no AX counterpart.
+fn labeled_canvas(background: u8, label: &str) -> Vec<u8> {
+    let mut pixels = canvas_pixels(background, true);
+    for (i, ch) in label.chars().enumerate() {
+        let glyph = match ch {
+            'P' => [6, 5, 6, 4, 4],
+            'a' => [0, 6, 3, 5, 7],
+            'y' => [0, 5, 3, 1, 6],
+            '$' => [2, 7, 6, 3, 7],
+            '1' => [2, 6, 2, 2, 7],
+            '0' => [7, 5, 5, 5, 7],
+            '9' => [7, 5, 7, 1, 7],
+            'S' => [7, 4, 7, 1, 7],
+            'E' => [7, 4, 6, 4, 7],
+            'N' => [5, 7, 7, 7, 5],
+            'D' => [6, 5, 5, 5, 6],
+            'L' => [4, 4, 4, 4, 7],
+            'T' => [7, 2, 2, 2, 2],
+            ' ' => continue,
+            _ => unreachable!(),
+        };
+        for (row, bits) in glyph.into_iter().enumerate() {
+            for x in 0..3 {
+                if bits & (4 >> x) != 0 {
+                    pixels[(125 + row) * 300 + 8 + i * 4 + x] = 250;
+                }
+            }
+        }
+    }
+    canvas_png(&pixels)
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_guard_text_inside_moving_tiles_never_authorizes_a_tap() {
+    let mut sent = Vec::new();
+    for label in ["Pay $90", "SEND", "DELETE"] {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        phone.at().picture = labeled_canvas(24, "Pay $10");
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        sleep(Duration::from_secs(12)).await;
+        phone.at().picture = labeled_canvas(100, label);
+        phone.at().next_picture = Some(labeled_canvas(210, label));
+        let answer = ask(&mut session, dismiss()).await;
+        if !phone.at().touches.is_empty() || answer.outcome != Ending::NotSent {
+            sent.push(label);
+        }
+    }
+    assert!(sent.is_empty(), "sent for {sent:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_guard_comparison_does_not_restart_the_deadline_during_ax() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+    sleep(Duration::from_secs(59)).await;
+    phone.at().tree_time = Duration::from_secs(3);
+    let answer = ask(&mut session, dismiss()).await;
+    assert!(phone.at().touches.is_empty(), "{:?}", answer.outcome);
+    assert_refused(&answer, "old_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_guard_the_final_foreground_query_can_expire_the_original_picture() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+    sleep(Duration::from_secs(59)).await;
+    phone.at().during_arm = Some(Box::new(|p| p.front_time = Duration::from_secs(2)));
+    let answer = ask(&mut session, dismiss()).await;
+    assert!(phone.at().touches.is_empty(), "{:?}", answer.outcome);
+    assert_refused(&answer, "old_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_guard_a_watched_fixed_target_survives_motion_and_missing_direction() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    phone.at().tree.as_mut().unwrap().orientation = None;
+    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+    sleep(Duration::from_secs(20)).await;
+    phone.at().picture = canvas(64, true);
+    phone.at().next_picture = Some(canvas(110, true));
+    phone.at().during_arm = Some(Box::new(|p| {
+        p.picture = canvas(155, true);
+        p.next_picture = Some(canvas(220, true));
+    }));
+    let answer = ask(&mut session, dismiss()).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_guard_silent_half_turn_during_preparation_stops_the_first_contact() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    phone.at().tree.as_mut().unwrap().orientation = None;
+    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+    phone.at().during_arm = Some(Box::new(|p| {
+        let mut pixels = canvas_pixels(24, true);
+        pixels.reverse();
+        p.picture = canvas_png(&pixels);
+    }));
+    let answer = ask(&mut session, dismiss()).await;
+    assert!(phone.at().touches.is_empty(), "{:?}", answer.outcome);
+    assert_eq!(answer.outcome, Ending::NotSent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_guard_a_silent_lock_or_protected_switch_during_arming_stops_contact() {
+    let mut sent = Vec::new();
+    for front in [Front::Locked, Front::App(BANK.into())] {
+        let (phone, folder, _) = on_canvas();
+        folder.protect(false, &[BANK]);
+        let mut session = start(&phone, &folder);
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        let changed = front.clone();
+        phone.at().during_arm = Some(Box::new(move |p| p.front = changed));
+        let answer = ask(&mut session, dismiss()).await;
+        if !phone.at().touches.is_empty() || answer.outcome != Ending::NotSent {
+            sent.push(front);
+        }
+    }
+    assert!(sent.is_empty(), "sent for {sent:?}");
 }
 
 #[tokio::test(start_paused = true)]

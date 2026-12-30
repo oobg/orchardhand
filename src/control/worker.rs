@@ -579,6 +579,8 @@ pub(super) struct Worker<C: Connect> {
     pending_tap: Option<batch::TapEvents>,
     // Survives the row's preflight updates until the first actual down.
     verify_launch: bool,
+    // A picture tap needs a new foreground reply after arming, before permission.
+    verify_point: bool,
     // First contact from a learned row or a delivered All Clear result.
     keypad_contact: Option<layout::Contact>,
     // One AX check covers a run of points only until the listener reports a change.
@@ -747,6 +749,7 @@ impl<C: Connect> Worker<C> {
             prepared_view: None,
             pending_tap: None,
             verify_launch: false,
+            verify_point: false,
             keypad_contact: None,
             point_watch: None,
             choice_watch: None,
@@ -1357,6 +1360,7 @@ impl<C: Connect> Worker<C> {
         self.prepared_view = None;
         self.pending_tap = None;
         self.verify_launch = false;
+        self.verify_point = false;
         self.choice_watch = None;
         self.trust_events = false;
         if !matches!(job.ask, Ask::Front(_) | Ask::TapRead(..)) {
@@ -1516,11 +1520,11 @@ impl<C: Connect> Worker<C> {
                 let result = self.open(app, None).await;
                 self.finish(result, tx).await;
             }
-            Ask::Tap(tap, canvas_only, track, tx) => {
+            Ask::Tap(tap, decision, track, tx) => {
                 self.name(tap.seen);
                 self.track = Some(track);
                 let after = after_tap(tap.wait);
-                let result = Box::pin(self.tap(tap, after, None, canvas_only)).await;
+                let result = Box::pin(self.tap(tap, after, None, decision)).await;
                 self.finish(result, tx).await;
             }
             Ask::TapRead(tap, pick, track, tx) => {
@@ -3814,12 +3818,6 @@ impl<C: Connect> Worker<C> {
         }
         if !self.touched && self.basis == Some(Basis::Capture) {
             self.check_picture_watch()?;
-            if self
-                .named
-                .is_some_and(|p| p.asked.elapsed() > self.limits.seen)
-            {
-                return Err(Reason::MayBeCovered);
-            }
         }
         self.check_choice(latest.as_ref())?;
         // A stream first seen during permission cannot vouch for the point
@@ -3882,6 +3880,12 @@ impl<C: Connect> Worker<C> {
             None => self.recheck_direction(expect).await?,
         };
         last = last.on_phone(way);
+        // A question started alongside arming could miss a silent lock
+        // or switch. The permit callback must see the new answer, and
+        // check_down still vetoes listener changes through dispatch.
+        if std::mem::take(&mut self.verify_point) {
+            Box::pin(self.ask_for(expect)).await?;
+        }
         self.permitted()?;
         if self.keypad_contact.is_some() {
             Box::pin(self.verify_keypad_permit(expect, &before)).await?;
@@ -3927,6 +3931,14 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::Halted);
             }
             let at = Instant::now();
+            if !self.touched
+                && self.basis == Some(Basis::Capture)
+                && self
+                    .named
+                    .is_some_and(|p| at.duration_since(p.asked) > self.limits.seen)
+            {
+                return Err(Reason::MayBeCovered);
+            }
             if at >= self.deadline {
                 return Err(Reason::OutOfTime);
             }
@@ -4055,10 +4067,15 @@ impl<C: Connect> Worker<C> {
         tap: Tap,
         after: After,
         found: Option<(Screen, Mark)>,
-        canvas_only: bool,
+        decision: Option<super::PictureDecision>,
     ) -> Result<Report, Reason> {
         let expect = self.expected(tap.expect)?;
         check_press(tap.press)?;
+        if let Some(decision) = &decision {
+            let picture = self.named.as_mut().ok_or(Reason::MayBeCovered)?;
+            picture.asked = picture.asked.min(decision.delivered_at);
+        }
+        let canvas_only = decision.as_ref().is_some_and(|d| d.canvas_only);
         let (point, before) = match &tap.target {
             Target::Element(selector) => {
                 let (screen, mark) = match found {
@@ -4078,6 +4095,7 @@ impl<C: Connect> Worker<C> {
             }
         };
         let direct = matches!(point, TapPoint::Direct(_))
+            && decision.is_some()
             && tap.press == Press::Once
             && self.tracks.batch.is_none()
             && self.named.is_some_and(|p| p.watch.is_some());
@@ -4098,8 +4116,9 @@ impl<C: Connect> Worker<C> {
             }
         }
         self.get_ready(&expect, tap.press, None).await?;
-        if infer {
-            Box::pin(self.confirm_portrait(&expect)).await?;
+        if infer || canvas_only {
+            let original = decision.ok_or(Reason::OrientationUnknown)?.original;
+            Box::pin(self.confirm_canvas(&expect, point.point(), original, infer)).await?;
         }
         self.press_at(&expect, point, tap.press, before.as_ref(), after, None)
             .await
@@ -4823,6 +4842,15 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(), Reason> {
         if self.prepared_view.is_some() {
             self.check_prepared_view()?;
+        } else if self.basis == Some(Basis::Capture)
+            && self.tracks.batch.is_none()
+            && (self.reader.managed || !self.keep_out.is_empty() || self.front_source().is_some())
+        {
+            // For managed pictures, protected apps and live listeners,
+            // keep the cold preflight but move the ordinary point check
+            // past arming instead of adding another round trip.
+            self.arm(expect, Input::Touch).await?;
+            self.verify_point = true;
         } else {
             let is_ready = match said {
                 Some(said) => self.arm_after(said, expect).await?,

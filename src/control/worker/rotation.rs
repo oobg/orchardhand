@@ -82,17 +82,53 @@ impl<C: Connect> Worker<C> {
         way.check_size((width, height))
     }
 
+    // Private evidence only. Do not publish a new picture or extend the
+    // original decision interval while preparing a contact.
+    async fn canvas_sample(&mut self, expect: &Expect) -> Result<Vec<u8>, Reason> {
+        self.ask_for(expect).await?;
+        self.check_picture_watch()?;
+        self.may_show()?;
+        let png = ask!(self, self.limits.capture, capture()).map_err(Reason::Phone)?;
+        self.check_picture_watch()?;
+        if !is_whole_png(&png) {
+            return Err(Reason::Moved);
+        }
+        Ok(png)
+    }
+
     // Only a single direct contact may use this proof. Never synthesize
     // a direction for a drag, keys, a named control or later batch steps.
-    pub(super) async fn confirm_portrait(&mut self, expect: &Expect) -> Result<(), Reason> {
+    pub(super) async fn confirm_canvas(
+        &mut self,
+        expect: &Expect,
+        point: Point,
+        original: Arc<[u8]>,
+        infer: bool,
+    ) -> Result<(), Reason> {
         let reading = self.start_reading(true)?;
         let tree = self
             .wait_for_tree(reading)
             .await?
             .ok_or(Reason::OrientationUnknown)?;
         self.check_point_root(&tree)?;
-        self.check_canvas(expect, Some(&tree), true)?;
-        self.ask_for(expect).await?;
+        self.check_canvas(expect, Some(&tree), infer)?;
+        if !infer {
+            return Ok(());
+        }
+        // A half turn preserves the bounds and may produce no notification.
+        // Compare against what was delivered, even for a very recent tap.
+        let current = self.canvas_sample(expect).await?;
+        if current != original.as_ref() {
+            let next = self.canvas_sample(expect).await?;
+            let stable = tokio::task::spawn_blocking(move || {
+                crate::control::picture::animated_background(&original, &current, &next, point)
+            })
+            .await
+            .unwrap_or(false);
+            if !stable {
+                return Err(Reason::Moved);
+            }
+        }
         match self.orientation_now().await {
             Some(Orientation::UpsideDown) => return Err(Reason::OrientationUnknown),
             Some(Orientation::LandscapeLeft | Orientation::LandscapeRight) => {

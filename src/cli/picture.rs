@@ -4,17 +4,13 @@ pub(super) use crate::control::picture::{Picture, decode, encode};
 
 use crate::phone::Point;
 
-/// Pixels on each side of a square that is compared as a whole.
-const SQUARE: usize = 30;
-/// Differences below this, out of 255, come from animations and compression.
-const VISIBLE: u32 = 10;
+pub(super) use crate::control::picture::animated_background;
+use crate::control::picture::{NEAR, SQUARE, VISIBLE, difference};
+
 /// How much of the screen may differ, for example the display of a calculator.
 const MOST: f64 = 0.2;
 /// The clock and the battery change on their own.
 const STATUS_BAR: f64 = 0.06;
-/// Around a point, as a part of the width: about the size of a button.
-const NEAR: f64 = 0.07;
-
 /// Whether the places in `points` look the same in both, and most of the rest
 /// too. Pictures that cannot be read are different.
 pub fn is_alike(before: &[u8], now: &[u8], points: &[Point]) -> bool {
@@ -49,80 +45,6 @@ pub fn is_alike(before: &[u8], now: &[u8], points: &[Point]) -> bool {
         }
     }
     f64::from(changed) <= MOST * f64::from(all)
-}
-
-/// An exception for a single tap on a monitored canvas with no AX controls.
-/// Require a fixed, visible target and a majority of stable tiles. Every
-/// changed tile must still be moving in the next sample. A newly settled
-/// page, even with a button at the old position, does not qualify.
-pub(super) fn animated_background(
-    before: &[u8],
-    middle: &[u8],
-    latest: &[u8],
-    point: Point,
-) -> bool {
-    let (Some(a), Some(b), Some(c)) = (decode(before), decode(middle), decode(latest)) else {
-        return false;
-    };
-    let shape = |p: &Picture| (p.width, p.height, p.pixel, p.line);
-    if shape(&a) != shape(&b) || shape(&b) != shape(&c) {
-        return false;
-    }
-    let x = point.x() * a.width as f64;
-    let y = point.y() * a.height as f64;
-    let radius = NEAR * a.width as f64 + SQUARE as f64 / 2.;
-    let mut moving = 0;
-    let mut total = 0;
-    let (mut low, mut high) = (255, 0);
-    for top in (0..a.height).step_by(SQUARE) {
-        for left in (0..a.width).step_by(SQUARE) {
-            total += 1;
-            let near = ((left + SQUARE / 2) as f64 - x).abs() <= radius
-                && ((top + SQUARE / 2) as f64 - y).abs() <= radius;
-            if !near
-                && difference(&a, &b, left, top) >= VISIBLE
-                && difference(&b, &c, left, top) >= VISIBLE
-            {
-                moving += 1;
-                continue;
-            }
-            // Inspect every byte of stable tiles, including small text.
-            for row in top..(top + SQUARE).min(a.height) {
-                let start = row * a.line + left * a.pixel;
-                let end = row * a.line + (left + SQUARE).min(a.width) * a.pixel;
-                let original = &a.data[start..end];
-                if original != &b.data[start..end] || original != &c.data[start..end] {
-                    return false;
-                }
-                if near && (row as f64 - y).abs() <= NEAR * a.width as f64 / 2. {
-                    for (offset, pixel) in original.chunks_exact(a.pixel).enumerate() {
-                        if ((left + offset) as f64 - x).abs() <= NEAR * a.width as f64 / 2. {
-                            low = low.min(pixel[0]);
-                            high = high.max(pixel[0]);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    moving > 0 && moving * 2 < total && high.saturating_sub(low) >= 32
-}
-
-/// The mean difference within one square, from every third pixel of every third
-/// line.
-fn difference(a: &Picture, b: &Picture, left: usize, top: usize) -> u32 {
-    let (mut sum, mut count) = (0_u32, 0_u32);
-    for y in (top..(top + SQUARE).min(a.height)).step_by(3) {
-        for x in (left..(left + SQUARE).min(a.width)).step_by(3) {
-            let at = y * a.line + x * a.pixel;
-            // Without the alpha channel.
-            for i in at..at + a.pixel.min(3) {
-                sum += u32::from(a.data[i].abs_diff(b.data[i]));
-                count += 1;
-            }
-        }
-    }
-    sum / count.max(1)
 }
 
 /// The same picture with half the width and height, or a third and so on, so that

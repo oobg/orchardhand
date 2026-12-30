@@ -1599,6 +1599,14 @@ pub enum Press {
     Long(Duration),
 }
 
+/// What the caller saw. A private comparison can replace the shot ID but
+/// cannot change the original pixels or restart the decision interval.
+pub(crate) struct PictureDecision {
+    pub delivered_at: Instant,
+    pub original: Arc<[u8]>,
+    pub canvas_only: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Tap {
     /// Without this, the app whose screen was read last is expected.
@@ -2438,7 +2446,12 @@ enum Ask {
     Capture(Option<Front>, oneshot::Sender<Result<Shot, Reason>>),
     Tree(Read, TreeUse, oneshot::Sender<TreeReply>),
     Open(Launch, oneshot::Sender<Report>),
-    Tap(Tap, bool, Arc<Track>, oneshot::Sender<Report>),
+    Tap(
+        Tap,
+        Option<PictureDecision>,
+        Arc<Track>,
+        oneshot::Sender<Report>,
+    ),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     FocusRead(TapRead, Pick, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, SlideDirection, oneshot::Sender<Report>),
@@ -3083,13 +3096,13 @@ impl Control {
     }
 
     pub async fn tap(&self, tap: Tap) -> Report {
-        self.tap_checked(tap, false).await
+        self.tap_checked(tap, None).await
     }
 
-    pub(crate) async fn tap_checked(&self, tap: Tap, canvas_only: bool) -> Report {
+    pub(crate) async fn tap_checked(&self, tap: Tap, decision: Option<PictureDecision>) -> Report {
         let track = self.queue_tap(&tap);
         let mut report = self
-            .input(|tx| Ask::Tap(tap, canvas_only, track.clone(), tx))
+            .input(|tx| Ask::Tap(tap, decision, track.clone(), tx))
             .await;
         report.input = Some(track.input);
         track.ended(&report);

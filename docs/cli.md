@@ -56,7 +56,8 @@ a tap when the phone cannot identify the app in its accessibility reading.
 1. `ohand screen --image now.png` takes a picture.
 2. A watched picture gives you up to 60 seconds from delivery to decide. Without a watch, time spent taking
    the picture counts too. A reported app switch, lock, possible touch, layout change or break in the watch
-   invalidates the picture even if the same app returns. Take another picture after turning the phone.
+   invalidates the picture even if the same app returns. Private comparisons never restart the 60 seconds.
+   The time limit includes input preparation. Take another picture after turning the phone.
 3. `--image after.png` on an input saves a picture of the result, and the next input can rely on that one. When there is
    no new picture, for example after `unknown`, an old one in that file is removed, unless nothing was sent.
 
@@ -71,10 +72,12 @@ pixel on every third row in 30 × 30 pixel squares. A mean difference of 10 out 
 No square near the point (within 7% of the screen width, allowing for the square's size) may change. Away from
 the point the top 6% is ignored and up to 20% of the remaining squares may change.
 
-On a canvas with a complete accessibility reading but no controls, a single tap can also reach a fixed button
-over an animated background. A third picture must show continuing motion in fewer than half the squares.
-The button must be visible, and every pixel around it and in all stationary squares must match across all three
-pictures. This requires an uninterrupted app watch. A page that changed and then stopped moving fails the check.
+On a canvas with complete accessibility readings but no controls before and after preparation, a single tap can
+also reach a fixed button over an animated background. A third picture must show continuing changes in fewer
+than half the squares. Each changing square may shift color uniformly. A changed letter or other change in
+detail within a square stops the tap, even when the app draws its own text. The button must be visible, and
+every pixel around it and in all stationary squares must match across all three pictures. This requires an
+uninterrupted app watch. The phone is asked directly about the foreground again after preparation.
 Use a named control and check the amount and recipient before paying or sending anything.
 
 Before tapping a point in an app, `ohand` also checks the app name in a quick accessibility reading.
@@ -455,7 +458,8 @@ extend below the strip. Hide private notification previews and avoid tapping whi
   fresh reading or picture. A batch or preset stops there. Earlier steps still count. A turn after the last check
   can go unnoticed. An unknown or upside-down direction gives `orientation_unknown`, with one narrow exception
   for missing direction replies. A single point tap on a watched canvas can use a tall picture when the app's
-  full-screen bounds confirm the same portrait shape before and after preparation. A wide picture cannot say
+  full-screen bounds confirm the same portrait shape before and after preparation. A fresh picture must also
+  match the original after preparation, subject to the same background check. A wide picture cannot say
   which landscape direction to use. An upside-down reply always stops input.
 - **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
   keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a

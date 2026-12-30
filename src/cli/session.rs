@@ -109,8 +109,8 @@ struct Seen {
     watch: Option<(u64, u64)>,
     orientation: Option<control::tree::Orientation>,
     front: Front,
-    png: Vec<u8>,
-    at: tokio::time::Instant,
+    png: Arc<[u8]>,
+    delivered_at: tokio::time::Instant,
     /// An input has relied on it, so the next one has to compare it with the
     /// screen first.
     is_used: bool,
@@ -1543,8 +1543,8 @@ impl Session {
             watch: self.control.picture_watch(shot.id),
             orientation: shot.orientation,
             front: after,
-            png: shot.png,
-            at: tokio::time::Instant::now(),
+            png: shot.png.into(),
+            delivered_at: tokio::time::Instant::now(),
             is_used: false,
         });
         Ok(())
@@ -1661,8 +1661,16 @@ impl Session {
                     wait: wait_of(*wait, show),
                 };
                 let control = control.keeping_out(self.still_permitted()?.protected());
+                let decision = control::PictureDecision {
+                    delivered_at: seen.delivered_at,
+                    original: seen.png.clone(),
+                    canvas_only,
+                };
                 timer
-                    .time("input", self.watched(control.tap_checked(tap, canvas_only)))
+                    .time(
+                        "input",
+                        self.watched(control.tap_checked(tap, Some(decision))),
+                    )
                     .await
             }
             Request::Swipe {
@@ -2184,7 +2192,7 @@ impl Session {
     }
 
     fn is_fresh(&self, seen: &Seen) -> Result<(), Why> {
-        match seen.at.elapsed() > self.fresh {
+        match seen.delivered_at.elapsed() > self.fresh {
             true => Err(Why::from(&Reason::MayBeCovered)),
             false => Ok(()),
         }
@@ -2204,14 +2212,17 @@ impl Session {
         // Review a slow visual decision, but never replace an invalidated
         // picture with a fresh one simply because both look the same.
         if !seen.is_used {
-            if !single || seen.watch.is_none() || seen.at.elapsed() < Duration::from_secs(10) {
+            if !single
+                || seen.watch.is_none()
+                || seen.delivered_at.elapsed() < Duration::from_secs(10)
+            {
                 return self.still_permitted().map(|_| false);
             }
             if !self.control.holds_image(seen.shot) {
                 return Err(Why::from(&Reason::MayBeCovered));
             }
         }
-        let before = std::mem::take(&mut seen.png);
+        let before = seen.png.clone();
         let orientation = seen.orientation;
         let watch = seen.watch;
         let check = |shot: &Shot| {
@@ -2227,7 +2238,7 @@ impl Session {
             tokio::task::spawn_blocking(move || {
                 let alike = (orientation == shot.orientation)
                     .then(|| picture::is_alike(&before, &shot.png, &points));
-                (alike, before, shot)
+                (alike, shot)
             })
             .await
             .map_err(|e| {
@@ -2237,7 +2248,7 @@ impl Session {
                 )
             })
         };
-        let (alike, before, mut shot) = timer.time("compare screen", compared).await?;
+        let (alike, mut shot) = timer.time("compare screen", compared).await?;
         let Some(alike) = alike else {
             let reason = control::tree::Orientation::for_input(shot.orientation)
                 .err()
@@ -2255,18 +2266,16 @@ impl Session {
             let next = self.control.capture().await.map_err(|r| Why::from(&r))?;
             check(&next)?;
             let middle = shot.png;
-            let (original, latest, animated) = tokio::task::spawn_blocking(move || {
+            let before = seen.png.clone();
+            let (latest, animated) = tokio::task::spawn_blocking(move || {
                 let animated = next.orientation == orientation
                     && picture::animated_background(&before, &middle, &next.png, point);
-                (before, next, animated)
+                (next, animated)
             })
             .await
             .map_err(|_| Why::from(&Reason::Moved))?;
-            seen.png = original;
             shot = latest;
             canvas_only = animated;
-        } else {
-            seen.png = before;
         }
         if !alike && !canvas_only {
             return Err(Why::new(
