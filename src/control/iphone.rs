@@ -53,6 +53,7 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+use front::FrontState;
 pub(super) use listen::IN_FRONT;
 pub(crate) use listen::Listener;
 use listen::{EmojiUpdate, KeyboardOrder, Shown};
@@ -245,8 +246,7 @@ pub struct IPhone {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
     system_screens: Vec<String>,
-    questions: OneByOne<Questions>,
-    last_list: LastList,
+    front: FrontState,
     /// Asks for the battery, apart from what inputs depend on.
     power: Arc<Mutex<Option<LockdownClient>>>,
     /// A release must not queue behind a process list or a battery reading.
@@ -265,7 +265,6 @@ pub struct IPhone {
     buttons: Option<IndigoHidClient<Socket>>,
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
-    listener: Option<Listener>,
     keep_out: Arc<[String]>,
     idle: Option<Arc<super::watching::Start>>,
     // A dropped wait may still be switching monitoring off on this connection.
@@ -333,11 +332,10 @@ impl IPhone {
             film,
             quiet: watch::Sender::new(Quiet::new(Instant::now())),
             emoji: questions.emoji.clone(),
-            last_list: questions.last_list.clone(),
             adapter,
             rsd,
             system_screens,
-            questions: OneByOne::new(questions, Pace::new(LIST_AGAIN, LIST_AGAIN_MOST)),
+            front: FrontState::new(questions),
             power: Arc::default(),
             release_check: None,
             turns,
@@ -349,7 +347,6 @@ impl IPhone {
             buttons: None,
             keyboard: None,
             stream: None,
-            listener: None,
             keep_out: Arc::default(),
             idle: None,
             monitoring: Arc::default(),
@@ -370,7 +367,7 @@ impl IPhone {
         };
         let port = service.port;
         let (adapter, rsd) = (self.adapter.clone(), self.rsd.clone());
-        let (questions, screens) = (self.questions.clone(), self.system_screens.clone());
+        let (questions, screens) = (self.front.questions.clone(), self.system_screens.clone());
         let monitoring = self.monitoring.clone();
         let start: Arc<super::watching::Start> = Arc::new(move || {
             if questions.is_resting() {
@@ -412,7 +409,9 @@ impl IPhone {
     /// Start to hear about the app in front, unless that is under way already.
     fn listen(&mut self) {
         // It needs the list of processes first. Until it runs, every input asks.
-        if self.listener.as_ref().is_some_and(Listener::is_live) || self.questions.is_resting() {
+        if self.front.listener.as_ref().is_some_and(Listener::is_live)
+            || self.front.questions.is_resting()
+        {
             return;
         }
         #[cfg(test)]
@@ -432,26 +431,29 @@ impl IPhone {
         #[cfg(not(test))]
         let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
         let pending = self.accessibility.wait_for_open();
-        self.listener = Some(Listener::begin(
+        // A question issued without this listener cannot cover its events.
+        // Keep completed list timing for the listener's startup backoff.
+        self.front.new_generation();
+        self.front.listener = Some(Listener::begin(
             async move {
                 pending.await?;
                 open.await
             },
             Sidelines {
-                questions: self.questions.clone(),
+                questions: self.front.questions.clone(),
                 adapter: self.adapter.clone(),
                 rsd: self.rsd.clone(),
                 system_screens: self.system_screens.clone(),
                 settings: Mutex::default(),
                 emoji: self.emoji.clone(),
-                last_list: self.last_list.clone(),
+                last_list: self.front.last_list.clone(),
             },
             false,
             self.monitoring.clone(),
             self.keep_out.clone(),
         ));
         self.film
-            .hears(self.listener.as_ref().and_then(Listener::heard));
+            .hears(self.front.listener.as_ref().and_then(Listener::heard));
     }
 
     /// For one look over a connection that the caller made.
@@ -473,6 +475,7 @@ impl IPhone {
     /// Show the field names and the processes in front, and nothing else.
     pub async fn describe_processes(&mut self) -> Result<ProcessReport, Fault> {
         let list = self
+            .front
             .questions
             .ask(|q| Box::pin(q.process_list::<false>()))
             .await?;
@@ -711,6 +714,8 @@ macro_rules! retried {
     }};
 }
 
+mod front;
+
 /// The services that say what is in front. They are apart from the rest, so that
 /// they can be asked while touches go out.
 struct Questions {
@@ -805,7 +810,7 @@ struct Got {
 const NEXT_QUESTION: Duration = Duration::from_secs(2);
 
 impl Questions {
-    async fn front(&mut self) -> Result<Front, Fault> {
+    async fn front(&mut self, epoch: &front::Epoch) -> Result<Front, Fault> {
         let asked = Instant::now();
         let keyboard_asked = KeyboardOrder::next();
         let service = Processes::rsd_service_name();
@@ -829,6 +834,8 @@ impl Questions {
             async { retried!(try_locked, &self.adapter, &self.rsd, &mut self.settings) },
         );
         let (list, locked) = (list?, locked?);
+        // Reject stale replies before updating either shared process cache.
+        epoch.check()?;
         if locked.is_none() {
             // Not `Unclear`, because an app may still be opened over that.
             return Err(Fault::Failed(
@@ -1161,7 +1168,8 @@ impl IPhone {
             self.buttons = None;
             self.unplug().await;
             if self.stream.is_some() {
-                end(self.stream.take(), self.listener.take()).await;
+                self.front.invalidate();
+                end(self.stream.take(), self.front.listener.take()).await;
             }
             self.listen();
             #[cfg(test)]
@@ -1197,7 +1205,7 @@ impl IPhone {
                         );
                         peer.count(|c| c.display_errors += 1);
                     }
-                    end(None, self.listener.take()).await;
+                    end(None, self.front.listener.take()).await;
                     self.offer_events();
                     let error = IdeviceError::UnexpectedResponse(e.to_string());
                     return Err(fault(&self.adapter, error).await);
@@ -1234,40 +1242,19 @@ impl Device for IPhone {
         if let Some(peer) = synthetic::find(&self.rsd) {
             peer.count(|c| c.asks += 1);
         }
-        let questions = self.questions.clone();
-        let log = self.listener.as_ref().map(|l| l.log.clone());
-        let after_end = self
-            .listener
-            .as_mut()
-            .and_then(Listener::question_after_end);
-        Box::pin(async move {
-            let asked = Instant::now();
-            let answer = questions.ask(|q| Box::pin(q.front())).await;
-            if let Some(log) = log {
-                log.answered(answer.as_ref().ok());
-            }
-            if let (Some(slot), Ok(front)) = (after_end, &answer) {
-                let _ = slot.set((asked, front.clone()));
-            }
-            answer
-        })
+        self.front.direct()
+    }
+
+    fn recent_front(&self, since: Instant) -> Option<Front> {
+        self.front.recent(since)
+    }
+
+    async fn ask_lock(&mut self) -> Result<bool, Fault> {
+        self.front.locked().await
     }
 
     fn confirm_front(&mut self) -> Asking {
-        let Some(check) = self.listener.as_ref().and_then(Listener::check) else {
-            return self.ask_front();
-        };
-        let log = self.listener.as_ref().unwrap().log.clone();
-        let questions = self.questions.clone();
-        Box::pin(async move {
-            if let Some(front) = check.await {
-                return Ok(front);
-            }
-            // Never keep a screen across a missed beat, even if a direct
-            // question later finds the same app.
-            log.interrupted(super::Interruption::Listener);
-            questions.ask(|q| Box::pin(q.front())).await
-        })
+        self.front.confirm()
     }
 
     async fn confirm_release(&mut self) -> Result<(), Fault> {
@@ -1363,7 +1350,7 @@ impl Device for IPhone {
         self.orientation = Arc::default();
         self.end_events().await;
         (self.touches, self.buttons, self.images) = (None, None, None);
-        let (stream, listener) = (self.stream.take(), self.listener.take());
+        let (stream, listener) = (self.stream.take(), self.front.listener.take());
         tokio::join!(self.unplug(), end(stream, listener));
         // Unless they are in use. Then they end with that.
         if let Ok(mut apps) = self.apps.try_lock() {
@@ -1372,7 +1359,8 @@ impl Device for IPhone {
         if let Ok(mut power) = self.power.try_lock() {
             *power = None;
         }
-        let mut questions = self.questions.end().await;
+        self.front.invalidate();
+        let mut questions = self.front.questions.end().await;
         (questions.processes, questions.settings) = (None, None);
     }
 
@@ -1455,7 +1443,8 @@ impl Device for IPhone {
         self.touches = None;
         self.buttons = None;
         self.unplug().await;
-        end(self.stream.take(), self.listener.take()).await;
+        self.front.invalidate();
+        end(self.stream.take(), self.front.listener.take()).await;
         if self.idle.is_none() {
             self.offer_events();
         }
@@ -1479,19 +1468,20 @@ impl Device for IPhone {
 
     fn protect_apps(&mut self, apps: &[String]) {
         if self.keep_out.as_ref() != apps {
+            self.front.invalidate();
             self.keep_out = apps.into();
-            if let Some(listener) = &self.listener {
+            if let Some(listener) = &self.front.listener {
                 listener.log.protect_apps(self.keep_out.clone());
             }
         }
     }
 
     fn front_revision(&self) -> Option<crate::control::FrontRevision> {
-        self.listener.as_ref().map(Listener::revision)
+        self.front.listener.as_ref().map(Listener::revision)
     }
 
     fn fronts(&mut self) -> Option<Fronts> {
-        self.listener.as_ref()?.heard()
+        self.front.listener.as_ref()?.heard()
     }
 
     fn video_span(&self) -> Option<(Instant, Instant)> {
@@ -1516,7 +1506,7 @@ impl Device for IPhone {
         let stream = self.stream.as_ref()?;
         let mut current = stream.frames.clone();
         let frames = current.borrow_and_update().clone()?;
-        let log = self.listener.as_ref()?.log.clone();
+        let log = self.front.listener.as_ref()?.log.clone();
         let film = self.film.clone();
         Some(Box::new(move || {
             if current.has_changed().ok()? || film.is_paused() {
@@ -1527,13 +1517,16 @@ impl Device for IPhone {
         }))
     }
 
+    fn needs_tap_frame(&self) -> bool {
+        !self.film.is_paused()
+            && self.stream.as_ref().is_some_and(|stream| {
+                // A running decoder may already be working on its first picture.
+                stream.is_live() && stream.frames.borrow().is_none()
+            })
+    }
+
     fn request_tap_frame(&mut self, until: Instant) {
-        if let Some(stream) = &self.stream
-            && stream.is_live()
-            && !self.film.is_paused()
-            // A running decoder may already be working on the first picture.
-            && stream.frames.borrow().is_none()
-        {
+        if self.needs_tap_frame() {
             self.film.wants_key();
             self.quiet
                 .send_modify(|quiet| quiet.prepare_reference(until));

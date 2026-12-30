@@ -50,6 +50,10 @@ fn id(tree: &Tree, key: char) -> String {
 
 async fn clear_key() -> (Shared, Control, TapRead) {
     let (phone, control, how) = keypad().await;
+    with_clear_key(phone, control, how)
+}
+
+fn with_clear_key(phone: Shared, control: Control, how: Read) -> (Shared, Control, TapRead) {
     tree_of(&mut at(&phone)).elements.push(RawElement {
         name: Some("모두 지우기".into()),
         frame: Some([100., 100., 80., 80.]),
@@ -1343,6 +1347,101 @@ async fn reopening_from_monitored_home_uses_only_the_current_launch_history() {
     }
 }
 
+fn watched_launch() -> Shared {
+    let phone = watched();
+    telling(&phone);
+    {
+        let mut p = at(&phone);
+        p.front = Front::Home;
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, Front::Home);
+        heard.log.reconciled();
+        p.on_launch = Some(|p| {
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, p.front.clone());
+            heard.log.reconciled();
+        });
+        show_keys(&mut p);
+    }
+    phone
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watched_launch_and_protected_result_need_two_lists() {
+    for managed in [false, true] {
+        let phone = watched_launch();
+        {
+            let mut p = at(&phone);
+            p.launch_reply_delay = Duration::from_millis(231);
+            p.front_delay = Duration::from_secs(1);
+            p.read_delay = Duration::from_millis(1597);
+            p.orientation_delay = Duration::from_millis(145);
+            p.after_touches = Some((SUM.len(), write_display));
+        }
+        let how = keep_out(BANK);
+        let mut control = start(&phone);
+        if managed {
+            control = control.synchronizing(&how.reader, || Some(vec![BANK.into()]));
+        }
+        let began = Instant::now();
+        let report = control.tap_sequence(open_sum()).await;
+        {
+            let p = at(&phone);
+            assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
+            assert_eq!(
+                (p.tree_requests, p.questions, p.orientation_requests),
+                (1, 1, 1),
+                "managed={managed}"
+            );
+            assert_eq!(
+                p.times[0] - began,
+                Duration::from_millis(231 + 1597 + 145 + 1000)
+            );
+        }
+        let result = control
+            .read_tree(Read {
+                is_result: true,
+                quick: false,
+                ..how
+            })
+            .await
+            .unwrap();
+        assert!(result.complete);
+        let p = at(&phone);
+        assert_eq!((p.tree_requests, p.questions), (2, 2), "managed={managed}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_unmanaged_launch_rechecks_before_the_first_contact() {
+    for at_permit in [false, true] {
+        let phone = watched_launch();
+        let mut control = start(&phone);
+        fn switch(p: &mut Phone) {
+            p.lags = Some((
+                Front::App(BANK.into()),
+                Instant::now() + Duration::from_secs(5),
+            ));
+        }
+        if at_permit {
+            let phone = phone.clone();
+            control = control.asking_first(move || {
+                let mut p = at(&phone);
+                if p.orientation_requests != 0 {
+                    switch(&mut p);
+                }
+                Ok(())
+            });
+        } else {
+            at(&phone).during_orientation = Some(switch);
+        }
+        let report = control.tap_sequence(open_sum()).await;
+        let p = at(&phone);
+        assert!(p.downs.is_empty(), "{} taps: {report:?}", p.downs.len());
+        assert!(report.stopped.is_some());
+    }
+}
+
 fn launching_phone() -> Shared {
     let phone = watched();
     {
@@ -2092,6 +2191,39 @@ async fn the_last_highlight_can_outlive_the_start_of_the_identifier_scan() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_an_unrestricted_result_can_close_with_a_lock_check_alone() {
+    for case in ["clear", "locked", "excluded"] {
+        let (phone, control, mut how) = keypad().await;
+        if case != "excluded" {
+            how.keep_out.clear();
+        }
+        at(&phone).after_touches = Some((SUM.len(), write_display));
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len());
+        if case == "locked" {
+            at(&phone).during_tree = Some(|p| p.front = Front::Locked);
+        }
+        let before = at(&phone).questions;
+        let answer = control
+            .read_tree(Read {
+                is_result: true,
+                quick: false,
+                ..how
+            })
+            .await;
+        let p = at(&phone);
+        assert_eq!(answer.is_ok(), case != "locked", "{case}");
+        assert_eq!(p.tree_requests, 2);
+        assert_eq!(
+            p.questions - before,
+            usize::from(case == "excluded"),
+            "{case}"
+        );
+        assert_eq!(p.lock_checks, usize::from(case != "excluded"), "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn moving_results_need_a_complete_tree_even_without_protected_apps() {
     for protected in [false, true] {
         for case in [
@@ -2542,7 +2674,14 @@ async fn delivered_clear(video: bool) -> (Shared, Control, TapRead) {
 }
 
 async fn delivered_map(video: bool, reader: &str) -> (Shared, Control, TapRead) {
-    let (phone, control, mut tap) = clear_key().await;
+    deliver_clear_map(clear_key().await, video, reader).await
+}
+
+async fn deliver_clear_map(
+    (phone, control, mut tap): (Shared, Control, TapRead),
+    video: bool,
+    reader: &str,
+) -> (Shared, Control, TapRead) {
     tap.how.reader = reader.into();
     tap.wait = Wait::Sent;
     let control = control.synchronizing(&tap.how.reader, || Some(vec![BANK.into()]));
@@ -2816,6 +2955,211 @@ async fn a_delayed_notification_cannot_send_a_cached_clear_to_another_target() {
         sent.is_empty(),
         "unexpected (target, video, extra AX, first down): {sent:?}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_clear_rejects_a_picture_already_in_flight_during_a_switch() {
+    let ms = Duration::from_millis;
+    let mut sent = Vec::new();
+    for decoded in [65, 75, 85, 90, 95, 100] {
+        for case in [
+            "silent bank",
+            "silent lock",
+            "bank",
+            "lock",
+            "touch",
+            "return",
+            "layout",
+            "unclear",
+            "departure",
+        ] {
+            let (phone, control, tap) = delivered_clear(true).await;
+            let began = Instant::now();
+            {
+                let mut p = at(&phone);
+                p.video_until = Some(began - ms(50));
+                p.tap_frame = Some(old_picture);
+            }
+            let switch = async {
+                let received = began + ms(5);
+                sleep(ms(10)).await;
+                {
+                    let mut p = at(&phone);
+                    let heard = p.heard.as_ref().unwrap();
+                    let bank = Front::App(BANK.into());
+                    match case {
+                        "silent bank" => p.lags = Some((bank, began + ms(5000))),
+                        "silent lock" => p.lags = Some((Front::Locked, began + ms(5000))),
+                        "bank" => tell(heard, bank),
+                        "lock" => tell(heard, Front::Locked),
+                        "touch" => heard.log.changed(true),
+                        "return" => {
+                            tell(heard, bank);
+                            tell(heard, Front::App(CALC.into()));
+                            heard.log.reconciled();
+                        }
+                        "layout" => heard.log.changed(false),
+                        "unclear" => tell(heard, Front::Unclear("moving".into())),
+                        _ => heard.log.app_state(Front::App(CALC.into()), false, false),
+                    }
+                }
+                sleep(ms(decoded - 10)).await;
+                at(&phone).video_until = Some(received);
+            };
+            let (report, ()) = tokio::join!(control.tap_read(tap, clear_picker()), switch);
+            let p = at(&phone);
+            if !p.events.is_empty() || !p.downs.is_empty() || report.outcome != Outcome::NotSent {
+                sent.push((case, decoded, p.times.first().map(|at| *at - began)));
+            }
+        }
+    }
+    assert!(sent.is_empty(), "{} of 54 sent: {sent:?}", sent.len());
+}
+
+// The process and AX services already see Pay. The listener still has a
+// healthy heartbeat and a matching frame from before the switch is decoding.
+async fn delayed_clear_switch(received: u64, switched: u64, decoded: u64) -> Option<Duration> {
+    let ms = Duration::from_millis;
+    let phone = watched();
+    {
+        let mut p = at(&phone);
+        p.front = Front::App(CALC.into());
+        show_keys(&mut p);
+    }
+    telling_late(&phone, ms(140));
+    sleep(ms(1)).await;
+    at(&phone).heard.as_ref().unwrap().log.reconciled();
+    let how = Read {
+        quick: true,
+        ..keep_out(BANK)
+    };
+    let control = start(&phone);
+    let (phone, control, tap) =
+        deliver_clear_map(with_clear_key(phone, control, how), true, "cli").await;
+    let began = Instant::now();
+    {
+        let mut p = at(&phone);
+        p.video_until = Some(began - ms(50));
+        p.tap_frame = Some(old_picture);
+        // Allow the independent scan to span the transition, as on the phone.
+        p.read_delay = ms(300);
+    }
+    let switch = async {
+        sleep(ms(switched)).await;
+        {
+            let mut p = at(&phone);
+            p.front = Front::App(BANK.into());
+            let tree = tree_of(&mut p);
+            tree.app_name = Some("Bank".into());
+            tree.elements.last_mut().unwrap().name = Some("Pay".into());
+        }
+        sleep(ms(decoded - switched)).await;
+        at(&phone).video_until = Some(began + ms(received));
+    };
+    let (report, ()) = tokio::join!(control.tap_read(tap, clear_picker()), switch);
+    let p = at(&phone);
+    if p.downs.is_empty() {
+        assert_eq!(report.outcome, Outcome::NotSent, "{report:?}");
+        assert!(p.events.is_empty());
+    }
+    p.times.first().map(|at| *at - began)
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_clear_switch_in_the_second_and_fourth_windows() {
+    let early = delayed_clear_switch(65, 70, 95).await;
+    let late = delayed_clear_switch(185, 190, 215).await;
+    assert_eq!((early, late), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_clear_switch_cannot_restart_the_frame_deadline() {
+    let mut sent = Vec::new();
+    for received in [62, 68, 122, 128, 182, 188, 242, 248] {
+        for delay in [10, 20, 30, 40, 50, 60, 70, 80] {
+            let switched = received + 5;
+            let decoded = received + delay;
+            if let Some(down) = delayed_clear_switch(received, switched, decoded).await {
+                sent.push((received, switched, decoded, down));
+            }
+        }
+    }
+    assert!(sent.is_empty(), "{} of 64 sent: {sent:?}", sent.len());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_result_needs_a_current_picture_and_a_new_one_before_the_deadline() {
+    let ms = Duration::from_millis;
+    for (age, delay, extra) in [
+        (50, 10, 0),
+        (50, 60, 1),
+        (50, 95, 1),
+        (50, 215, 1),
+        (400, 10, 1),
+    ] {
+        let (phone, control, tap) = delivered_clear(true).await;
+        let began = Instant::now();
+        let questions = {
+            let mut p = at(&phone);
+            p.video_until = Some(began - ms(age));
+            p.tap_frame = Some(old_picture);
+            p.questions
+        };
+        let frames = async {
+            sleep(ms(delay)).await;
+            at(&phone).tap_frame = Some(|_| video_picture(0));
+        };
+        let (report, ()) = tokio::join!(control.tap_read(tap, clear_picker()), frames);
+        let p = at(&phone);
+        assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+        assert_eq!(
+            (p.tree_requests, p.questions, p.orientation_requests),
+            (1 + extra, questions + extra, 1),
+            "initial age {age} ms, new frame at {delay} ms"
+        );
+        assert_eq!(p.downs.len(), 1);
+        assert!(p.times[0] - began < ms(1000));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cold_decoder_settles_before_the_only_clear_scan_and_direction_check() {
+    let ms = Duration::from_millis;
+    let (phone, control, tap) = clear_key().await;
+    {
+        let mut p = at(&phone);
+        p.cold_decoder = true;
+        p.read_delay = ms(1546);
+        p.orientation_delay = ms(251);
+        p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+        p.tap_frame = Some(|_| TapFrame::Missing);
+        p.on_frame_request = Some(|p| {
+            assert_eq!(p.tree_requests, 0);
+            p.cold_decoder = false;
+            let stream = p.stream.clone().unwrap();
+            stream.send_replace(Scene {
+                changed: Some(Instant::now()),
+                ..Scene::default()
+            });
+            p.tap_frame = Some(|_| video_picture(0));
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(230)).await;
+                stream.send_replace(Scene {
+                    changed: Some(Instant::now()),
+                    settled: Some(Instant::now()),
+                    ..STILL
+                });
+            });
+        });
+    }
+    let report = control.tap_read(tap, clear_picker()).await;
+    let p = at(&phone);
+    assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+    assert_eq!(
+        (p.tree_requests, p.orientation_requests, p.downs.len()),
+        (1, 1, 1)
+    );
+    assert!(p.on_frame_request.is_none());
 }
 
 #[tokio::test(start_paused = true)]

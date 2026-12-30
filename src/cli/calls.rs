@@ -158,6 +158,15 @@ impl<D: Device> Device for Measured<D> {
         self.front_call(false)
     }
 
+    fn recent_front(&self, since: tokio::time::Instant) -> Option<crate::control::Front> {
+        self.inner.recent_front(since)
+    }
+
+    async fn ask_lock(&mut self) -> Result<bool, Fault> {
+        let _running = self.calls.begin("ask lock");
+        self.inner.ask_lock().await
+    }
+
     fn confirm_front(&mut self) -> Asking {
         self.front_call(true)
     }
@@ -302,6 +311,10 @@ impl<D: Device> Device for Measured<D> {
 
     fn tap_observer(&self) -> Option<crate::control::TapObserver> {
         self.inner.tap_observer()
+    }
+
+    fn needs_tap_frame(&self) -> bool {
+        self.inner.needs_tap_frame()
     }
 
     fn request_tap_frame(&mut self, until: tokio::time::Instant) {

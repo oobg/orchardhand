@@ -18,6 +18,10 @@ pub(super) struct TapEvents {
     // the launch. Once the row is selected, update permits neither.
     origin: Option<Front>,
     confirmed: bool,
+    // Only a transition from a reconciled origin can start an AX scan
+    // while the new process list is still pending.
+    watched_origin: bool,
+    arrived: bool,
     // A normal run selects the next target anew. A row keeps its points.
     layout: Option<u64>,
 }
@@ -30,6 +34,8 @@ impl TapEvents {
             foreground_events: revision.map_or(0, |r| r.foreground_events),
             origin: None,
             confirmed: false,
+            watched_origin: false,
+            arrived: false,
             layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
         }
     }
@@ -41,7 +47,31 @@ impl TapEvents {
                 .and_then(|r| r.last.as_deref())
                 .is_none_or(|last| last == front)
         });
+        events.watched_origin = events.origin.is_some()
+            && revision.is_some_and(|r| {
+                r.screen.is_some()
+                    && !r.unclear
+                    && !r.provisional
+                    && r.last.as_deref() == events.origin.as_ref()
+            });
         events
+    }
+
+    pub(super) fn watched_origin(&self) -> bool {
+        self.watched_origin
+    }
+
+    /// Positive evidence only. A cached publication, a partial list or
+    /// an old occurrence of the same app cannot establish this transition.
+    pub(super) fn saw_arrival(&self, rev: &FrontRevision, expect: &Expect) -> bool {
+        self.watched_origin
+            && self.source == Some(rev.source)
+            && !rev.unclear
+            && !rev.provisional
+            && rev.last.as_deref().is_some_and(|f| is_expected(f, expect))
+            && rev.arrival() == rev.last.as_deref()
+            && (self.arrived || self.foreground_events != rev.foreground_events)
+            && self.covers_launch(rev, expect)
     }
 
     /// The launch itself can start the listener. Bind it before the gate for
@@ -142,7 +172,10 @@ impl TapEvents {
             }
         }
         let moved = self.layout != now.layout;
+        let arrived = revision.is_some_and(|r| self.saw_arrival(r, expect));
         *self = Self {
+            watched_origin: self.watched_origin,
+            arrived,
             origin: self.origin.take(),
             confirmed: true,
             ..now

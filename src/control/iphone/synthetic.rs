@@ -64,6 +64,7 @@ struct State {
     app: Option<&'static str>,
     locked: bool,
     refuse: bool,
+    list_delay: Duration,
     release: Option<oneshot::Receiver<()>>,
     stop_gate: Option<StopGate>,
     display_gate: Option<oneshot::Receiver<()>>,
@@ -91,6 +92,7 @@ impl Phone {
                 app,
                 locked: false,
                 refuse: false,
+                list_delay: Duration::ZERO,
                 release: None,
                 stop_gate: None,
                 display_gate: None,
@@ -458,7 +460,14 @@ pub(super) fn processes(phone: Phone) -> Socket {
             }
             let body = if channel {
                 phone.count(|c| c.lists += 1);
-                archive(phone.0.state.lock().unwrap().app)
+                let (app, delay) = {
+                    let state = phone.0.state.lock().unwrap();
+                    (state.app, state.list_delay)
+                };
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                archive(app)
             } else {
                 channel = true;
                 vec![]
@@ -545,6 +554,130 @@ async fn protected_exits_follow_the_request_across_listener_start_and_reuse() {
         assert!(now.screen.is_none());
         device.release().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn foreground_callers_share_dispatch_but_not_a_previous_sample() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    let first = device.ask_front();
+    let second = device.ask_front();
+    let (one, two) = tokio::join!(first, second);
+    assert_eq!(one, Ok(Front::App(CALC.into())));
+    assert_eq!(two, one);
+    assert_eq!((phone.counts().lists, phone.counts().locks), (1, 1));
+    phone.locked();
+    assert_eq!(device.ask_front().await, Ok(Front::Locked));
+    assert_eq!(phone.counts().lists, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_shared_foreground_discards_both_waiters() {
+    let mut stale = 0;
+    for case in ["protected", "locked", "touch", "unclear"] {
+        let mut phone = Phone::new(Some(CALC));
+        let mut device = phone.connect(&|_| {}).await.unwrap();
+        device.protect_apps(&[SECRET.into()]);
+        device.resume_screen_events();
+        device
+            .fronts()
+            .unwrap()
+            .wait_for(Option::is_some)
+            .await
+            .unwrap();
+        let log = device.front.listener.as_ref().unwrap().log.clone();
+        phone.0.state.lock().unwrap().list_delay = Duration::from_millis(30);
+        let count = phone.counts().lists;
+        let first = device.ask_front();
+        let second = device.ask_front();
+        let interrupt = async {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            assert_eq!(phone.counts().lists, count + 1);
+            match case {
+                "protected" => log.app_state(Front::App(SECRET.into()), true, false),
+                "locked" => log.record(&Front::Locked),
+                "touch" => log.interrupted(crate::control::Interruption::Touch),
+                _ => log.record(&Front::Unclear("moving".into())),
+            }
+        };
+        let began = Instant::now();
+        let (one, two, ()) = tokio::join!(first, second, interrupt);
+        stale += [one, two]
+            .into_iter()
+            .filter(|f| *f == Ok(Front::App(CALC.into())))
+            .count();
+        assert_eq!(device.recent_front(began), None);
+        assert!(device.front.last_list.lock().unwrap().is_none());
+        device.release().await;
+    }
+    assert_eq!(stale, 0, "stale shared answers out of eight");
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_shared_foreground_checks_a_late_consumer_in_either_order() {
+    for reverse in [false, true] {
+        let mut phone = Phone::new(Some(CALC));
+        let mut device = phone.connect(&|_| {}).await.unwrap();
+        device.resume_screen_events();
+        device
+            .fronts()
+            .unwrap()
+            .wait_for(Option::is_some)
+            .await
+            .unwrap();
+        let first = device.ask_front();
+        let second = device.ask_front();
+        let (early, late) = if reverse {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        assert_eq!(early.await, Ok(Front::App(CALC.into())));
+        device.front.listener.as_ref().unwrap().log.changed(true);
+        assert!(late.await.is_err());
+        device.release().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recent_answer_is_bound_to_the_live_listener_and_input_boundary() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    device.resume_screen_events();
+    device
+        .fronts()
+        .unwrap()
+        .wait_for(Option::is_some)
+        .await
+        .unwrap();
+    let began = Instant::now();
+    let app = Front::App(CALC.into());
+    assert_eq!(device.ask_front().await, Ok(app.clone()));
+    let calls = phone.counts().lists;
+    for _ in 0..4 {
+        assert_eq!(device.recent_front(began), Some(app.clone()));
+    }
+    assert_eq!(phone.counts().lists, calls);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(device.recent_front(Instant::now()), None);
+    device.front.listener.as_ref().unwrap().log.changed(false);
+    assert_eq!(device.recent_front(began), None);
+    assert_eq!(device.ask_front().await, Ok(app));
+    phone.locked();
+    assert_eq!(device.ask_lock().await, Ok(true));
+    assert_eq!(device.recent_front(began), None);
+    device.release().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn home_preflight_checks_the_lock_without_a_process_list() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    assert_eq!(device.ask_lock().await, Ok(false));
+    phone.locked();
+    assert_eq!(device.ask_lock().await, Ok(true));
+    let calls = phone.counts();
+    assert_eq!((calls.locks, calls.lists, calls.stream), (2, 0, 0));
 }
 
 #[tokio::test(start_paused = true)]
@@ -669,7 +802,7 @@ async fn missing_display_returns_the_actual_open_error_and_reoffers_idle() {
     .unwrap();
     assert!(matches!(result, Err(Fault::Failed(_))));
     assert_eq!(phone.counts().display_errors, 1);
-    assert!(device.listener.is_none() && device.stream.is_none());
+    assert!(device.front.listener.is_none() && device.stream.is_none());
     assert!(film.fronts().is_none() && film.idle_offered());
     let c = phone.counts();
     assert_eq!(

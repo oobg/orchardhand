@@ -206,6 +206,8 @@ struct Phone {
     emoji_keyboard: bool,
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
+    lock_checks: usize,
+    cold_decoder: bool,
     tap_frame: Option<fn(&Phone) -> orchardhand::control::TapFrame>,
     on_frame_request: Option<Then>,
     video_since: Option<Instant>,
@@ -678,6 +680,12 @@ impl Page {
 }
 
 impl Device for Line {
+    async fn ask_lock(&mut self) -> Result<bool, Fault> {
+        let mut p = at(&self.0);
+        p.lock_checks += 1;
+        Ok(p.front == Front::Locked)
+    }
+
     async fn confirm_release(&mut self) -> Result<(), Fault> {
         let stalled = {
             let mut p = at(&self.0);
@@ -1051,6 +1059,10 @@ impl Device for Line {
         }))
     }
 
+    fn needs_tap_frame(&self) -> bool {
+        at(&self.0).cold_decoder
+    }
+
     fn request_tap_frame(&mut self, _: Instant) {
         let mut p = at(&self.0);
         if let Some(request) = p.on_frame_request.take() {
@@ -1285,6 +1297,8 @@ fn phone() -> Shared {
         flickers: false,
         moves: Vec::new(),
         picture_delay: Duration::ZERO,
+        lock_checks: 0,
+        cold_decoder: false,
         tap_frame: None,
         on_frame_request: None,
         pictured: Vec::new(),
@@ -7254,6 +7268,50 @@ async fn a_key_goes_to_the_right_app_only_and_gives_the_keyboard_back() {
         at(&phone).front = Front::App("com.example.web".into());
         assert_eq!(control.press_key(key(k)).await.outcome, Outcome::NotSent);
         assert_eq!(at(&phone).events.len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_home_rechecks_lock_even_with_an_unreconciled_heartbeat() {
+    let phone = phone();
+    telling_as(&phone, Front::App(APP.into()));
+    at(&phone).at_arm.push_back(|p| p.front = Front::Locked);
+    let result = start(&phone).go(Go::Home, vec![]).await;
+    let p = at(&phone);
+    assert!(p.events.is_empty(), "{:?}", p.events);
+    assert_eq!(result.outcome, Outcome::NotSent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitored_home_uses_the_lock_service_and_stops_if_locked_during_arming() {
+    for lock in [false, true] {
+        let phone = phone();
+        telling(&phone);
+        sleep(Duration::from_millis(1)).await;
+        {
+            let mut p = at(&phone);
+            p.heard.as_ref().unwrap().log.reconciled();
+            if lock {
+                p.at_arm.push_back(|p| p.front = Front::Locked);
+            }
+        }
+        let result = start(&phone).go(Go::Home, vec![]).await;
+        let p = at(&phone);
+        assert_eq!(p.lock_checks, 2);
+        assert_eq!(p.questions, 0);
+        if lock {
+            assert_eq!(result.outcome, Outcome::NotSent);
+            assert!(p.events.is_empty());
+        } else {
+            assert_eq!(result.front, Some(Front::Home));
+            assert_eq!(
+                p.events,
+                [
+                    Event::Button(Button::Home, true),
+                    Event::Button(Button::Home, false)
+                ]
+            );
+        }
     }
 }
 

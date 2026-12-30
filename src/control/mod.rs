@@ -253,6 +253,18 @@ pub trait Device: Send + 'static {
     /// late. Like a reading, the returned future does not hold on
     /// to the device, so that touches can go out meanwhile.
     fn ask_front(&mut self) -> Asking;
+    /// The most recent independent answer if it was requested after
+    /// `since` and a reconciled listener still covers that exact generation.
+    /// A caller needing a fresh sample uses `ask_front` instead.
+    fn recent_front(&self, _since: Instant) -> Option<Front> {
+        None
+    }
+    /// Home can leave any app. Before starting the display service it
+    /// needs only an independent lock answer, never a cached foreground.
+    fn ask_lock(&mut self) -> impl Future<Output = Result<bool, Fault>> + Send {
+        let answer = self.ask_front();
+        async move { answer.await.map(|front| front == Front::Locked) }
+    }
     /// Check connectivity when idle or after lift. A heartbeat can miss an
     /// app switch. Use `ask_front` to authorize input or release content.
     fn confirm_front(&mut self) -> Asking {
@@ -335,6 +347,11 @@ pub trait Device: Send + 'static {
     /// It must expire with the listener or decoder. Never used for input.
     fn tap_observer(&self) -> Option<TapObserver> {
         None
+    }
+    /// The input stream has no decoder chain yet. Prime it before a
+    /// Calculator scan so that asking for a key frame cannot invalidate AX.
+    fn needs_tap_frame(&self) -> bool {
+        false
     }
     /// Ask the open input stream for a reference picture before a named tap.
     fn request_tap_frame(&mut self, _until: Instant) {}
@@ -433,6 +450,7 @@ pub enum TapFrame {
     Unsupported,
     Missing,
     Current {
+        /// Earliest packet receipt, before reassembly and decoding.
         came: Instant,
         generation: u64,
         picture: Arc<rusty_h265::Picture>,
@@ -523,6 +541,10 @@ impl Interruption {
 }
 
 impl FrontRevision {
+    fn epoch(&self) -> (u64, u64, u64) {
+        (self.source, self.changes, self.foreground_events)
+    }
+
     // Even an identified departure cannot establish which app stayed.
     fn needs_first_list(&self) -> bool {
         self.provisional || (self.gaps != 0 && self.observed == 0)
@@ -780,8 +802,22 @@ impl FrontLog {
     // A direct question can disprove the listener but cannot publish news.
     // Before its first list, repeated answers about the same app are not
     // additional switches. Retain contradictory answers in the history.
+    #[cfg(test)]
     fn answered(&self, answer: Option<&Front>) {
+        self.answer_at(answer, self.revision().epoch()).unwrap();
+    }
+
+    // Compare and record under one lock. A direct answer can itself
+    // advance the epoch, so return the exact revision it established.
+    fn answer_at(
+        &self,
+        answer: Option<&Front>,
+        expected: (u64, u64, u64),
+    ) -> Option<FrontRevision> {
         let mut rev = self.0.lock().unwrap();
+        if rev.epoch() != expected {
+            return None;
+        }
         let latest = match rev.transitions.back() {
             Some((_, AppState::Foreground(front))) => Some(front),
             _ => None,
@@ -810,6 +846,7 @@ impl FrontLog {
                 rev.interrupt(Interruption::List);
             }
         }
+        Some(rev.clone())
     }
 
     /// Record a full list inside the watch write, including a return to the

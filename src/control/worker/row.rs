@@ -185,7 +185,8 @@ impl<C: Connect> Worker<C> {
                 loop {
                     let rev = self.device.as_ref().and_then(Device::front_revision);
                     if events.poll_opening(rev.as_ref(), expect)?.is_some()
-                        && !publishing(rev.as_ref(), expect, began)
+                        && (rev.as_ref().is_some_and(|r| events.saw_arrival(r, expect))
+                            || !publishing(rev.as_ref(), expect, began))
                     {
                         break;
                     }
@@ -236,6 +237,12 @@ impl<C: Connect> Worker<C> {
         let mut cached = delivered
             .as_ref()
             .and_then(|button| self.keypad_reading(&button.screen, &row.how, &mut expect));
+        if sequence
+            && cached.is_none()
+            && matches!(&expect, Some(Expect::App(id)) if id == crate::elements::CALCULATOR)
+        {
+            self.prime_keypad();
+        }
         let (mut shown, mut layout_changed, keys) = loop {
             let reuse = cached.is_some();
             let shown = if let Some(shown) = cached.take() {
@@ -317,6 +324,7 @@ impl<C: Connect> Worker<C> {
                 if let Some(events) = opening {
                     // No further launch exceptions, including during the
                     // permit callback and before the first actual down.
+                    self.verify_launch = !self.reader.managed && events.watched_origin();
                     self.pending_tap = Some(events);
                 }
                 let read = shown.began;

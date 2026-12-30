@@ -483,13 +483,25 @@ identifiers. It compares the public labels and kinds, requires the same reader a
 acknowledgement of the full result. Clear can consume this map once. The location cannot be carried over
 from a previous tap because Clear can turn into All Clear.
 
+When a Calculator row has to read its keys, a cold decoder can request its first key frame
+on the existing stream during that scan. For a single named Calculator tap that needs feedback,
+the worker makes this request before the scan. The motion detector marks a key request uncertain.
+Waiting for that uncertainty to settle first avoids invalidating the scan and repeating the
+direction check. An actual change, an ambiguous key or a stream that stays uncertain can still
+require a comparison. No key request bypasses the quiet period after an earlier input.
+
 The first contact on any delivered Calculator map, including a quick screen, requires a still frame
 that started arriving after the worker selected the button or the entire row. This applies to named
-taps, batch steps, fixed sequences and presets. The worker waits up to 60 ms for the existing decoder
-to show exactly matching app pixels. The listener must still report Calculator. Both checks continue
-through permission and finger down. An older frame can predate a switch even when the listener still
-reports Calculator. Without fresh evidence, the worker checks the foreground directly and requires
-a matching new accessibility scan before selecting again. A changed layout stops the request.
+taps, batch steps, fixed sequences and presets. The picture at selection must already be
+current. The worker gives the existing decoder one 60 ms interval from selection to show
+exactly matching app pixels. The interval never restarts. A frame that starts at 65 ms
+can still show Calculator after a switch at 70 ms when decoding ends at 95 ms and
+the notification is 140 ms late. The same risk applies to every later interval.
+The tap decoder carries the earliest RTP packet time through reassembly and decoding.
+Viewer timestamps still refer to the last packet. The new frame must remain under 150 ms
+old and the listener must still report Calculator through permission and finger down.
+Without fresh evidence, the worker checks the foreground directly and requires a matching
+new accessibility scan before selecting again. A changed layout stops the request.
 Subsequent contacts in a fixed row retain the existing event checks. The direction check uses the
 same SpringBoard service connection but asks for a fresh answer.
 The connection is discarded on reset. A silent half turn can leave the listener counters untouched.
@@ -521,11 +533,21 @@ The paired comparison starts 350 ms after the previous lift. Additional repeats 
 `ohand taps` sends a distinct one-screen request with an optional open and one name per argument.
 An ordinary `ohand run` can still select each button on a different screen.
 A launch starts the foreground listener while confirmation is pending. The launch answer can describe an app
-that has already left by the time the phone is ready. Without a reconciled live view, the worker asks for the
-foreground again immediately before AX. Each scan also needs a fresh closing check unless an uninterrupted,
+that has already left by the time the phone is ready. Without a reconciled live view or a verified
+arrival from a reconciled origin, the worker asks for the foreground again immediately before AX. Each scan also needs a fresh closing check unless an uninterrupted,
 reconciled listener covers the dump. A first process list that arrives during a dump can qualify only if
 a heartbeat preceded the data, there was no earlier publication or gap, the generation stayed unchanged
 and the same app is in front.
+
+When a reconciled listener covers the launch origin, the worker gives a foreground notification
+up to 100 ms after the launch reply to arrive. A positive arrival on that same channel can start
+the first keypad scan immediately. It must account for the entire transition and match the live
+publication. A pending process list cannot authorize a tap. Without a reconciled view or a trusted
+root the managed reader still checks the app independently after the scan. An unmanaged
+row starting from a watched origin asks independently after permission, before its first down.
+A launch invalidates
+earlier points, even for an app with a fixed keypad. A matching name or layout alone cannot
+rule out a different mode, an overlay or an unreported switch.
 
 Whether starting at Home or in an app, the worker watches for interruptions from immediately before launch.
 The monitor may still be reporting the requested app's arrival while the first scan runs.
@@ -575,7 +597,9 @@ has no trusted AX root yet. A question before the scan cannot detect an unreport
 Once the reader knows the root, the same reconciled monitor can cover a quick scan on its own.
 
 For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
-opening app check. A direct question closes the scan under protection rules. With that listener the
+opening app check. A direct question closes the scan under protection rules. Only with no excluded
+apps, a complete Calculator result with identifiers, the same trusted root and an unchanged reconciled
+listener can a separate lock query close the scan without another process list. With that listener the
 worker allows 300 ms from the last lift for feedback, including time spent confirming delivery.
 Overlapping highlights may still be moving then. The worker can use the complete result if the same
 monitor and foreground cover the row and scan, the AX root matches and the layout stays fixed during
@@ -592,11 +616,39 @@ the new layout, but still stops on app changes.
 Even when the first process list is pending, a layout change after the last point and before the
 result scan no longer invalidates spent coordinates. A layout change during that scan still vetoes it.
 
+The connection's `FrontState` owns the active listener, foreground services and most recent list.
+The Instruments `runningProcesses` call returns the full list. The host filters it after receipt.
+There is no fixed one-second wait. Lockdown checks the lock concurrently. Direct callers waiting
+for the same dispatch share a request. The connection generation and listener counters must
+still match before updating the process cache and publishing the response. Both waiters check
+again when they consume the answer, including one that resumes late. A listener replacement,
+touch, lock, unresolved event or foreground change invalidates earlier samples.
+After dispatch a new security check cannot join it, because
+the answer may describe the screen before a later input or AX dump. A recent answer can serve a
+status or pre-launch observation for up to two seconds from submission on the same live, reconciled
+generation.
+Heartbeats never extend that time. Before preparing Home only the lock is needed. Home retains
+the old app for Back. Even without a reconciled view, each standalone Home press checks the
+lock independently after preparation, spacing and permission. A live view gives a new Home
+publication up to 100 ms to arrive before asking the phone for a list.
+
+The AX decoder processes one element at a time and borrows the nested archive bytes. It still
+checks the entire tree. Filtering the dump down to the requested keys would miss overlapping
+controls and secure fields. The observed protocol has no key-only query.
+
 The AX service sends one start request. A quick read accepts the first usable dump. The result scan
 waits for identifiers on that same connection because the displayed number can occur only in an
 identifier. The service must confirm cleanup. With a 2,377 ms identifier scan and a 1,100 ms independent
 closing check, these two calls alone take 3,477 ms. Reusing the resulting map saves the next scan.
 It cannot make a fresh protected result available within a second at these device timings.
+
+For the iOS 27 trace at `94c7d0a0`, the 231 ms launch, 1,597 ms initial dump and 145 ms
+direction check alone total 1,973 ms. With a one-second independent process query, the
+watched launch replay takes 2,973 ms to first contact. Its protected result takes a second
+process query in addition to the result dump, which alone took 2,322 ms in the trace.
+Removing the second Clear scan and direction check saves
+1,664 + 343 ms and 1,617 + 151 ms of calls respectively, before allowing for decoder warmup.
+These differences are estimates from the old trace. They are not new device measurements.
 
 The iOS 27 trace for ten taps contained one initial scan and two before each of the next nine taps.
 The previous batch selected each name separately. A changed or undated video invalidated the previous

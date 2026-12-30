@@ -411,6 +411,48 @@ impl<C: Connect> Worker<C> {
             .then_some(value)
     }
 
+    /// Prime only a cold decoder, never replace the evidence for a cache
+    /// hit. A row can overlap warmup with its mandatory keypad scan.
+    pub(super) fn prime_keypad(&mut self) -> bool {
+        let Some(device) = self.device.as_mut().filter(|d| d.needs_tap_frame()) else {
+            return false;
+        };
+        device.request_tap_frame(Instant::now() + PICTURE_AFTER);
+        true
+    }
+
+    /// A requested key frame breaks motion coverage. Let the detector
+    /// settle before taking the first sample used for a named tap. If it
+    /// stays uncertain, ordinary comparison rules still apply.
+    pub(super) async fn prime_clear(&mut self) -> Result<bool, Reason> {
+        if !self.prime_keypad() {
+            return Ok(false);
+        }
+        let until = Instant::now() + PICTURE_AFTER;
+        loop {
+            self.check_prepared_view()?;
+            let Some(scene) = self.scene() else { break };
+            if scene.is_still && current(self.device.as_ref().unwrap(), scene).is_some() {
+                break;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // A lost key request expires after one second. Never count
+                // that expiry as proof of stillness on an earlier scan.
+                if !scene.is_still && scene.changed.is_some() {
+                    let stop = until + Duration::from_secs(1);
+                    while Instant::now() < stop && self.scene().is_some_and(|s| !s.is_still) {
+                        self.hold(NOTICE).await?;
+                        self.check_prepared_view()?;
+                    }
+                }
+                break;
+            }
+            self.hold(left.min(NOTICE)).await?;
+        }
+        Ok(true)
+    }
+
     // Return true only if the request left a previously still scene uncertain.
     async fn prepare_tap_video(
         &mut self,

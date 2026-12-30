@@ -356,6 +356,8 @@ impl<C: Connect> Worker<C> {
         }
         let after = Instant::now();
         button.selected_at = Some(after);
+        // One deadline from selection. A later window could accept a frame
+        // that began before a switch whose notification is still in flight.
         let until = after + Duration::from_millis(60);
         while Instant::now() < until
             && let Some(crate::control::TapFrame::Current { came, .. }) =
@@ -366,7 +368,8 @@ impl<C: Connect> Worker<C> {
                 .await?;
             self.check_prepared_view()?;
         }
-        Ok(self.can_repeat(button))
+        // The timer may resume late, with a picture already decoded.
+        Ok(Instant::now() < until && self.can_repeat(button))
     }
 
     /// The listener can still say Calculator at both ends of an AX scan
