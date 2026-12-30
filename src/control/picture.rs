@@ -58,81 +58,164 @@ pub(crate) const VISIBLE: u32 = 10;
 /// Around a point, as a part of the width: about the size of a button.
 pub(crate) const NEAR: f64 = 0.07;
 
-/// Compare decoded pixels so encoder metadata cannot create motion.
-pub(crate) fn same_pixels(before: &[u8], now: &[u8]) -> bool {
-    before == now || matches!((decode(before), decode(now)), (Some(a), Some(b)) if a == b)
+/// Borrow the original bytes and decode at most once across exact and
+/// three-frame comparisons, including failed decodes.
+pub(crate) struct Image<'a> {
+    png: &'a [u8],
+    pixels: std::sync::OnceLock<Option<Picture>>,
 }
 
-/// Only a watched canvas with no AX controls can use this exception.
-/// Check every pixel, including fixed lettering over a moving background.
-/// No pixel may change once and settle, even far from the target.
+impl<'a> Image<'a> {
+    pub(crate) fn new(png: &'a [u8]) -> Self {
+        Self {
+            png,
+            pixels: Default::default(),
+        }
+    }
+
+    fn pixels(&self) -> Option<&Picture> {
+        self.pixels.get_or_init(|| decode(self.png)).as_ref()
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.png == other.png || matches!((self.pixels(),other.pixels()),(Some(a),Some(b)) if a==b)
+    }
+
+    /// Only a watched canvas with no AX controls can use this exception.
+    /// Check every pixel, including fixed lettering over a moving background.
+    /// No pixel may change once and settle, even far from the target.
+    pub(crate) fn animated(&self, middle: &Self, latest: &Self, point: Point) -> bool {
+        if middle.png == latest.png {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.pixels(), middle.pixels()) else {
+            return false;
+        };
+        let shape = |p: &Picture| (p.width, p.height, p.pixel, p.line);
+        if shape(a) != shape(b) {
+            return false;
+        }
+        let x = point.x() * a.width as f64;
+        let y = point.y() * a.height as f64;
+        let radius = NEAR * a.width as f64 + SQUARE as f64 / 2.;
+        let near = |at: usize, center: f64| ((at + SQUARE / 2) as f64 - center).abs() <= radius;
+        let columns = a.width.div_ceil(SQUARE);
+        let total = columns * a.height.div_ceil(SQUARE);
+        let mut moving = 0;
+        let (mut low, mut high) = (255, 0);
+        // Reject a changed target before allocating a third decoded frame.
+        for top in (0..a.height).step_by(SQUARE).filter(|&top| near(top, y)) {
+            for left in (0..a.width).step_by(SQUARE).filter(|&left| near(left, x)) {
+                for row in top..(top + SQUARE).min(a.height) {
+                    let start = row * a.line + left * a.pixel;
+                    let end = row * a.line + (left + SQUARE).min(a.width) * a.pixel;
+                    let original = &a.data[start..end];
+                    if original != &b.data[start..end] {
+                        return false;
+                    }
+                    if (row as f64 - y).abs() <= NEAR * a.width as f64 / 2. {
+                        for (offset, pixel) in original.chunks_exact(a.pixel).enumerate() {
+                            if ((left + offset) as f64 - x).abs() <= NEAR * a.width as f64 / 2. {
+                                low = low.min(pixel[0]);
+                                high = high.max(pixel[0]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if high.saturating_sub(low) < 32 {
+            return false;
+        }
+        let Some(c) = latest.pixels() else {
+            return false;
+        };
+        if shape(a) != shape(c) {
+            return false;
+        }
+        for top in (0..a.height).step_by(SQUARE) {
+            let bottom = (top + SQUARE).min(a.height);
+            let target_rows = near(top, y);
+            // Most distant scanlines are identical. Compare the contiguous
+            // band once instead of revisiting it in narrow tile columns.
+            if !target_rows {
+                let band = top * a.line..bottom * a.line;
+                let original = &a.data[band.clone()];
+                if original == &b.data[band.clone()] && original == &c.data[band] {
+                    continue;
+                }
+            }
+            for left in (0..a.width).step_by(SQUARE) {
+                let near = target_rows && near(left, x);
+                let mut changed = false;
+                for row in top..bottom {
+                    let start = row * a.line + left * a.pixel;
+                    let end = row * a.line + (left + SQUARE).min(a.width) * a.pixel;
+                    let original = &a.data[start..end];
+                    // The target already matched the middle frame above.
+                    if (!near && original != &b.data[start..end]) || original != &c.data[start..end]
+                    {
+                        if near {
+                            return false;
+                        }
+                        for i in (start..end).step_by(a.pixel) {
+                            let range = i..i + a.pixel;
+                            let (first, second, third) = (
+                                &a.data[range.clone()],
+                                &b.data[range.clone()],
+                                &c.data[range],
+                            );
+                            if first == second && second == third {
+                                continue;
+                            }
+                            // Reject both a settled edit and a change seen only
+                            // in the last frame. Alpha is never motion evidence.
+                            if !keeps_moving(first, second, third) || changed_edge(a, b, c, i) {
+                                return false;
+                            }
+                            changed = true;
+                        }
+                    }
+                }
+                moving += usize::from(changed);
+                if moving * 2 >= total {
+                    return false;
+                }
+            }
+        }
+        moving > 0
+    }
+}
+
+pub(crate) fn same_pixels(before: &[u8], now: &[u8]) -> bool {
+    Image::new(before).same(&Image::new(now))
+}
+
 pub(crate) fn animated_background(
     before: &[u8],
     middle: &[u8],
     latest: &[u8],
     point: Point,
 ) -> bool {
-    if middle == latest {
-        return false;
-    }
-    let (Some(a), Some(b), Some(c)) = (decode(before), decode(middle), decode(latest)) else {
-        return false;
+    Image::new(before).animated(&Image::new(middle), &Image::new(latest), point)
+}
+
+// A stroke disappearing into a moving background can change on both
+// transitions. So can text blended into that background. If two moving
+// neighbors merge or split and stay that way, the edit has settled even
+// though neither absolute color has. Fixed lettering is checked separately.
+fn changed_edge(a: &Picture, b: &Picture, c: &Picture, i: usize) -> bool {
+    let n = a.pixel;
+    let same = |p: &Picture, j: usize| p.data[i..i + n] == p.data[j..j + n];
+    let edited = |j: usize| {
+        let middle = same(b, j);
+        same(a, j) != middle
+            && same(c, j) == middle
+            && keeps_moving(&a.data[j..j + n], &b.data[j..j + n], &c.data[j..j + n])
     };
-    let shape = |p: &Picture| (p.width, p.height, p.pixel, p.line);
-    if shape(&a) != shape(&b) || shape(&b) != shape(&c) {
-        return false;
-    }
-    let x = point.x() * a.width as f64;
-    let y = point.y() * a.height as f64;
-    let radius = NEAR * a.width as f64 + SQUARE as f64 / 2.;
-    let mut moving = 0;
-    let mut total = 0;
-    let (mut low, mut high) = (255, 0);
-    for top in (0..a.height).step_by(SQUARE) {
-        for left in (0..a.width).step_by(SQUARE) {
-            total += 1;
-            let near = ((left + SQUARE / 2) as f64 - x).abs() <= radius
-                && ((top + SQUARE / 2) as f64 - y).abs() <= radius;
-            let mut changed = false;
-            for row in top..(top + SQUARE).min(a.height) {
-                let start = row * a.line + left * a.pixel;
-                let end = row * a.line + (left + SQUARE).min(a.width) * a.pixel;
-                let original = &a.data[start..end];
-                if original != &b.data[start..end] || original != &c.data[start..end] {
-                    if near {
-                        return false;
-                    }
-                    for i in (start..end).step_by(a.pixel) {
-                        let range = i..i + a.pixel;
-                        let (first, second, third) = (
-                            &a.data[range.clone()],
-                            &b.data[range.clone()],
-                            &c.data[range],
-                        );
-                        if first == second && second == third {
-                            continue;
-                        }
-                        // Reject both a settled edit and a change seen only
-                        // in the last frame. Alpha is never motion evidence.
-                        if !keeps_moving(first, second, third) {
-                            return false;
-                        }
-                        changed = true;
-                    }
-                }
-                if near && (row as f64 - y).abs() <= NEAR * a.width as f64 / 2. {
-                    for (offset, pixel) in original.chunks_exact(a.pixel).enumerate() {
-                        if ((left + offset) as f64 - x).abs() <= NEAR * a.width as f64 / 2. {
-                            low = low.min(pixel[0]);
-                            high = high.max(pixel[0]);
-                        }
-                    }
-                }
-            }
-            moving += usize::from(changed);
-        }
-    }
-    moving > 0 && moving * 2 < total && high.saturating_sub(low) >= 32
+    // Visit each pair once, including edges across tile boundaries.
+    (i % a.line + n < a.line && edited(i + n))
+        || (i + a.line < a.height * a.line && edited(i + a.line))
 }
 
 fn keeps_moving(first: &[u8], second: &[u8], third: &[u8]) -> bool {
@@ -160,7 +243,7 @@ pub(crate) fn difference(a: &Picture, b: &Picture, left: usize, top: usize) -> u
     sum / count.max(1)
 }
 
-pub(super) fn size(image: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn size(image: &[u8]) -> Option<(u32, u32)> {
     let header = image.get(12..24)?;
     if &header[..4] != b"IHDR" {
         return None;
@@ -196,6 +279,24 @@ pub(super) fn display(image: &[u8], way: Orientation) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
+pub(crate) fn bench_t2(name: &str, mut run: impl FnMut()) {
+    let batch = if name.starts_with("gop") { 16 } else { 1 };
+    for _ in 0..10 {
+        run();
+    }
+    let mut times = [0.; 100];
+    for us in &mut times {
+        let start = std::time::Instant::now();
+        for _ in 0..batch {
+            std::hint::black_box(&mut run)();
+        }
+        *us = start.elapsed().as_secs_f64() * 1e6 / f64::from(batch);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("T2 {name} p50={:.3} p95={:.3} us", times[49], times[94]);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -225,6 +326,106 @@ mod tests {
                     assert_eq!(value, 1 + (p.x() * 2.0) as u8 + 2 * (p.y() * 3.0) as u8);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reused_png_comparison_still_vetoes_one_settled_pixel_or_alpha_change() {
+        let mut image = Picture {
+            width: 120,
+            height: 240,
+            pixel: 4,
+            line: 480,
+            data: vec![42; 120 * 240 * 4],
+        };
+        image.data[120 * 480 + 60 * 4] = 255;
+        let png = |image: &Picture| encode(image, png::Compression::Fast).unwrap();
+        let first = png(&image);
+        let before = Image::new(&first);
+        let point = Point::new(0.5, 0.5).unwrap();
+        for channel in 0..4 {
+            image.data[channel] = 43;
+            let second = png(&image);
+            let middle = Image::new(&second);
+            assert!(!before.same(&middle));
+            image.data[channel] = 44;
+            let third = png(&image);
+            assert_eq!(
+                before.animated(&middle, &Image::new(&third), point),
+                channel != 3
+            );
+            image.data[4] = 88;
+            let edit = png(&image);
+            assert!(!before.animated(&middle, &Image::new(&edit), point));
+            image.data[4] = 42;
+            image.data[channel] = 42;
+        }
+    }
+
+    #[test]
+    fn a_disappearing_stroke_or_blended_price_change_vetoes_canvas_contact() {
+        let price = |background: u8, digit: u8, opacity: u16| {
+            let mut image = Picture {
+                width: 120,
+                height: 240,
+                pixel: 1,
+                line: 120,
+                data: vec![24; 120 * 240],
+            };
+            // Fixed high-contrast target and a moving tile in the opposite corner.
+            image.data[120 * 120 + 60] = 245;
+            for row in image.data.as_chunks_mut::<120>().0.iter_mut().skip(210) {
+                row[90..].fill(background);
+            }
+            let digit = match digit {
+                1 => [2, 6, 2, 2, 7],
+                8 => [7, 5, 7, 5, 7],
+                9 => [7, 5, 7, 1, 7],
+                _ => unreachable!(),
+            };
+            for (i, glyph) in [[2, 7, 6, 3, 7], digit, [7, 5, 5, 5, 7]].iter().enumerate() {
+                for (y, bits) in glyph.iter().enumerate() {
+                    for x in 0..3 {
+                        if bits & (4 >> x) != 0 {
+                            image.data[(234 + y) * 120 + 108 + 4 * i + x] =
+                                ((opacity * 248 + (4 - opacity) * u16::from(background)) / 4) as u8;
+                        }
+                    }
+                }
+            }
+            encode(&image, png::Compression::Fast).unwrap()
+        };
+        let target = Point::new(0.5, 0.5).unwrap();
+        for opacity in [4, 3] {
+            let before = price(24, 8, opacity);
+            let unchanged = price(24, 9, opacity);
+            let differences = decode(&before)
+                .unwrap()
+                .data
+                .into_iter()
+                .zip(decode(&unchanged).unwrap().data)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(differences, 1);
+            let middle = price(100, 9, opacity);
+            let latest = price(210, 9, opacity);
+            assert!(animated_background(&unchanged, &middle, &latest, target));
+            assert!(!animated_background(
+                &price(24, 1, opacity),
+                &middle,
+                &latest,
+                target
+            ));
+            assert!(
+                !animated_background(&before, &middle, &latest, target),
+                "$80 to $90 at {opacity}/4"
+            );
+            assert!(!animated_background(
+                &unchanged,
+                &price(100, 8, opacity),
+                &price(210, 8, opacity),
+                target
+            ));
         }
     }
 }
