@@ -241,6 +241,28 @@ async fn clear_once(control: &Control, how: Read) -> crate::control::Report {
 
 #[tokio::test(start_paused = true)]
 async fn rtcp_reports_without_rtp_cannot_clear_a_replaced_key() {
+    replaced_key_after_reports(VideoLoss::Silence).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rtcp_missing_tail_cannot_clear_a_replaced_key() {
+    replaced_key_after_reports(VideoLoss::MissingTail).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rtcp_duplicate_rtp_cannot_clear_a_replaced_key() {
+    replaced_key_after_reports(VideoLoss::Duplicates).await;
+}
+
+enum VideoLoss {
+    Silence,
+    MissingTail,
+    Duplicates,
+}
+
+async fn replaced_key_after_reports(loss: VideoLoss) {
+    use crate::control::iphone::Reel;
+
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
     stationary_pad(&phone);
@@ -252,12 +274,26 @@ async fn rtcp_reports_without_rtp_cannot_clear_a_replaced_key() {
     let crate::control::TapFrame::Current { came, .. } = phone.tap_frame() else {
         panic!("missing result picture");
     };
-    let mut reel = crate::control::iphone::Reel::still_key(came);
-    for second in 0..=12 {
-        tokio::time::sleep_until(came + second * 1000 * MS).await;
-        reel.sender_report(second, 10 + second, 500 + 100 * second);
-    }
-    tokio::time::sleep_until(came + 12330 * MS).await;
+    let reel = if matches!(loss, VideoLoss::Silence) {
+        let mut reel = Reel::still_key(came);
+        for second in 0..=12 {
+            tokio::time::sleep_until(came + second * 1000 * MS).await;
+            reel.sender_report(second, 10 + second, 500 + 100 * second);
+        }
+        tokio::time::sleep_until(came + 12330 * MS).await;
+        reel
+    } else {
+        let duplicate = matches!(loss, VideoLoss::Duplicates);
+        let mut reel = Reel::reported_key(came, duplicate);
+        // Five packets followed SR 9. SR 74 reports a missing tail.
+        // With duplicates only, even a one-packet advance is a gap.
+        for second in 1..=2 {
+            tokio::time::sleep_until(came + second * 1000 * MS).await;
+            reel.sender_report(second, if duplicate { 15 } else { 74 }, 14_000);
+        }
+        tokio::time::sleep_until(came + 2330 * MS).await;
+        reel
+    };
     {
         let mut s = phone.state();
         s.reel = Some(Box::new(reel));
