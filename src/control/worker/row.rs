@@ -184,7 +184,9 @@ impl<C: Connect> Worker<C> {
             } else {
                 loop {
                     let rev = self.device.as_ref().and_then(Device::front_revision);
-                    if events.poll_opening(rev.as_ref(), expect)?.is_some() {
+                    if events.poll_opening(rev.as_ref(), expect)?.is_some()
+                        && !publishing(rev.as_ref(), expect, began)
+                    {
                         break;
                     }
                     if began.elapsed() >= self.limits.settle {
@@ -227,37 +229,63 @@ impl<C: Connect> Worker<C> {
             let revision = self.device.as_ref().and_then(Device::front_revision);
             self.pending_tap = Some(batch::TapEvents::new(revision.as_ref(), true));
         }
-        let mut shown = match self.keypad_reading(&row.how, &mut expect) {
-            Some(shown) => shown,
-            None => {
-                self.read_for_tap(&row.how, &mut expect, opening.as_ref())
+        let mut delivered = self.delivered_button().filter(|_| opening.is_none());
+        let from_map = delivered
+            .as_ref()
+            .is_some_and(|button| self.calculator_map(button, &row.how));
+        let mut cached = delivered
+            .as_ref()
+            .and_then(|button| self.keypad_reading(&button.screen, &row.how, &mut expect));
+        let (mut shown, mut layout_changed, keys) = loop {
+            let reuse = cached.is_some();
+            let shown = if let Some(shown) = cached.take() {
+                shown
+            } else if from_map && let Some(button) = &delivered {
+                Box::pin(self.recheck_map(&button.screen, &row.how, &mut expect)).await?
+            } else {
+                self.read_for_tap(&row.how, &mut expect, opening.as_mut())
                     .await?
+            };
+            let expected = expect.as_ref().ok_or(Reason::NoExpectedApp)?;
+            let changed = self
+                .check_row_reading(&shown, expected, opening.as_mut())
+                .await?;
+            if opening.is_none() && self.prepared_view.is_none() && self.armed_at.is_some() {
+                if shown.monitored {
+                    self.prepared_view = self.reading_view.clone();
+                } else if sequence && let Some(view) = self.monitored() {
+                    // The first listener may start during the scan. Both direct
+                    // checks must agree and no intervening event is allowed.
+                    self.judge(view.front.clone(), expected)?;
+                    self.prepared_view = Some(view);
+                }
             }
+            let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
+            if reuse && let Some(button) = &mut delivered {
+                // A preset can start with Clear or any other key. Start the
+                // frame window only after the entire selection has returned.
+                if from_map && !self.map_ready(button).await? {
+                    continue;
+                }
+                self.button = delivered.take();
+            }
+            break (shown, changed, keys);
         };
         times.push(("read keys", began.elapsed()));
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
-        let mut layout_changed = self
-            .check_row_reading(&shown, &expect, opening.as_mut())
-            .await?;
-        if opening.is_none() && self.prepared_view.is_none() && self.armed_at.is_some() {
-            if shown.monitored {
-                self.prepared_view = self.reading_view.clone();
-            } else if sequence && let Some(view) = self.monitored() {
-                // The first listener may start during the scan. Both direct
-                // checks must agree and no intervening event is allowed.
-                self.judge(view.front.clone(), &expect)?;
-                self.prepared_view = Some(view);
-            }
-        }
         let says = shown.tree.says();
         let app_mark = shown.tree.app_mark();
-        let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
         let mut readings = 1;
         loop {
             let points = keys.iter().map(|key| shown.tree.point_of(key));
             let points = points.collect::<Result<Vec<_>, _>>()?;
             began = Instant::now();
-            let known = if sequence || self.prepared_view.is_some() {
+            let known = if layout_changed {
+                // No contact is possible on this reading. Compare the
+                // replacement first, then arm and check its direction once.
+                // check_row_reading still pins the direction of both dumps.
+                shown.began
+            } else if sequence || self.prepared_view.is_some() {
                 if let Some(reason) = self
                     .arm_and_turn(&expect, Press::Once, shown.said.as_ref())
                     .await?
@@ -311,7 +339,7 @@ impl<C: Connect> Worker<C> {
             // The comparison is a separate scan, with the same foreground
             // requirements as the first one.
             shown = self
-                .read_for_tap(&row.how, &mut Some(expect.clone()), opening.as_ref())
+                .read_for_tap(&row.how, &mut Some(expect.clone()), opening.as_mut())
                 .await?;
             times.push(("read keys again", began.elapsed()));
             if self
@@ -369,10 +397,12 @@ impl<C: Connect> Worker<C> {
                 self.prepared_view = Some(view);
                 return Ok(moved);
             }
+            let publishing = publishing(revision.as_ref(), expect, began);
             let pending = revision
                 .is_some_and(|r| r.needs_first_list() || r.last.as_deref() == Some(&Front::Home));
             if self.prepared_view.is_none()
                 && !pending
+                && !publishing
                 && !(armed && self.awaits_first_news() && began.elapsed() < PICTURE_AFTER)
             {
                 return Ok(moved);
@@ -410,6 +440,20 @@ impl<C: Connect> Worker<C> {
             false => Err(Reason::KeysMoved),
         }
     }
+}
+
+// Allow one beat for the listener to adopt a direct launch answer.
+fn publishing(
+    revision: Option<&crate::control::FrontRevision>,
+    expect: &Expect,
+    began: Instant,
+) -> bool {
+    began.elapsed() < PICTURE_AFTER
+        && revision.is_some_and(|r| {
+            r.first_beat.is_some()
+                && r.screen.is_none()
+                && r.last.as_deref().is_some_and(|f| is_expected(f, expect))
+        })
 }
 
 fn choose_row(

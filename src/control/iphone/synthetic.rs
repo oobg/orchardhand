@@ -473,6 +473,40 @@ pub(super) fn processes(phone: Phone) -> Socket {
 }
 
 #[tokio::test(start_paused = true)]
+async fn direction_reuses_the_service_but_never_the_answer() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    let (ours, mut peer) = duplex(1 << 16);
+    *device.orientation.lock().await = Some(SpringBoardServicesClient::new(idevice::Idevice::new(
+        Box::new(ours),
+        "test",
+    )));
+    for (value, expected) in [(1u64, Orientation::Portrait), (2, Orientation::UpsideDown)] {
+        let (go, ready) = oneshot::channel();
+        let question = tokio::spawn(device.ask_orientation(ready));
+        assert!(
+            timeout(Duration::from_millis(5), peer.read_u8())
+                .await
+                .is_err()
+        );
+        go.send(()).unwrap();
+        let request = read(&mut peer).await.unwrap();
+        assert_eq!(
+            request["command"].as_string(),
+            Some("getInterfaceOrientation")
+        );
+        reply(
+            &mut peer,
+            Dictionary::from_iter([("interfaceOrientation", Value::from(value))]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(question.await.unwrap(), Some(expected));
+    }
+    device.release().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn protected_exits_follow_the_request_across_listener_start_and_reuse() {
     for active in [false, true] {
         let mut phone = Phone::new(Some(CALC));

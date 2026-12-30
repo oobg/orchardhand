@@ -44,8 +44,8 @@ pub(crate) fn calculator_key(tree: &Tree, element: &Element) -> bool {
             .any(|(key, names)| key != "clear" && is_called(element, names))
 }
 
-/// C can turn into AC without a listener event. Never reuse its location,
-/// even when the app's display name or the rest of the keypad is unfamiliar.
+/// C can turn into AC without a listener event. Never carry its location
+/// across a contact, even when the rest of the keypad is unchanged.
 pub(crate) fn calculator_clear(tree: &Tree, element: &Element) -> bool {
     tree.app.bundle_id.as_deref() == Some(CALCULATOR) && is_called(element, &PAD.keys["clear"])
 }

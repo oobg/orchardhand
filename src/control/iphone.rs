@@ -253,6 +253,9 @@ pub struct IPhone {
     apps: Arc<Mutex<Option<AppServiceClient<Socket>>>>,
     turns: tree::Turns,
     accessibility: tree::Service,
+    // Reuse the SpringBoard connection, never a previous reply. iOS
+    // does not reliably notify us of a half turn.
+    orientation: Arc<Mutex<Option<SpringBoardServicesClient>>>,
     // Services stay open between calls. Each is taken out while in use, so one
     // that was interrupted halfway is never used again.
     images: Option<ScreenCaptureServiceClient<Socket>>,
@@ -336,6 +339,7 @@ impl IPhone {
             power: Arc::default(),
             turns,
             accessibility: tree::Service::default(),
+            orientation: Arc::default(),
             apps: Arc::default(),
             images: None,
             touches: None,
@@ -1049,23 +1053,37 @@ async fn orientation(
     rsd: RsdHandshake,
     ready: oneshot::Receiver<()>,
     pending: impl Future<Output = std::io::Result<()>>,
+    service: Arc<Mutex<Option<SpringBoardServicesClient>>>,
 ) -> Option<Orientation> {
     let began = Instant::now();
-    let mut client: SpringBoardServicesClient = timeout(TURNED, async {
+    let cached = service.lock().await.take();
+    let reused = cached.is_some();
+    let open = async {
         pending.await?;
-        media::open_service(&mut adapter, &rsd).await
+        media::open_service::<SpringBoardServicesClient>(&mut adapter, &rsd).await
+    };
+    tokio::pin!(open);
+    let mut client = match cached {
+        Some(client) => client,
+        None => timeout(TURNED, &mut open).await.ok()?.ok()?,
+    };
+    // Only the time spent opening and asking counts against the service timeout.
+    let left = TURNED.saturating_sub(began.elapsed());
+    ready.await.ok()?;
+    let answer = timeout(left, async {
+        match client.get_interface_orientation().await {
+            Err(_) if reused => {
+                client = open.await?;
+                client.get_interface_orientation().await
+            }
+            other => other,
+        }
     })
     .await
     .ok()?
     .ok()?;
-    // Only the time spent opening and asking counts against the service timeout.
-    let left = TURNED.saturating_sub(began.elapsed());
-    ready.await.ok()?;
-    match timeout(left, client.get_interface_orientation())
-        .await
-        .ok()?
-        .ok()?
-    {
+    *service.lock().await = Some(client);
+    match answer {
         InterfaceOrientation::Portrait => Some(Orientation::Portrait),
         InterfaceOrientation::LandscapeLeft => Some(Orientation::LandscapeLeft),
         InterfaceOrientation::LandscapeRight => Some(Orientation::LandscapeRight),
@@ -1291,6 +1309,7 @@ impl Device for IPhone {
             self.rsd.clone(),
             ready,
             self.accessibility.wait_for_open(),
+            self.orientation.clone(),
         ))
     }
 
@@ -1327,6 +1346,7 @@ impl Device for IPhone {
 
     async fn clear(&mut self) {
         self.accessibility.clear();
+        self.orientation = Arc::default();
         self.end_events().await;
         (self.touches, self.buttons, self.images) = (None, None, None);
         let (stream, listener) = (self.stream.take(), self.listener.take());
@@ -1476,6 +1496,21 @@ impl Device for IPhone {
             Some(frames.borrow().clone())
         };
         sample().unwrap_or(super::TapFrame::Missing)
+    }
+
+    fn tap_observer(&self) -> Option<super::TapObserver> {
+        let stream = self.stream.as_ref()?;
+        let mut current = stream.frames.clone();
+        let frames = current.borrow_and_update().clone()?;
+        let log = self.listener.as_ref()?.log.clone();
+        let film = self.film.clone();
+        Some(Box::new(move || {
+            if current.has_changed().ok()? || film.is_paused() {
+                return None;
+            }
+            frames.has_changed().ok()?;
+            Some((frames.borrow().clone(), log.revision()))
+        }))
     }
 
     fn request_tap_frame(&mut self, until: Instant) {

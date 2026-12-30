@@ -191,6 +191,7 @@ impl Listener {
                 asked: Instant::now(),
                 last_change: Instant::now(),
                 moving_since: None,
+                arrival: None,
                 changes: 0,
                 id: 0,
                 passive,
@@ -313,6 +314,9 @@ struct Session<'a, A> {
     last_change: Instant,
     /// The first message of a change that is not over.
     moving_since: Option<Instant>,
+    // A positive app notification, never a direct answer or a departure.
+    // Only a newer independent list naming this exact app can settle early.
+    arrival: Option<Front>,
     changes: u64,
     /// Of the last message to the phone.
     id: u32,
@@ -429,6 +433,7 @@ impl<A: Ask> Session<'_, A> {
                 let gap = b.asked.saturating_duration_since(self.asked) > BEAT * 3
                     || b.asked.elapsed() > BEAT * 3;
                 if self.locked != (b.locked == Some(true)) || gap {
+                    self.arrival = None;
                     if gap {
                         self.log.gap();
                         self.moving_since.get_or_insert_with(Instant::now);
@@ -470,15 +475,29 @@ impl<A: Ask> Session<'_, A> {
                 };
                 // Trust an uninterrupted baseline until an event or gap.
                 // A silent switch can therefore outlive a healthy heartbeat.
-                let is_due =
-                    !self.locked && calm_from <= now && self.log.revision().screen.is_none();
+                let missing = !self.locked && self.log.revision().screen.is_none();
+                let is_due = missing && calm_from <= now;
                 // A list from an input is as good, and saves the next input a wait.
                 if listing.is_none()
-                    && is_due
+                    && missing
+                    && (is_due || self.arrival.is_some())
                     && let Some((asked, list)) = ask.last_list()
-                    && asked >= calm_from
                     && asked + COMPARE > now
+                    && (asked >= calm_from
+                        || (asked >= on_since
+                            && asked > self.last_change
+                            && b.asked >= asked
+                            && self.arrival.as_ref().is_some_and(|app| {
+                                let rev = self.log.revision();
+                                !rev.unclear
+                                    && rev.last.as_deref() == Some(app)
+                                    && rev.arrival() == Some(app)
+                                    && ask.front(&list) == *app
+                            })))
                 {
+                    // Do not erase any event counters. A launch still has to
+                    // account for the entire transition before using this view.
+                    self.moving_since = None;
                     self.shown = Some(list);
                     self.tell(Publication::List);
                     self.log.reconciled();
@@ -661,6 +680,9 @@ impl<A: Ask> Session<'_, A> {
                     self.ask.emoji_keyboard(KeyboardOrder::next(), update);
                 }
                 self.moving();
+                if change.in_front() {
+                    self.arrival = change.app.front().filter(|f| matches!(f, Front::App(_)));
+                }
                 let Some(shown) = &mut self.shown else {
                     // A notification alone can never authorize input.
                     return;
@@ -683,6 +705,7 @@ impl<A: Ask> Session<'_, A> {
     }
 
     fn moving(&mut self) {
+        self.arrival = None;
         self.changes += 1;
         self.last_change = Instant::now();
         self.moving_since.get_or_insert(self.last_change);
@@ -1760,6 +1783,52 @@ mod tests {
         sleep(COMPARE).await;
         assert_eq!(s.front(), app(NOTES), "the phone's list, asked again");
         assert_eq!(asked(), before + 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_post_arrival_list_and_beat_can_settle_a_launch_early() {
+        for case in ["new", "old", "different", "left"] {
+            let mut s = start(Answers {
+                is_busy: true,
+                ..Answers::default()
+            });
+            assert_eq!(s.switched.recv().await, Some(true));
+            sleep(BEAT * 2).await;
+            let old = Instant::now();
+            s.orders.send(change(4, WEB, IN_FRONT)).ok().unwrap();
+            sleep(Duration::from_millis(5)).await;
+            let during = s.listener.revision();
+            assert!(during.screen.is_none());
+            let asked = if case == "old" { old } else { Instant::now() };
+            let mut list = match case {
+                "different" => HashMap::from([(3, shown("Notes", NOTES))]),
+                _ => HashMap::from([(4, shown("Web", WEB))]),
+            };
+            list.insert(1, shown("SpringBoard", HOME_SCREEN));
+            if case == "left" {
+                s.orders.send(change(4, WEB, 4)).ok().unwrap();
+            }
+            s.phone.0.lock().unwrap().last_list = Some((asked, list));
+            sleep(BEAT * 2).await;
+            let now = s.listener.revision();
+            assert_eq!(now.screen.is_some(), case == "new", "{case}");
+            if case == "new" {
+                assert_eq!(s.front(), app(WEB));
+                assert_eq!(now.app_changes, during.app_changes);
+                assert!(
+                    s.listener
+                        .heard()
+                        .unwrap()
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .moving_since
+                        .is_none()
+                );
+            }
+            assert_eq!(s.phone.0.lock().unwrap().lists_asked, 0);
+            s.listener.stop().await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

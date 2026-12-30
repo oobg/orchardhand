@@ -1,12 +1,12 @@
-//! A video spike can be just a key lighting up. For a named tap that
-//! explicitly waits, compare the app pixels on either side of the spike.
-//! A sample is never a Shot, never authorizes input and never leaves this job.
+//! A video spike can be just a key lighting up. Compare the app pixels
+//! on either side of the spike. A sent tap leaves only an exact, local
+//! fingerprint for its feedback task. No picture enters the screen cache.
 
 use super::*;
 use crate::control::TapFrame;
 use rusty_h265::Picture;
 use std::{
-    hash::{BuildHasher, RandomState},
+    hash::{BuildHasher, Hash, Hasher, RandomState},
     sync::LazyLock,
 };
 
@@ -63,12 +63,168 @@ impl Baseline {
 }
 
 fn current(device: &impl Device, scene: Scene) -> Option<TapFrame> {
-    let frame = device.tap_frame();
+    fresh(device.tap_frame(), scene)
+}
+
+fn fresh(frame: TapFrame, scene: Scene) -> Option<TapFrame> {
     let TapFrame::Current { came, .. } = frame else {
         return None;
     };
     let age = Instant::now().checked_duration_since(came)?;
     (age < Duration::from_millis(150) && Some(came) >= scene.last_moved()).then_some(frame)
+}
+
+/// A process-local comparison for one delivered Calculator map. Never
+/// keep the video frame, or use the lossy feedback comparison for input.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct FrameMark {
+    generation: u64,
+    pixels: u64,
+}
+
+impl<C: Connect> Worker<C> {
+    pub(super) fn calculator_frame(&mut self) -> Option<FrameMark> {
+        self.calculator_frame_after(None)
+    }
+
+    pub(super) fn calculator_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
+        if !matches!(self.monitored()?.front, Front::App(app) if app == crate::elements::CALCULATOR)
+        {
+            return None;
+        }
+        let (scene, _) = self.watched_still()?;
+        let frame = current(self.device.as_ref()?, scene)?;
+        if let (Some(after), TapFrame::Current { came, .. }) = (after, &frame)
+            && *came <= after
+        {
+            return None;
+        }
+        mark(frame)
+    }
+}
+
+fn mark(frame: TapFrame) -> Option<FrameMark> {
+    let TapFrame::Current {
+        generation,
+        picture,
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    let (x, y, width, height) = picture.crop;
+    if width == 0
+        || height <= width
+        || width > picture.width().saturating_sub(x)
+        || height > picture.height().saturating_sub(y)
+    {
+        return None;
+    }
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    let mut digest = KEY.build_hasher();
+    (
+        picture.crop,
+        picture.chroma_format_idc,
+        picture.bit_depth_luma,
+        picture.bit_depth_chroma,
+    )
+        .hash(&mut digest);
+    // The sharing indicator pulses even on a still screen. No
+    // coordinate in that strip is eligible for a cached tap.
+    let top = y + (height as f64 * crate::control::TOP_EDGE).floor() as usize;
+    for (i, plane) in picture.planes.iter().enumerate() {
+        let (dx, dy) = match (i, picture.chroma_format_idc) {
+            (0, _) | (_, 3) => (1, 1),
+            (_, 0) => continue,
+            (_, 1) => (2, 2),
+            (_, 2) => (2, 1),
+            _ => return None,
+        };
+        let rows = top / dy..(y + height).div_ceil(dy);
+        let columns = x / dx..(x + width).div_ceil(dx);
+        if rows.end > plane.height || columns.end > plane.width {
+            return None;
+        }
+        for row in rows {
+            plane.row(row)[columns.clone()].hash(&mut digest);
+        }
+    }
+    Some(FrameMark {
+        generation,
+        pixels: digest.finish(),
+    })
+}
+
+impl<C: Connect> Worker<C> {
+    // A sent tap returns at lift. Compare in the existing feedback window
+    // without taking the worker, requesting a frame or holding any pixels.
+    pub(super) fn follow_flash(
+        &mut self,
+        before: Baseline,
+        request: oneshot::Receiver<(Instant, oneshot::Sender<bool>)>,
+        mut answer: Answered,
+        down: Instant,
+    ) -> Option<()> {
+        let Pixels::Video(frame) = before.pixels else {
+            return None;
+        };
+        let old = mark(frame)?;
+        let listener = before.listener?;
+        let device = self.device.as_mut()?;
+        let sample = device.tap_observer()?;
+        let fronts = device.fronts()?;
+        let last = self.last_down.subscribe();
+        let unseen = self.limits.unseen;
+        let limit = self.limits.change + DRAWN;
+        let mut stream = before.stream;
+        tokio::spawn(async move {
+            let Ok((changed, reply)) = request.await else {
+                return;
+            };
+            let check = async move {
+                let front = answer.wait_for(Option::is_some).await.ok()?.clone()?;
+                if front.ok()? != before.app {
+                    return None;
+                }
+                loop {
+                    if *last.borrow() != Some(down) {
+                        return None;
+                    }
+                    let scene = *stream.borrow_and_update();
+                    if scene.is_still && scene.changed >= Some(changed) {
+                        let since = scene
+                            .settled
+                            .filter(|at| Some(*at) >= scene.changed)
+                            .unwrap_or_else(Instant::now);
+                        tokio::select! {
+                            result = stream.changed() => { result.ok()?; continue; }
+                            () = sleep_until(since + DRAWN) => {}
+                        }
+                        let (frame, rev) = sample()?;
+                        let same = mark(fresh(frame, scene)?)? == old;
+                        fronts.has_changed().ok()?;
+                        let heard = fronts.borrow();
+                        let heard = heard.as_ref()?;
+                        return Some(
+                            same && !stream.has_changed().ok()?
+                                && *last.borrow() == Some(down)
+                                && heard.asked.elapsed() <= unseen
+                                && heard.moving_since.is_none()
+                                && heard.front == before.app
+                                && rev.last.as_deref() == Some(&before.app)
+                                && !rev.unclear
+                                && !rev.provisional
+                                && rev.screen.is_some()
+                                && listener == (rev.source, rev.app_changes),
+                        );
+                    }
+                    stream.changed().await.ok()?;
+                }
+            };
+            let _ = reply.send(timeout(limit, check).await.ok().flatten() == Some(true));
+        });
+        Some(())
+    }
 }
 
 // HEVC is lossy. Compare small local runs in every plane so a changed
@@ -302,7 +458,10 @@ impl<C: Connect> Worker<C> {
         point: Point,
         scan_began: Option<Instant>,
     ) -> Option<Baseline> {
-        if after != After::Change
+        let sent = after == After::Nothing
+            && self.direction == Some(Orientation::Portrait)
+            && matches!(app, Front::App(id) if id == crate::elements::CALCULATOR);
+        if !(after == After::Change || sent)
             || !self.trust_events
             || self.tracks.batch.is_some()
             || point.y() < crate::control::TOP_EDGE
@@ -317,11 +476,13 @@ impl<C: Connect> Worker<C> {
         self.same_app(app, listener).then_some(())?;
         let mut waiting_for_key = false;
         let pixels = match self.device.as_ref()?.tap_frame() {
+            TapFrame::Unsupported if sent => return None,
             TapFrame::Unsupported => Pixels::Png(self.captured_pixels(app, listener).await?),
             frame => {
                 // Only the comparison starts anew. The AX reading and
                 // permission checks still cover every intervening change.
-                if matches!(frame, TapFrame::Missing)
+                if !sent
+                    && fresh(frame, scene).is_none()
                     && let Some(began) = scan_began
                 {
                     waiting_for_key = self

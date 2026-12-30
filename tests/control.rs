@@ -1027,6 +1027,15 @@ impl Device for Line {
             })
     }
 
+    fn tap_observer(&self) -> Option<orchardhand::control::TapObserver> {
+        let phone = Arc::downgrade(&self.0);
+        Some(Box::new(move || {
+            let shared = phone.upgrade()?;
+            let p = at(&shared);
+            Some((p.tap_frame?(&p), p.heard.as_ref()?.log.revision()))
+        }))
+    }
+
     fn request_tap_frame(&mut self, _: Instant) {
         let mut p = at(&self.0);
         if let Some(request) = p.on_frame_request.take() {

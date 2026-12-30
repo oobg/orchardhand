@@ -65,6 +65,13 @@ impl TapEvents {
         Ok(())
     }
 
+    /// The last point has been spent. The result can bring its own
+    /// layout, but cannot cross an app change or a listener interruption.
+    pub(super) fn before_result(&mut self, revision: Option<&FrontRevision>) -> Result<(), Reason> {
+        self.layout = Self::new(revision, true).layout;
+        self.update(revision)
+    }
+
     // A non-foreground state of the app being started is not an arrival.
     // After the first arrival, leaving that app or seeing Home again is a
     // veto even if a later notification or direct answer names it again.
