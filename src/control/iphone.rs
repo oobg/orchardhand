@@ -1902,6 +1902,9 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
     front_among(&in_front, system_screens)
 }
 
+pub(super) const MULTI_NONAPP: &str = "multiple processes including a non-app";
+pub(super) const MULTI_UNKNOWN_KIND: &str = "multiple processes of unknown kind";
+
 fn front_among<'a>(
     in_front: impl IntoIterator<Item = &'a Shown>,
     system_screens: &[String],
@@ -1934,7 +1937,15 @@ fn front_among<'a>(
                 None => Front::Unclear(format!("{}, which is not an app", one.name)),
             }
         }
-        several => Front::Unclear(format!("{} processes at once", several.len())),
+        // Classify only the processes left after filtering. These flags
+        // are diagnostic and never decide whether an app is in front.
+        several => Front::Unclear(if several.iter().any(|p| p.is_application.is_none()) {
+            MULTI_UNKNOWN_KIND.into()
+        } else if several.iter().any(|p| p.is_application == Some(false)) {
+            MULTI_NONAPP.into()
+        } else {
+            format!("{} processes at once", several.len())
+        }),
     }
 }
 
@@ -2042,6 +2053,7 @@ fn shown_from(process: &Dictionary) -> Shown {
     Shown {
         name: text("name").unwrap_or_default(),
         bundle_id: text("bundleIdentifier"),
+        is_application: process.get("isApplication").and_then(Value::as_boolean),
         is_page: shows_web_pages(process),
     }
 }
@@ -2253,6 +2265,30 @@ mod tests {
     }
 
     #[test]
+    fn device548_multiple_processes_disclose_only_their_application_kind() {
+        for (first, second, code) in [
+            (Some(true), Some(true), "multi_app"),
+            (Some(true), Some(false), "multi_nonapp"),
+            (Some(false), Some(true), "multi_nonapp"),
+            (None, Some(true), "multi_unknown_kind"),
+            (Some(false), None, "multi_unknown_kind"),
+        ] {
+            let mut list = vec![process("SpringBoard", "com.apple.springboard", Some(true))];
+            for (id, kind) in [("private.one", first), ("private.two", second)] {
+                let mut p = process("Private", id, Some(true));
+                if let Some(value) = kind {
+                    p.insert("isApplication".into(), value.into());
+                }
+                list.push(p);
+            }
+            let front = front_of(&list, Some(false), &[]);
+            assert!(matches!(front, Front::Unclear(_)));
+            assert!(!front.retry_observation());
+            assert_eq!(serde_json::json!(front.unclear_kind()), code);
+        }
+    }
+
+    #[test]
     fn only_marked_processes_are_in_front() {
         let list = [
             process("InputUI", "", Some(true)),
@@ -2263,6 +2299,7 @@ mod tests {
         let found = |name: &str, id: Option<&str>| Shown {
             name: name.into(),
             bundle_id: id.map(Into::into),
+            is_application: None,
             is_page: false,
         };
         assert_eq!(

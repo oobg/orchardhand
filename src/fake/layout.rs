@@ -278,6 +278,59 @@ async fn stationary_reconnect_stops_at_permission_if_evidence_is_lost() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn device548_reconcile_a_lagging_home_list_from_a_watched_app() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    phone.show(Front::App("previous.app".into()));
+    phone.tell();
+    {
+        let mut state = phone.state();
+        state.list_faults.clear();
+        state.pace.as_mut().unwrap().front = 631 * MS;
+        state.pace.as_mut().unwrap().ready = 79 * MS;
+        state.launch_samples.extend([
+            Err(Fault::ForegroundChanged),
+            Err(Fault::ForegroundChanged),
+            Ok(Front::Home),
+        ]);
+        state
+            .tree
+            .as_mut()
+            .unwrap()
+            .elements
+            .last_mut()
+            .unwrap()
+            .traits = Some((1 << 33) | (1 << 42));
+    }
+    let began = Instant::now();
+    let report = control.taps_with_result(open_sum()).await;
+    let trace = calls.since(began);
+    assert_eq!(
+        report.done.len(),
+        11,
+        "{:?} {:?} {report:?} {trace:?}",
+        began.elapsed(),
+        *calls.skips()
+    );
+    assert_eq!(calls.skips().front_changed, Some(2));
+    assert_eq!(calls.skips().front_home, Some(1));
+    let actions = phone.actions();
+    for edge in ["down ", "up "] {
+        assert_eq!(actions.iter().filter(|a| a.starts_with(edge)).count(), 10);
+    }
+    assert!(
+        trace
+            .iter()
+            .find(|c| c.call == "read elements")
+            .unwrap()
+            .at_ms
+            > 2055
+    );
+    read_result(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn launch_samples_wait_for_home_to_leave_before_selecting_keys() {
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
@@ -331,7 +384,7 @@ async fn launch_samples_stop_at_the_launch_deadline_with_the_last_home_answer() 
     );
     assert!(calls.skips().front_home.unwrap() > 1);
     eprintln!("persistent Home stopped at {elapsed:?}, launch deadline {deadline:?}");
-    assert!(elapsed <= deadline, "{elapsed:?} > {deadline:?}: {trace:?}");
+    assert_eq!(elapsed, deadline, "{trace:?}");
 }
 
 #[tokio::test(start_paused = true)]

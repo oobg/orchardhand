@@ -74,7 +74,16 @@ impl TapEvents {
     }
 
     pub(super) fn retry_home(&mut self, rev: &FrontRevision, expect: &Expect) -> bool {
-        if self.origin != Some(Front::Home) || self.confirmed || rev.screen.is_some() {
+        // A direct list can lag an arrival from either Home or a watched
+        // app. No actual Home notification after arrival is covered here.
+        if self.confirmed
+            || rev.screen.is_some()
+            || self.origin != Some(Front::Home)
+                && !matches!(
+                    rev.transitions.back(),
+                    Some((_, crate::control::AppState::PendingHome))
+                )
+        {
             return false;
         }
         self.retry_home_through = rev.foreground_events;
@@ -1403,8 +1412,9 @@ impl<C: Connect> Worker<C> {
                     _ => Wait::Checked,
                 };
                 run.tapped = None;
-                self.tap_when_there(&expect, &pick, (press, wait), run)
-                    .await
+                // Keep the named tap and its retry loop out of the batch
+                // step's future on small stacks, including after a launch.
+                Box::pin(self.tap_when_there(&expect, &pick, (press, wait), run)).await
             }
             Step::Type {
                 field, ref into, ..
@@ -1797,7 +1807,7 @@ impl<C: Connect> Worker<C> {
             } else {
                 Act::Press
             };
-            let result = self.tap_read(tap, super::Pick::new(choose), act).await;
+            let result = Box::pin(self.tap_read(tap, super::Pick::new(choose), act)).await;
             let view = self.prepared_view.take();
             self.trust_events = false;
             // Only the view checked before down can take over from the

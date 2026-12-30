@@ -59,6 +59,7 @@ const AFTER_CHANGE: Duration = Duration::from_secs(2);
 pub struct Shown {
     pub name: String,
     pub bundle_id: Option<String>,
+    pub is_application: Option<bool>,
     /// Draws a web page for some app.
     pub is_page: bool,
 }
@@ -880,6 +881,7 @@ fn change_from(argument: &[u8]) -> Option<Change> {
         app: Shown {
             name: program.or(last).unwrap_or_default().into(),
             bundle_id: bundle_id.map(Into::into),
+            is_application: None,
             is_page: bundle_id.is_some_and(super::is_web_service),
         },
     })
@@ -1037,6 +1039,7 @@ mod tests {
         Shown {
             name: name.into(),
             bundle_id: Some(id.into()),
+            is_application: None,
             is_page: false,
         }
     }
@@ -1301,6 +1304,7 @@ mod tests {
         let picker = Shown {
             name: super::super::EMOJI_KEYBOARD.into(),
             bundle_id: None,
+            is_application: None,
             is_page: false,
         };
         let s = start(Answers {

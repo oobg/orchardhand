@@ -3606,15 +3606,23 @@ fn answer_json(answer: &Answer, timing: bool) -> Result<serde_json::Value> {
 
 #[test]
 fn device27_diagnostics_are_only_visible_with_timing() {
+    use crate::control::UnclearKind;
     let mut answer = Answer::new(answer::Ending::Failed, None);
     answer.skips.video_skip = Some(crate::control::VideoSkip::RtcpOctets);
-    answer.skips.unclear_kind = Some(crate::control::UnclearKind::NoMarker);
-    let with = answer_json(&answer, true).unwrap();
-    let without = answer_json(&answer, false).unwrap();
-    assert_eq!(with["video_skip"], "rtcp_octets");
-    assert_eq!(with["unclear_kind"], "no_marker");
-    for name in ["video_skip", "unclear_kind"] {
-        assert!(without.get(name).is_none());
+    for (kind, code) in [
+        (UnclearKind::NoMarker, "no_marker"),
+        (UnclearKind::MultiApp, "multi_app"),
+        (UnclearKind::MultiNonapp, "multi_nonapp"),
+        (UnclearKind::MultiUnknownKind, "multi_unknown_kind"),
+    ] {
+        answer.skips.unclear_kind = Some(kind);
+        let with = answer_json(&answer, true).unwrap();
+        let without = answer_json(&answer, false).unwrap();
+        assert_eq!(with["video_skip"], "rtcp_octets");
+        assert_eq!(with["unclear_kind"], code);
+        for name in ["video_skip", "unclear_kind"] {
+            assert!(without.get(name).is_none());
+        }
     }
 }
 

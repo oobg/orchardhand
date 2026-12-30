@@ -1408,6 +1408,9 @@ for that shortcut. With `layout_skip=frame`, `video_skip` distinguishes no video
 a packet gap, a sender report mismatch (`rtcp_packets` or `rtcp_octets`), decoder or queue problems,
 and a stale, moving, missing or mismatched picture. For an unclear foreground, `unclear_kind` identifies
 missing process information, multiple apps, a prompt, a listener conflict or a change during a read.
+When several processes remain, `multi_app` means all are marked as applications,
+`multi_nonapp` means at least one is marked as a non-app, and `multi_unknown_kind` means
+at least one application flag is missing or invalid. All three still block input.
 Both fields appear only with `--timing`. Codes contain no screen text, identifiers or paths.
 
 With `--image -` the picture is the only thing on standard
