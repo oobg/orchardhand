@@ -250,6 +250,18 @@ mod tests {
     }
 
     #[test]
+    fn each_compared_method_fits_on_one_line() {
+        let before = recording(&[("home", 200, 10)]);
+        let mut now = recording(&[("cart", 200, 10)]);
+        now.requests[0].method = Some("GET\x1b[31m\r\nextra\u{2028}".into());
+        let file = serde_json::to_vec(&now).unwrap();
+        let compared = compare(&before, &Report::read(&file).unwrap()).unwrap();
+        let name = &compared.new[0].request;
+        assert!(!name.chars().any(crate::check::is_hidden), "{name:?}");
+        assert!(name.ends_with("shop.example/cart"));
+    }
+
+    #[test]
     fn tells_what_is_different() {
         let before = recording(&[
             ("home", 200, 100),

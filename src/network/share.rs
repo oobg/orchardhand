@@ -36,7 +36,9 @@ fn is_plain(part: &str) -> bool {
 fn address(text: &str) -> String {
     let text = brief(text);
     let (start, rest) = match text.split_once("://") {
-        Some((scheme, rest)) => {
+        // A redirect can have another address inside its path.
+        _ if text.starts_with('/') => (String::new(), &text[..]),
+        Some((scheme @ ("http" | "https" | "ws" | "wss"), rest)) => {
             let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             // `@` stands behind a name and a password.
             let server = rest[..end].rsplit('@').next().unwrap_or_default();
@@ -45,18 +47,20 @@ fn address(text: &str) -> String {
             let server: Vec<_> = server.split('.').map(part).collect();
             (format!("{scheme}://{}", server.join(".")), &rest[end..])
         }
-        // To the same server, or something like `data:`.
-        None if text.starts_with('/') => (String::new(), &text[..]),
-        None => {
-            return text.split(':').next().map_or(HIDDEN.into(), |scheme| {
-                match text.contains(':') {
-                    true => format!("{}:{HIDDEN}", clean(scheme, 30)),
-                    false => HIDDEN.into(),
+        // Something like `data:`.
+        _ => {
+            return match text.split_once(':') {
+                Some((scheme, _)) if scheme.bytes().all(|b| b.is_ascii_alphabetic()) => {
+                    format!("{}:{HIDDEN}", clean(scheme, 30))
                 }
-            });
+                _ => HIDDEN.into(),
+            };
         }
     };
     let (path, end) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+    // Decoding a path can introduce '?' or '#'. A slash after it means we
+    // cannot tell a hidden query from more path components.
+    let end = if end.contains('/') { "" } else { end };
     let part = |part| match part {
         "" | "…" => part,
         part if is_plain(part) => part,
@@ -88,7 +92,9 @@ fn headers(headers: &[Header]) -> Vec<Header> {
             value: match &header.value {
                 value if is_address && !is_any => address(value),
                 // One in a place where none belongs.
-                value if value.contains("://") => HIDDEN.into(),
+                value if value.contains("://") || value.trim_start().starts_with('/') => {
+                    HIDDEN.into()
+                }
                 value => brief(value),
             },
         }
@@ -493,6 +499,21 @@ mod tests {
                 let path = "shop.example/api/v2/[hidden]/cart/list.json";
                 assert!(text.contains(path), "{text}");
                 assert!(!text.contains("Mina"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn saved_paths_follow_the_same_rules_after_decoding() {
+        for path in [
+            "/orders/mina%3Fpark/hong-gildong",
+            "/orders/mina%23park/hong-gildong",
+            "/orders/hong-gildong/https://shop.example/cart",
+        ] {
+            for prefix in ["", "https://shop.example"] {
+                for text in formats(&with(&format!("{prefix}{path}"))) {
+                    assert!(!text.contains("hong-gildong"), "{text}");
+                }
             }
         }
     }

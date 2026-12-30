@@ -42,7 +42,7 @@ Local pairing uses Wi-Fi, or the cable with `--cable`. `start` always uses the c
 | [`update [off\|on]`](../cli.md#new-versions) | Says whether there is a new version, and installs it when the owner answers so in a terminal | No iPhone needed | |
 | [`stats [off\|on]`, `forget`](learned-times.md) | Shows how long each app, preset and named run usually takes on the saved iPhone, or deletes that | No iPhone needed | Not measured |
 | `net tabs`, `net listen <TAB>`, `net show [REQUEST]`, `net report`, `net save <FILE>`, `net compare <BEFORE> [NOW]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
-| `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
+| `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) and turns them on or off. The only one is `focus` | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `pair --for-agent [--iphone <NAME>]` | For the owner, near the iPhone: helps an agent on another computer [to pair](../guides/cloud-agent.md#3-owner-decide-then-pair-the-iphone-with-the-vm). Keeps nothing, but use a computer that you trust. `--address` and `--port` say where the agent reaches this computer, the default port is `7718` | Pretend iPhone | Not supported |
