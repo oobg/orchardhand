@@ -4075,7 +4075,7 @@ impl<C: Connect> Worker<C> {
             let picture = self.named.as_mut().ok_or(Reason::MayBeCovered)?;
             picture.asked = picture.asked.min(decision.delivered_at);
         }
-        let canvas_only = decision.as_ref().is_some_and(|d| d.canvas_only);
+        let canvas_only = decision.as_ref().is_some_and(|d| d.canvas.is_some());
         let (point, before) = match &tap.target {
             Target::Element(selector) => {
                 let (screen, mark) = match found {
@@ -4100,6 +4100,7 @@ impl<C: Connect> Worker<C> {
             && self.tracks.batch.is_none()
             && self.named.is_some_and(|p| p.watch.is_some());
         let mut infer = direct && self.named.is_some_and(|p| p.way.is_none());
+        let mut verify_canvas = false;
         if !infer {
             self.point_direction(before.as_ref()).await?;
         }
@@ -4113,12 +4114,17 @@ impl<C: Connect> Worker<C> {
                     .is_some_and(|t| t.elements.is_empty() && t.orientation.is_none());
             if infer || canvas_only {
                 self.check_canvas(&expect, tree.as_ref(), infer)?;
+                verify_canvas = true;
+            } else if direct {
+                // Even a previously static canvas can change while arming.
+                verify_canvas = self.check_canvas(&expect, tree.as_ref(), false).is_ok();
             }
         }
         self.get_ready(&expect, tap.press, None).await?;
-        if infer || canvas_only {
-            let original = decision.ok_or(Reason::OrientationUnknown)?.original;
-            Box::pin(self.confirm_canvas(&expect, point.point(), original, infer)).await?;
+        if verify_canvas {
+            let decision = decision.ok_or(Reason::OrientationUnknown)?;
+            let baseline = decision.canvas.unwrap_or(decision.original);
+            Box::pin(self.confirm_canvas(&expect, point.point(), baseline, infer)).await?;
         }
         self.press_at(&expect, point, tap.press, before.as_ref(), after, None)
             .await

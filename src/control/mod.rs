@@ -1604,7 +1604,8 @@ pub enum Press {
 pub(crate) struct PictureDecision {
     pub delivered_at: Instant,
     pub original: Arc<[u8]>,
-    pub canvas_only: bool,
+    /// Third sample of a verified animation. Never renew the original deadline.
+    pub canvas: Option<Arc<[u8]>>,
 }
 
 #[derive(Debug, Clone)]

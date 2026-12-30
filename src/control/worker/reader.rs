@@ -584,7 +584,7 @@ impl<C: Connect> Worker<C> {
         let watch = self.reader.managed.then(|| self.picture_watch()).flatten();
         let asked = Instant::now();
         let way = self.orientation_now().await;
-        let mut image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
+        let image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
         if !is_whole_png(&image) {
             return Err(Reason::Phone(Fault::Failed(
                 "the iPhone sent a broken image".into(),
@@ -603,6 +603,18 @@ impl<C: Connect> Worker<C> {
             self.reader.state.image = None;
             return Err(Reason::ScreenMoved);
         }
+        let image = Self::display_picture(image, way).await?;
+        let aspect = crate::control::picture::size(&image)
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .map(|(w, h)| f64::from(h) / f64::from(w));
+        self.look_after = None;
+        Ok(self.reader.publish_image(image, asked, way, aspect, watch))
+    }
+
+    pub(super) async fn display_picture(
+        mut image: Vec<u8>,
+        way: Option<Orientation>,
+    ) -> Result<Vec<u8>, Reason> {
         use crate::control::picture;
         if let (Some(direction), Some((w, h))) = (way, picture::size(&image)) {
             if direction.is_landscape() && w < h {
@@ -617,11 +629,7 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::ScreenMoved);
             }
         }
-        let aspect = picture::size(&image)
-            .filter(|(w, h)| *w > 0 && *h > 0)
-            .map(|(w, h)| f64::from(h) / f64::from(w));
-        self.look_after = None;
-        Ok(self.reader.publish_image(image, asked, way, aspect, watch))
+        Ok(image)
     }
 
     pub(super) async fn begin_reading(&mut self) -> Result<Pending, Reason> {

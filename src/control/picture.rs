@@ -4,6 +4,7 @@ use super::tree::Orientation;
 use crate::phone::Point;
 use std::io::Cursor;
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Picture {
     pub width: usize,
     pub height: usize,
@@ -57,16 +58,23 @@ pub(crate) const VISIBLE: u32 = 10;
 /// Around a point, as a part of the width: about the size of a button.
 pub(crate) const NEAR: f64 = 0.07;
 
-/// An exception for a single tap on a monitored canvas with no AX controls.
-/// Require a fixed, visible target and a majority of stable tiles. Every
-/// changed tile must still be moving in the next sample. A newly settled
-/// page, even with a button at the old position, does not qualify.
+/// Compare decoded pixels so encoder metadata cannot create motion.
+pub(crate) fn same_pixels(before: &[u8], now: &[u8]) -> bool {
+    before == now || matches!((decode(before), decode(now)), (Some(a), Some(b)) if a == b)
+}
+
+/// Only a watched canvas with no AX controls can use this exception.
+/// Check every pixel, including fixed lettering over a moving background.
+/// No pixel may change once and settle, even far from the target.
 pub(crate) fn animated_background(
     before: &[u8],
     middle: &[u8],
     latest: &[u8],
     point: Point,
 ) -> bool {
+    if middle == latest {
+        return false;
+    }
     let (Some(a), Some(b), Some(c)) = (decode(before), decode(middle), decode(latest)) else {
         return false;
     };
@@ -85,22 +93,32 @@ pub(crate) fn animated_background(
             total += 1;
             let near = ((left + SQUARE / 2) as f64 - x).abs() <= radius
                 && ((top + SQUARE / 2) as f64 - y).abs() <= radius;
-            let changes = !near
-                && difference(&a, &b, left, top) >= VISIBLE
-                && difference(&b, &c, left, top) >= VISIBLE;
-            if changes {
-                if !uniform_shift(&a, &b, left, top) || !uniform_shift(&a, &c, left, top) {
-                    return false;
-                }
-                moving += 1;
-                continue;
-            }
+            let mut changed = false;
             for row in top..(top + SQUARE).min(a.height) {
                 let start = row * a.line + left * a.pixel;
                 let end = row * a.line + (left + SQUARE).min(a.width) * a.pixel;
                 let original = &a.data[start..end];
                 if original != &b.data[start..end] || original != &c.data[start..end] {
-                    return false;
+                    if near {
+                        return false;
+                    }
+                    for i in (start..end).step_by(a.pixel) {
+                        let range = i..i + a.pixel;
+                        let (first, second, third) = (
+                            &a.data[range.clone()],
+                            &b.data[range.clone()],
+                            &c.data[range],
+                        );
+                        if first == second && second == third {
+                            continue;
+                        }
+                        // Reject both a settled edit and a change seen only
+                        // in the last frame. Alpha is never motion evidence.
+                        if !keeps_moving(first, second, third) {
+                            return false;
+                        }
+                        changed = true;
+                    }
                 }
                 if near && (row as f64 - y).abs() <= NEAR * a.width as f64 / 2. {
                     for (offset, pixel) in original.chunks_exact(a.pixel).enumerate() {
@@ -111,32 +129,18 @@ pub(crate) fn animated_background(
                     }
                 }
             }
+            moving += usize::from(changed);
         }
     }
     moving > 0 && moving * 2 < total && high.saturating_sub(low) >= 32
 }
 
-// An empty AX root can still contain rasterized text. A large mean change
-// must never mask a single changed stroke. Check every channel of every
-// pixel against the first pixel's shift and never allow alpha to change.
-fn uniform_shift(a: &Picture, b: &Picture, left: usize, top: usize) -> bool {
-    let delta = |i: usize| i16::from(b.data[i]) - i16::from(a.data[i]);
-    let first = top * a.line + left * a.pixel;
-    let right = (left + SQUARE).min(a.width);
-    for channel in 0..a.pixel {
-        let shift = delta(first + channel);
-        if a.pixel.is_multiple_of(2) && channel == a.pixel - 1 && shift != 0 {
-            return false;
-        }
-        for row in top..(top + SQUARE).min(a.height) {
-            let start = row * a.line + left * a.pixel + channel;
-            let end = row * a.line + right * a.pixel;
-            if (start..end).step_by(a.pixel).any(|i| delta(i) != shift) {
-                return false;
-            }
-        }
-    }
-    true
+fn keeps_moving(first: &[u8], second: &[u8], third: &[u8]) -> bool {
+    let colors = if first.len() <= 2 { 1 } else { 3 };
+    first != second
+        && second != third
+        && first[colors..] == second[colors..]
+        && second[colors..] == third[colors..]
 }
 
 /// The mean difference within one square, from every third pixel of every third

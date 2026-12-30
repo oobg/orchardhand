@@ -1,18 +1,20 @@
 //! Compares two pictures of the screen.
 
-pub(super) use crate::control::picture::{Picture, decode, encode};
+pub(super) use crate::control::picture::{
+    Picture, animated_background, decode, encode, same_pixels,
+};
 
 use crate::phone::Point;
 
-pub(super) use crate::control::picture::animated_background;
 use crate::control::picture::{NEAR, SQUARE, VISIBLE, difference};
 
 /// How much of the screen may differ, for example the display of a calculator.
 const MOST: f64 = 0.2;
 /// The clock and the battery change on their own.
 const STATUS_BAR: f64 = 0.06;
+
 /// Whether the places in `points` look the same in both, and most of the rest
-/// too. Pictures that cannot be read are different.
+/// too. This sampled comparison is not sufficient to authorize a single tap.
 pub fn is_alike(before: &[u8], now: &[u8], points: &[Point]) -> bool {
     if before == now {
         return true;

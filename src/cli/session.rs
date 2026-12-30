@@ -1639,7 +1639,7 @@ impl Session {
                 ..
             }
         );
-        let canvas_only = self.compare(&mut seen, points, single, timer).await?;
+        let canvas = self.compare(&mut seen, points, single, timer).await?;
         let shot = Some(seen.shot);
         let control = self.asking();
         // Until it is clear how this ends, also when it is dropped halfway.
@@ -1664,7 +1664,7 @@ impl Session {
                 let decision = control::PictureDecision {
                     delivered_at: seen.delivered_at,
                     original: seen.png.clone(),
-                    canvas_only,
+                    canvas,
                 };
                 timer
                     .time(
@@ -2200,14 +2200,15 @@ impl Session {
 
     /// One picture is good for one input. For the next one, `ohand` takes another
     /// by itself, but only goes on if it looks like the one that the caller knows.
-    /// Nobody gets to see it.
+    /// Return the last verified frame only when the tap requires the
+    /// canvas exception. Nobody gets to see a private comparison.
     async fn compare(
         &self,
         seen: &mut Seen,
         points: Vec<Point>,
         single: bool,
         timer: &mut Timer,
-    ) -> Result<bool, Why> {
+    ) -> Result<Option<Arc<[u8]>>, Why> {
         self.is_fresh(seen)?;
         // Review a slow visual decision, but never replace an invalidated
         // picture with a fresh one simply because both look the same.
@@ -2216,7 +2217,7 @@ impl Session {
                 || seen.watch.is_none()
                 || seen.delivered_at.elapsed() < Duration::from_secs(10)
             {
-                return self.still_permitted().map(|_| false);
+                return self.still_permitted().map(|_| None);
             }
             if !self.control.holds_image(seen.shot) {
                 return Err(Why::from(&Reason::MayBeCovered));
@@ -2236,8 +2237,14 @@ impl Session {
             let shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
             check(&shot)?;
             tokio::task::spawn_blocking(move || {
-                let alike = (orientation == shot.orientation)
-                    .then(|| picture::is_alike(&before, &shot.png, &points));
+                let alike = (orientation == shot.orientation).then(|| {
+                    if single {
+                        // One changed digit can disappear in a tile average.
+                        picture::same_pixels(&before, &shot.png)
+                    } else {
+                        picture::is_alike(&before, &shot.png, &points)
+                    }
+                });
                 (alike, shot)
             })
             .await
@@ -2285,7 +2292,8 @@ impl Session {
         }
         self.is_fresh(seen)?;
         seen.shot = shot.id;
-        self.still_permitted().map(|_| canvas_only)
+        self.still_permitted()?;
+        Ok(canvas_only.then(|| shot.png.into()))
     }
 
     /// The control module compares this with the app in front right before every

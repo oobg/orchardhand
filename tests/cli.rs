@@ -162,6 +162,99 @@ fn labeled_canvas(background: u8, label: &str) -> Vec<u8> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn vision_pixels_a_small_static_label_change_stops_the_first_tap() {
+    let mut sent = Vec::new();
+    for label in ["Pay $90", "SEND", "DELETE"] {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        phone.at().picture = labeled_canvas(24, "Pay $10");
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        sleep(Duration::from_secs(12)).await;
+        phone.at().picture = labeled_canvas(24, label);
+        let answer = ask(&mut session, dismiss()).await;
+        if !phone.at().touches.is_empty() {
+            sent.push(label);
+        } else {
+            assert_refused(&answer, "screen_changed");
+        }
+    }
+    assert!(sent.is_empty(), "sent for {sent:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_pixels_one_settled_or_new_pixel_vetoes_an_otherwise_moving_tile() {
+    for settled in [true, false] {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        sleep(Duration::from_secs(12)).await;
+        let mut middle = canvas_pixels(100, true);
+        let mut latest = canvas_pixels(210, true);
+        // Between the sample points of the ordinary comparison.
+        let i = 127 * 300 + 13;
+        middle[i] = if settled { 250 } else { 24 };
+        latest[i] = 250;
+        phone.at().picture = canvas_png(&middle);
+        phone.at().next_picture = Some(canvas_png(&latest));
+        assert_refused(&ask(&mut session, dismiss()).await, "screen_changed");
+        assert!(phone.at().touches.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_pixels_known_orientation_does_not_hide_changes_during_arming() {
+    let mut sent = Vec::new();
+    for change in ["button", "amount"] {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        sleep(Duration::from_secs(12)).await;
+        phone.at().picture = canvas(100, true);
+        phone.at().next_picture = Some(canvas(210, true));
+        phone.at().during_arm = Some(Box::new(move |p| {
+            if change == "button" {
+                let mut pixels = canvas_pixels(210, false);
+                for i in 0..19 {
+                    for x in [198 + i, 216 - i] {
+                        pixels[(153 + i) * 300 + x] = 245;
+                    }
+                }
+                p.picture = canvas_png(&pixels);
+            } else {
+                p.picture = labeled_canvas(140, "Pay $90");
+                p.next_picture = Some(labeled_canvas(80, "Pay $90"));
+            }
+        }));
+        let answer = ask(&mut session, dismiss()).await;
+        assert!(phone.at().during_arm.is_none(), "did not reach preparation");
+        if !phone.at().touches.is_empty() {
+            sent.push(change);
+        } else {
+            assert_refused(&answer, "screen_changed");
+        }
+    }
+    assert!(sent.is_empty(), "sent for {sent:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn vision_pixels_fixed_letters_can_share_tiles_with_an_animated_background() {
+    let (phone, folder, _) = on_canvas();
+    let mut session = start(&phone, &folder);
+    phone.at().picture = labeled_canvas(24, "SENT");
+    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+    sleep(Duration::from_secs(12)).await;
+    phone.at().picture = labeled_canvas(100, "SENT");
+    phone.at().next_picture = Some(labeled_canvas(210, "SENT"));
+    phone.at().during_arm = Some(Box::new(|p| {
+        p.picture = labeled_canvas(160, "SENT");
+        p.next_picture = Some(labeled_canvas(90, "SENT"));
+    }));
+    let answer = ask(&mut session, dismiss()).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn vision_guard_text_inside_moving_tiles_never_authorizes_a_tap() {
     let mut sent = Vec::new();
     for label in ["Pay $90", "SEND", "DELETE"] {

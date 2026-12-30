@@ -93,7 +93,7 @@ impl<C: Connect> Worker<C> {
         if !is_whole_png(&png) {
             return Err(Reason::Moved);
         }
-        Ok(png)
+        Self::display_picture(png, self.named.and_then(|p| p.way)).await
     }
 
     // Only a single direct contact may use this proof. Never synthesize
@@ -102,7 +102,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         point: Point,
-        original: Arc<[u8]>,
+        baseline: Arc<[u8]>,
         infer: bool,
     ) -> Result<(), Reason> {
         let reading = self.start_reading(true)?;
@@ -112,22 +112,23 @@ impl<C: Connect> Worker<C> {
             .ok_or(Reason::OrientationUnknown)?;
         self.check_point_root(&tree)?;
         self.check_canvas(expect, Some(&tree), infer)?;
-        if !infer {
-            return Ok(());
-        }
-        // A half turn preserves the bounds and may produce no notification.
-        // Compare against what was delivered, even for a very recent tap.
+        // A silent edit or half turn can preserve the bounds. Recheck the
+        // last verified picture even when the orientation is known.
         let current = self.canvas_sample(expect).await?;
-        if current != original.as_ref() {
+        if current != baseline.as_ref() {
             let next = self.canvas_sample(expect).await?;
             let stable = tokio::task::spawn_blocking(move || {
-                crate::control::picture::animated_background(&original, &current, &next, point)
+                crate::control::picture::animated_background(&baseline, &current, &next, point)
             })
             .await
             .unwrap_or(false);
             if !stable {
                 return Err(Reason::Moved);
             }
+        }
+        if !infer {
+            // The normal direction check still runs before contact.
+            return Ok(());
         }
         match self.orientation_now().await {
             Some(Orientation::UpsideDown) => return Err(Reason::OrientationUnknown),

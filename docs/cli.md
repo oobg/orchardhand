@@ -61,23 +61,27 @@ a tap when the phone cannot identify the app in its accessibility reading.
 3. `--image after.png` on an input saves a picture of the result, and the next input can rely on that one. When there is
    no new picture, for example after `unknown`, an old one in that file is removed, unless nothing was sent.
 
-One picture is good for one input. When you tap again without a new one, `ohand` compares the screen with your picture
-by itself, which takes as long as another picture. If the place you tap or much of the screen looks different, nothing is
-sent and the reason is `screen_changed`. To tap several times quickly, use `run`, which compares only once. After `swipe`,
+One picture is good for one input. When you tap again without a new one, `ohand` takes another picture privately
+and compares it with yours. If the comparison fails, nothing is sent and the reason is `screen_changed`.
+To tap several times quickly, use `run`, which compares only once. After `swipe`,
 `key`, `type` or `open`, a new picture is needed. Use `--capture <NAME>` when
 someone else may have taken a picture in between.
 
-A single point tap also compares a watched picture after ten seconds. The usual comparison samples every third
+A single point tap also compares a watched picture after ten seconds. For a single tap, every pixel must
+match unless the phone can confirm a moving background as described below. Even one changed digit that
+stays changed stops the tap. The comparison for other inputs samples every third
 pixel on every third row in 30 × 30 pixel squares. A mean difference of 10 out of 255 counts as a change.
 No square near the point (within 7% of the screen width, allowing for the square's size) may change. Away from
 the point the top 6% is ignored and up to 20% of the remaining squares may change.
 
 On a canvas with complete accessibility readings but no controls before and after preparation, a single tap can
-also reach a fixed button over an animated background. A third picture must show continuing changes in fewer
-than half the squares. Each changing square may shift color uniformly. A changed letter or other change in
-detail within a square stops the tap, even when the app draws its own text. The button must be visible, and
-every pixel around it and in all stationary squares must match across all three pictures. This requires an
-uninterrupted app watch. The phone is asked directly about the foreground again after preparation.
+also reach a fixed button over an animated background. The original and two private pictures must show
+that each pixel either stays fixed or changes in both comparisons. Fixed letters can share a square with
+moving pixels. A change that settles or first appears in the third picture stops the tap. Fewer than half
+the squares may move. The button must be visible and the area around it must stay fixed.
+This requires an uninterrupted app watch. After preparation, even with a known orientation, the phone
+checks the canvas against the last verified picture and asks again which app is in front. If the pixels
+differ, the same three-picture rule applies again.
 Use a named control and check the amount and recipient before paying or sending anything.
 
 Before tapping a point in an app, `ohand` also checks the app name in a quick accessibility reading.
