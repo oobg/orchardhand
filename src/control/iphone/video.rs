@@ -65,6 +65,9 @@ pub struct Reel {
     parameters: Parameters,
     order: Order,
     frame: Option<Frame>,
+    // Receipt of the first packet in the last marker-terminated frame.
+    // The decoder must have published this very picture before reuse.
+    marked: Option<Instant>,
     /// Frames before the next key frame cannot be shown.
     is_broken: bool,
     /// Who sends the video.
@@ -88,6 +91,7 @@ impl Reel {
             parameters: Parameters::default(),
             order: Order::default(),
             frame: None,
+            marked: None,
             is_broken: true,
             sender: None,
             begun: 0,
@@ -99,6 +103,13 @@ impl Reel {
 
     pub(super) fn for_taps(&mut self) -> Current {
         self.decoder.get_or_insert_default().subscribe()
+    }
+
+    pub(super) fn stationary(&self) -> Option<Instant> {
+        if self.is_broken || self.order.missing.is_some() || self.frame.is_some() {
+            return None;
+        }
+        self.marked
     }
 
     /// Take a packet. Gives what to send back, a request for a key frame, but only when
@@ -114,7 +125,10 @@ impl Reel {
             }
             return None;
         }
-        let packet = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO)?;
+        let Some(packet) = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO) else {
+            self.marked = None;
+            return None;
+        };
         if self.sender.replace(packet.ssrc) != Some(packet.ssrc) {
             self.clock = Clock::default();
             self.dated = None;
@@ -148,6 +162,7 @@ impl Reel {
             (self.begun, self.wants_key, self.asked) = (begun, true, None);
         }
         let piece = Piece {
+            marker: datagram[1] & 0x80 != 0,
             timestamp: packet.timestamp,
             made,
             came: now,
@@ -189,6 +204,7 @@ impl Reel {
         if let Some(decoder) = &mut self.decoder {
             decoder.reset();
         }
+        self.marked = None;
         self.is_broken = true;
         self.wants_key = true;
     }
@@ -198,10 +214,11 @@ impl Reel {
         if self.frame.as_ref().is_none_or(is_new) {
             // The first packet saved at stream startup can itself begin
             // the sequence with a delimiter or video parameter set.
-            let is_whole =
-                self.frame.is_some() || self.decoder.is_some() && begins_sequence(&piece.payload);
+            let is_whole = self.frame.is_some()
+                || self.marked.take().is_some()
+                || self.decoder.is_some() && begins_sequence(&piece.payload);
             if let Some(frame) = self.frame.take() {
-                self.finish(frame);
+                self.finish(frame, false);
             }
             self.frame = Some(Frame {
                 timestamp: piece.timestamp,
@@ -221,9 +238,20 @@ impl Reel {
             frame.came = frame.came.max(piece.came);
             frame.is_whole &= frame.add(&piece.payload).is_some();
         }
+        // A still display may never send a following timestamp. Deliver
+        // the last complete access unit without waiting for another one.
+        if piece.marker
+            && let Some(frame) = self.frame.take()
+        {
+            let began = frame.began;
+            self.finish(frame, true);
+            // Even a rejected frame establishes the next boundary.
+            // stationary() also checks that the chain is intact.
+            self.marked = Some(began);
+        }
     }
 
-    fn finish(&mut self, frame: Frame) {
+    fn finish(&mut self, frame: Frame, marked: bool) {
         if !frame.is_whole || frame.open.is_some() {
             self.dated = None;
             self.breaks();
@@ -263,7 +291,7 @@ impl Reel {
             came: frame.came,
         };
         if let Some(decoder) = &mut self.decoder
-            && !decoder.offer(&video, frame.began)
+            && !decoder.offer(&video, frame.began, marked)
         {
             self.wants_key = true;
         }
@@ -535,6 +563,7 @@ impl Frame {
 }
 
 struct Piece {
+    marker: bool,
     timestamp: u32,
     made: Option<Instant>,
     came: Instant,
@@ -716,6 +745,38 @@ mod tests {
         assert!(!device.film.is_watched());
         assert_eq!((peer.counts().stream, peer.counts().pictures), (1, 0));
         device.release().await;
+    }
+
+    #[tokio::test]
+    async fn a_marked_picture_needs_no_following_frame_and_expires_on_a_missing_packet() {
+        use crate::control::TapFrame;
+        let (mut phone, _) = Phone::new();
+        let current = phone.reel.for_taps();
+        assert_eq!(phone.reel.stationary(), None);
+        let data = include_bytes!("../../serve/view/pretend-light.h265");
+        let mut units = rusty_h265::nal::split_annex_b(data).into_iter().peekable();
+        while let Some(unit) = units.next() {
+            let mut packet = phone.packet(unit);
+            if units.peek().is_none() {
+                packet[1] |= 0x80;
+            }
+            phone.arrives(&packet);
+        }
+        let mut frames = current.borrow().clone().unwrap();
+        let next = frames.wait_for(|v| matches!(v, TapFrame::Current { .. }));
+        let frame = tokio::time::timeout(Duration::from_secs(5), next)
+            .await
+            .unwrap()
+            .unwrap();
+        let TapFrame::Current { came, .. } = &*frame else {
+            unreachable!()
+        };
+        assert_eq!(phone.reel.stationary(), Some(*came));
+        drop(frame);
+        phone.next_frame();
+        phone.number = phone.number.wrapping_add(1);
+        phone.plain(1);
+        assert_eq!(phone.reel.stationary(), None);
     }
 
     #[tokio::test]

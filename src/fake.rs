@@ -157,6 +157,10 @@ struct State {
     #[cfg(test)]
     frozen_frame: Option<tokio::time::Instant>,
     #[cfg(test)]
+    stationary: bool,
+    #[cfg(test)]
+    invalidate_list: bool,
+    #[cfg(test)]
     dated_video: Option<tokio::time::Instant>,
     #[cfg(test)]
     listener_front: Option<Front>,
@@ -249,6 +253,10 @@ impl Default for Fake {
             pending_keypad_list: false,
             #[cfg(test)]
             frozen_frame: None,
+            #[cfg(test)]
+            stationary: false,
+            #[cfg(test)]
+            invalidate_list: false,
             #[cfg(test)]
             dated_video: None,
             #[cfg(test)]
@@ -726,6 +734,10 @@ impl Device for Fake {
         let (pace, asking) = {
             let mut state = self.state();
             state.questions += 1;
+            #[cfg(test)]
+            if matches!(state.front, Front::App(_)) && std::mem::take(&mut state.invalidate_list) {
+                return Box::pin(async { Err(Fault::ForegroundChanged) });
+            }
             let questions = state.questions;
             let then = state.at_question.take_if(|(at, _)| *at == questions);
             let found = (state.pace, state.asking.clone());
@@ -763,7 +775,11 @@ impl Device for Fake {
 
     #[cfg(test)]
     fn confirm_front(&mut self) -> Asking {
-        if self.state().dated_video.is_none() {
+        let needs_list = {
+            let s = self.state();
+            s.dated_video.is_none() && !s.stationary
+        };
+        if needs_list {
             return self.ask_front();
         }
         let phone = self.clone();
@@ -820,7 +836,9 @@ impl Device for Fake {
         let tree = state.tree.clone();
         let then = state.after_reading.take();
         #[cfg(test)]
-        let keypad = state.keypad.is_some();
+        let keypad = state
+            .keypad
+            .map(|_| if state.stationary { 1240 } else { 1597 });
         Box::pin(async move {
             match trouble {
                 Trouble::NoText => return Err(Unread::ServiceMissing),
@@ -828,8 +846,8 @@ impl Device for Fake {
                 _ => {}
             }
             #[cfg(test)]
-            if keypad {
-                tokio::time::sleep(Duration::from_millis(1597)).await;
+            if let Some(ms) = keypad {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
             }
             if let Some(then) = then {
                 then();
@@ -1016,11 +1034,33 @@ impl Device for Fake {
     }
 
     #[cfg(test)]
+    fn stationary_frame(&self, came: tokio::time::Instant) -> bool {
+        let state = self.state();
+        state.stationary
+            && !state.without_changes
+            && state.frozen_frame.is_none()
+            && state
+                .screen
+                .borrow()
+                .changed
+                .is_some_and(|at| at + state.pace.unwrap().settle == came)
+    }
+
+    #[cfg(test)]
     fn tap_frame(&self) -> crate::control::TapFrame {
         let state = self.state();
         let Some(pixel) = state.keypad else {
             return crate::control::TapFrame::Unsupported;
         };
+        let mut came = state.frozen_frame.unwrap_or_else(tokio::time::Instant::now);
+        if state.stationary && state.frozen_frame.is_none() {
+            // One complete frame at settle, then no frames until the next change.
+            let scene = *state.screen.borrow();
+            let Some(at) = scene.changed.filter(|_| scene.is_still) else {
+                return crate::control::TapFrame::Missing;
+            };
+            came = at + state.pace.unwrap().settle;
+        }
         let width = match state.tree.as_ref().and_then(|t| t.size) {
             Some((428., _)) => 32,
             _ => 40,
@@ -1029,13 +1069,18 @@ impl Device for Fake {
         picture.planes[0].row_mut(6)[8] = state.display_pixel;
         picture.planes[0].row_mut(48)[8] = pixel;
         crate::control::TapFrame::Current {
-            came: state.frozen_frame.unwrap_or_else(tokio::time::Instant::now),
+            came,
             generation: 1,
             picture: Arc::new(picture),
         }
     }
 
     fn is_flickering(&mut self) -> bool {
+        #[cfg(test)]
+        if self.state().stationary {
+            // The detector can remember a previous status bar pulse.
+            return true;
+        }
         false
     }
 

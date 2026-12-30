@@ -96,8 +96,43 @@ impl<C: Connect> Worker<C> {
         self.still_frame_after(after)
     }
 
-    // Static HEVC can stop producing distinct decoded pictures. Require
-    // dated, continuous video as well as the still scene and a live decoder.
+    pub(super) fn lost_keypad_video(&mut self, require_picture: bool) -> bool {
+        let Some(device) = self.device.as_mut() else {
+            return true;
+        };
+        require_picture && !matches!(device.tap_frame(), TapFrame::Current { .. })
+            || device
+                .changes()
+                .is_none_or(|changes| changes.has_changed().is_err())
+    }
+
+    // A retained picture needs positive evidence that the live decoder
+    // has caught up and that no input or listener event superseded it.
+    fn stationary_picture(&self, came: Instant) -> bool {
+        let Some(device) = self.device.as_ref() else {
+            return false;
+        };
+        came <= Instant::now() && Some(came) > self.last_input
+            && !self.protected_seen && self.reached.is_none()
+            && device.stationary_frame(came)
+            && device.front_revision().is_some_and(|rev| {
+                rev.screen.is_some() && !rev.unclear && !rev.provisional
+                    && Some(came) > rev.changed_at
+                    && matches!(rev.last.as_deref(), Some(Front::App(id)) if id == crate::elements::CALCULATOR)
+            })
+    }
+
+    pub(super) fn stationary_mark(&mut self) -> Option<FrameMark> {
+        let frame = self.result_picture()?;
+        let TapFrame::Current { came, .. } = &frame else {
+            return None;
+        };
+        if came.elapsed() < Duration::from_millis(150) || !self.stationary_picture(*came) {
+            return None;
+        }
+        mark(frame)
+    }
+
     pub(super) fn result_frame(&mut self) -> Option<FrameMark> {
         mark(self.result_picture()?)
     }
@@ -117,7 +152,7 @@ impl<C: Connect> Worker<C> {
         {
             return None;
         }
-        if came.elapsed() >= Duration::from_millis(150) {
+        if came.elapsed() >= Duration::from_millis(150) && !self.stationary_picture(*came) {
             let (from, through) = device.video_span()?;
             if from > *came || through < *came || through.elapsed() > PICTURE_AFTER {
                 return None;
@@ -142,8 +177,7 @@ impl<C: Connect> Worker<C> {
         if !(crate::control::TOP_EDGE..1.).contains(&from) {
             return None;
         }
-        let (scene, _) = self.watched_still()?;
-        let frame = current(self.device.as_ref()?, scene)?;
+        let frame = self.result_picture()?;
         if mark(frame.clone())? != expected {
             return None;
         }
@@ -167,7 +201,14 @@ impl<C: Connect> Worker<C> {
 
     pub(super) fn still_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
         let (scene, _) = self.watched_still()?;
-        let frame = current(self.device.as_ref()?, scene)?;
+        let Some(frame) = current(self.device.as_ref()?, scene) else {
+            // A pre-selection picture cannot satisfy a post-selection check.
+            return if after.is_none() {
+                self.stationary_mark()
+            } else {
+                None
+            };
+        };
         if let (Some(after), TapFrame::Current { came, .. }) = (after, &frame)
             && *came <= after
         {

@@ -1370,6 +1370,12 @@ the wait for the iPhone to stop reading and can include time spent getting the k
 lines usually show 0 ms because they only record the result of the preceding call.
 After `element stop unconfirmed`, the next reading uses a fresh screen service connection. Check the field with
 `ohand screen` before typing again. Keys may already have reached the iPhone.
+For Calculator, `--timing` can also print a JSON line with `layout_skip`, `display_skip` or `ac_skip`.
+With `--json --timing`, these optional fields also appear in the command result. Each gives the first reason
+a shortcut was unavailable. For example, `frame` means no usable picture, `pixels` means the comparison failed,
+`handle` means there was no unique display handle, and `monitor` means the foreground could not be verified
+for that shortcut. Codes contain no screen text, identifiers or paths.
+
 With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.
 

@@ -174,6 +174,7 @@ impl<C: Connect> Worker<C> {
         }
         let pad = Tree::new(raw, true, Some(&reading.view.front));
         if !self.reader.state.layouts.matches_pad(&pad) {
+            self.skip(CalculatorSkip::Display(SkipReason::Keypad));
             self.reader.state.layouts.invalidate();
             return Ok(None);
         }
@@ -204,8 +205,24 @@ impl<C: Connect> Worker<C> {
         view: snapshot::View,
         how: &Read,
     ) -> Option<Box<Display>> {
-        let mut display = Display::from_pad(tree, began, keys, view, how)?;
+        let Some(mut display) = Display::from_pad(tree, began, keys, view, how) else {
+            let reason = match tree.elements.iter().find(|e| e.raw.bits == [33]) {
+                None => SkipReason::Display,
+                Some(e)
+                    if !e.unique_focus(tree)
+                        || e.handle.as_ref().is_some_and(|h| h.len() > 4096) =>
+                {
+                    SkipReason::Handle
+                }
+                _ => SkipReason::Keypad,
+            };
+            self.skip(CalculatorSkip::Display(reason));
+            return None;
+        };
         display.clear = self.clear_evidence(tree);
+        if display.clear.is_none() {
+            self.skip(CalculatorSkip::Ac(SkipReason::Keypad));
+        }
         Some(Box::new(display))
     }
 
@@ -264,12 +281,20 @@ impl<C: Connect> Worker<C> {
             || self.is_settled().is_err()
             || self.switcher.is_some()
             || display.began.elapsed() > self.limits.seen
-            || self.is_flickering()
         {
+            self.skip(CalculatorSkip::Display(SkipReason::Monitor));
+            return Ok(None);
+        }
+        // The detector remembers earlier status-bar pulses. Only an
+        // unchanged, fully decoded stationary app can supersede that history.
+        let stationary = self.is_flickering().then(|| self.stationary_mark());
+        if stationary == Some(None) {
+            self.skip(CalculatorSkip::Display(SkipReason::Moving));
             return Ok(None);
         }
         let video = self.watched_still();
         if video.is_none() && self.scene().is_some() {
+            self.skip(CalculatorSkip::Display(SkipReason::Moving));
             return Ok(None);
         }
         let Some(device) = self.device.as_mut() else {
@@ -286,6 +311,7 @@ impl<C: Connect> Worker<C> {
         self.last_call = Instant::now();
         self.check_sequence_end(end, true)?;
         let Some(id) = answer.filter(|id| took < limit && numeric_identifier(id)) else {
+            self.skip(CalculatorSkip::Display(SkipReason::Identifier));
             return Ok(None);
         };
         let front = self
@@ -298,7 +324,12 @@ impl<C: Connect> Worker<C> {
             (Some((old, stream)), Some((now, live))) => old == now && stream.same_channel(&live),
             _ => false,
         };
-        if !still || self.is_flickering() || display.began.elapsed() > self.limits.seen {
+        let changed = match stationary {
+            Some(before) => self.stationary_mark() != before,
+            None => self.is_flickering(),
+        };
+        if !still || changed || display.began.elapsed() > self.limits.seen {
+            self.skip(CalculatorSkip::Display(SkipReason::Moving));
             return Ok(None);
         }
         let raw = RawTree {

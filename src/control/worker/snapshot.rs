@@ -109,7 +109,7 @@ impl Button {
                 + Duration::from_millis(if self.stationary { 450 } else { 60 }),
             live: bounds == ResultBounds::Reported,
             isolated: self.clear_only,
-            result: self.stationary.then_some(self.screen.began),
+            stationary_since: self.stationary.then_some(self.screen.began),
         })
     }
 }
@@ -162,6 +162,25 @@ fn clear_pad(tree: &Tree) -> Option<(Tree, f64)> {
 }
 
 impl<C: Connect> Worker<C> {
+    // A direct list can confirm a delivered result, but cannot establish
+    // a new listener epoch for it. Selection still rechecks the pixels.
+    pub(super) fn retain_result(&mut self, front: Option<&Front>) {
+        let view = self.monitored().filter(|v| {
+            Some(&v.front) == front
+                && matches!(&v.front, Front::App(id) if id == crate::elements::CALCULATOR)
+        });
+        let valid = |screen: &Snapshot| {
+            screen.result_bounds.is_some()
+                && screen.delivered()
+                && Some(&screen.view) == view.as_ref()
+        };
+        self.button = self
+            .button
+            .take()
+            .filter(|b| b.id.is_none() && valid(&b.screen));
+        self.reader.state.ax = self.reader.state.ax.take().filter(valid);
+    }
+
     pub(super) fn clear_evidence(&mut self, tree: &Tree) -> Option<Clear> {
         if !self.reader.managed || tree.screen.direction() != Ok(Orientation::Portrait) {
             return None;
@@ -197,13 +216,16 @@ impl<C: Connect> Worker<C> {
             ..how.clone()
         };
         let Some(frame) = self.result_frame() else {
+            self.skip(CalculatorSkip::Ac(SkipReason::Frame));
             return;
         };
         if self.pad_pixels(clear.top) != Some(clear.pixels) {
+            self.skip(CalculatorSkip::Ac(SkipReason::Pixels));
             return;
         }
         let Some(mut screen) = self.remember_map(&key, &clear.pad, Some(view), began, Some(frame))
         else {
+            self.skip(CalculatorSkip::Ac(SkipReason::Monitor));
             return;
         };
         screen.result_bounds = Some(match self.device.as_ref().and_then(Device::input_surface) {
@@ -211,7 +233,10 @@ impl<C: Connect> Worker<C> {
                 ResultBounds::Reported
             }
             None if !clear.reported => ResultBounds::Monitored,
-            _ => return,
+            _ => {
+                self.skip(CalculatorSkip::Ac(SkipReason::Bounds));
+                return;
+            }
         });
         screen.tree.told = result.told.clone();
         self.button = Some(Button {
@@ -482,7 +507,10 @@ impl<C: Connect> Worker<C> {
         if button.stationary {
             return button.result_clear().is_some()
                 && self.current_since(&button.screen, None)
-                && self.same_video(Some(button.screen.began), &button.screen.video);
+                && (self
+                    .stationary_mark()
+                    .is_some_and(|mark| Some(mark) == button.screen.frame)
+                    || self.same_video(Some(button.screen.began), &button.screen.video));
         }
         self.current_since(&button.screen, button.selected_at)
     }
@@ -530,8 +558,8 @@ impl<C: Connect> Worker<C> {
                 .await?;
             self.check_prepared_view()?;
         }
-        // A stationary result still needs continuous dated coverage. A
-        // frozen decoder alone never qualifies.
+        // Static reuse requires either a caught-up decoder or continuous
+        // dated coverage. A frozen decoder alone never qualifies.
         if Instant::now() >= until {
             if self.tracks.batch.is_some()
                 || button.result_clear().is_none()
@@ -553,6 +581,15 @@ impl<C: Connect> Worker<C> {
         how: &Read,
         expect: &mut Option<Expect>,
     ) -> Result<Shown, Reason> {
+        // A full AX map can be compared again during a decoder gap on a
+        // live stream. An isolated result has no complete tree to compare.
+        if button.screen.result_bounds.is_some()
+            && button.screen.video.is_some()
+            && self.lost_keypad_video(button.clear_only)
+        {
+            self.skip(CalculatorSkip::Ac(SkipReason::Frame));
+            return Err(Reason::Interrupted);
+        }
         self.ask_for(&Expect::App(crate::elements::CALCULATOR.into()))
             .await?;
         self.check_prepared_view()?;

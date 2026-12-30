@@ -17,12 +17,12 @@ use tokio::{
 };
 
 use super::{
-    App, Ask, Avoid, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect,
-    Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job, Key, KeyPress,
-    KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves,
-    Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll,
-    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading,
-    TreeUse, Turn, Type, Typed, Wait,
+    App, Ask, Avoid, Basis, Button, CalculatorSkip, Candidate, Change, Changes, Connect, Device,
+    Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job,
+    Key, KeyPress, KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS,
+    Method, Moves, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT,
+    Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, Swipe, Tap, TapRead, Target, Ticket, Touch,
+    Tracks, TreeReading, TreeUse, Turn, Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -256,6 +256,12 @@ use told::Guard;
 /// nobody waits any more it still runs to its end, because cutting it off costs
 /// the open service.
 type Question = JoinHandle<Result<Front, Fault>>;
+
+enum ForegroundCheck {
+    Direct,
+    Observation,
+    Confirmation,
+}
 
 /// Whoever loads the page again is back by then.
 const SHOWS_ON: Duration = Duration::from_secs(3);
@@ -1280,6 +1286,12 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    fn skip(&self, skip: CalculatorSkip) {
+        if let Some(device) = &self.device {
+            device.calculator_skip(skip);
+        }
+    }
+
     fn tell_lost(&self, why: &str) {
         self.hub.tell(EventKind::Lost, Some(why.into()));
     }
@@ -1375,11 +1387,12 @@ impl<C: Connect> Worker<C> {
                 {
                     Ok(view.front)
                 } else {
-                    self.reader.state.ax = None;
-                    self.button = None;
-                    let asked = Instant::now();
-                    let front = self.ask_now(None).await;
-                    self.told = front.as_ref().ok().map(|front| (front.clone(), asked));
+                    let until = Instant::now() + self.limits.settle;
+                    let answer =
+                        Box::pin(self.foreground(ForegroundCheck::Observation, until)).await;
+                    self.told = answer.as_ref().ok().cloned();
+                    let front = answer.map(|(front, _)| front);
+                    self.retain_result(front.as_ref().ok());
                     front
                 };
                 if let Some(scope) = &job.refresh {
@@ -1398,7 +1411,7 @@ impl<C: Connect> Worker<C> {
                         }
                     }
                 }
-                let _ = tx.send(front.map_err(|e| self.why(Reason::Phone(e))));
+                let _ = tx.send(front.map_err(|e| self.why(e)));
             }
             Ask::FrontAndPower(tx) => {
                 let power = self.device.as_mut().map(Device::ask_power);
@@ -3048,16 +3061,49 @@ impl<C: Connect> Worker<C> {
         self.ask_for(expect).await
     }
 
-    async fn ask_for(&mut self, expect: &Expect) -> Result<(), Reason> {
-        // The first answer may be slow only because its service had to be opened.
-        for _ in 0..2 {
+    // Retry only the observation invalidated by a notification. Never replay
+    // an input, consume a service retry or turn a tunnel loss into a race.
+    async fn foreground(
+        &mut self,
+        check: ForegroundCheck,
+        until: Instant,
+    ) -> Result<(Front, Instant), Reason> {
+        loop {
             self.still_wanted()?;
             let asked = Instant::now();
-            let front = match ask!(self, self.limits.call, ask_front()) {
-                Ok(front) => front,
-                Err(Fault::Slow) => continue,
-                Err(fault) => return Err(Reason::Phone(fault)),
+            let answer = match check {
+                ForegroundCheck::Direct => ask!(self, self.limits.call, ask_front()),
+                ForegroundCheck::Observation => self.ask_now(None).await,
+                ForegroundCheck::Confirmation => self.front_now().await.map(|(front, _)| front),
             };
+            match answer {
+                Ok(front) => return Ok((front, asked)),
+                Err(Fault::ForegroundChanged) => {
+                    // A direct list may itself be needed to end the transition.
+                    if matches!(check, ForegroundCheck::Confirmation) {
+                        self.wait_for_transition(None, until, None).await?;
+                    }
+                    if asked.elapsed() < NOTICE {
+                        self.hold(NOTICE).await?;
+                    }
+                    if Instant::now() >= until {
+                        return Err(Reason::Interrupted);
+                    }
+                }
+                Err(fault) => return Err(Reason::Phone(fault)),
+            }
+        }
+    }
+
+    async fn ask_for(&mut self, expect: &Expect) -> Result<(), Reason> {
+        let until = Instant::now() + self.limits.settle;
+        // The first answer may be slow only because its service had to be opened.
+        for _ in 0..2 {
+            let (front, asked) =
+                match Box::pin(self.foreground(ForegroundCheck::Direct, until)).await {
+                    Err(Reason::Phone(Fault::Slow)) => continue,
+                    answer => answer?,
+                };
             self.judge(front, expect)?;
             self.saw(expected_front(expect), asked);
             if asked.elapsed() <= self.limits.fresh {
@@ -3487,23 +3533,12 @@ impl<C: Connect> Worker<C> {
     /// Inputs are never acknowledged. An answer to a later question at least
     /// proves that the connection carried everything before it.
     async fn confirm(&mut self) -> Result<Front, Reason> {
-        let asked = Instant::now();
-        let until = asked + self.limits.settle;
+        let until = Instant::now() + self.limits.settle;
         let mut retried = false;
-        let front = loop {
-            match self.front_now().await {
-                Ok((front, _)) => break front,
-                // An event can invalidate every sample during one transition.
-                // Discard it and observe again, without spending the retry
-                // for a real service failure or extending the settling limit.
-                Err(Fault::ForegroundChanged) => {
-                    self.wait_for_transition(None, until, None).await?;
-                    if Instant::now() >= until {
-                        return Err(Reason::Interrupted);
-                    }
-                }
-                Err(Fault::Slow | Fault::Failed(_)) if !retried => retried = true,
-                Err(fault) => return Err(Reason::Phone(fault)),
+        let (front, asked) = loop {
+            match Box::pin(self.foreground(ForegroundCheck::Confirmation, until)).await {
+                Err(Reason::Phone(Fault::Slow | Fault::Failed(_))) if !retried => retried = true,
+                answer => break answer?,
             }
         };
         self.saw(front.clone(), asked);
@@ -4209,6 +4244,7 @@ impl<C: Connect> Worker<C> {
             && self.tracks.batch.is_none()
             && matches!(&view, Some(v) if matches!(&v.front, Front::App(id) if id == crate::elements::CALCULATOR))
             && Box::pin(self.prime_clear()).await?;
+        let rechecking = check_map.is_some();
         let mut shown = match check_map {
             Some(button) => Box::pin(self.recheck_map(&button, &how, &mut expect)).await?,
             None => self.read_to_tap(&how, &mut expect).await?,
@@ -4274,6 +4310,13 @@ impl<C: Connect> Worker<C> {
             && self.trust_events
             && self.tracks.batch.is_none()
             && crate::elements::can_clear_once(&shown.tree, &picked);
+        if clear {
+            self.skip(CalculatorSkip::Ac(if rechecking {
+                SkipReason::Recheck
+            } else {
+                SkipReason::NoResult
+            }));
+        }
         if clear
             && shown.monitored
             && view.is_some()

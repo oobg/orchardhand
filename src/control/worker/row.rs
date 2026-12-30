@@ -268,8 +268,17 @@ impl<C: Connect> Worker<C> {
         {
             self.prime_keypad();
         }
-        let frame = if opening.is_some() && self.reader.state.layouts.collecting() {
-            self.still_frame_after(None)
+        let frame = if opening.is_some() && self.reader.state.layouts.enabled() {
+            if self.reader.state.layouts.collecting() {
+                let frame = self.still_frame_after(None);
+                if frame.is_none() {
+                    self.skip(CalculatorSkip::Layout(SkipReason::Frame));
+                }
+                frame
+            } else {
+                self.skip(CalculatorSkip::Layout(SkipReason::Version));
+                None
+            }
         } else {
             None
         };
@@ -385,6 +394,9 @@ impl<C: Connect> Worker<C> {
                     .and_then(|view| {
                         self.display_from_pad(&shown.tree, read, &keys, view, &row.how)
                     });
+                if sequence && display.is_none() && self.tracks.read_result {
+                    self.skip(CalculatorSkip::Display(SkipReason::Monitor));
+                }
                 let keys = keys.into_iter().zip(points).collect();
                 return Ok(Row {
                     display,

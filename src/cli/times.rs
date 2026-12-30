@@ -302,10 +302,9 @@ impl LayoutFile {
         .then_some(lock)
     }
 
-    pub(crate) fn save(&self, layout: &impl Serialize) {
-        if let Some(_lock) = self.allowed() {
-            let _ = saved::replace_record(&self.dir.join(LAYOUT), layout);
-        }
+    pub(crate) fn save(&self, layout: &impl Serialize) -> bool {
+        self.allowed()
+            .is_some_and(|_lock| saved::replace_record(&self.dir.join(LAYOUT), layout).is_ok())
     }
 
     pub(crate) fn load<T: serde::de::DeserializeOwned>(&self) -> Option<T> {

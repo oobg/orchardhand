@@ -31,7 +31,7 @@ pub(super) struct Contact {
     pub(super) until: Instant,
     pub(super) live: bool,
     pub(super) isolated: bool,
-    pub(super) result: Option<Instant>,
+    pub(super) stationary_since: Option<Instant>,
 }
 
 impl Layout {
@@ -278,15 +278,17 @@ impl Cache {
         self.version.is_some() || self.checking_version()
     }
 
-    pub(super) fn finish(&mut self, ok: bool) {
+    pub(super) fn finish(&mut self, ok: bool) -> bool {
+        let mut saved = true;
         if !ok {
             self.invalidate();
         } else if !self.hit
             && let (Some(file), Some(new)) = (&self.file, &self.known)
         {
-            file.save(&new.layout);
+            saved = file.save(&new.layout);
         }
         self.hit = false;
+        saved
     }
 }
 
@@ -332,18 +334,22 @@ impl<C: Connect> Worker<C> {
             None => self.layout_version().await,
         };
         let Some(version) = version else {
+            self.skip(CalculatorSkip::Layout(SkipReason::Version));
             return;
         };
         let Some(view) = self
             .monitored()
             .filter(|v| Some(v) == self.prepared_view.as_ref())
         else {
+            self.skip(CalculatorSkip::Layout(SkipReason::Monitor));
             return;
         };
         if self.calculator_frame() != Some(frame) || tree.front.as_ref() != Some(&view.front) {
+            self.skip(CalculatorSkip::Layout(SkipReason::Frame));
             return;
         }
         let Some(mut layout) = Layout::read(tree) else {
+            self.skip(CalculatorSkip::Layout(SkipReason::Keypad));
             return;
         };
         layout.reported = self
@@ -352,6 +358,7 @@ impl<C: Connect> Worker<C> {
             .and_then(Device::input_surface)
             .is_some();
         let Some(pixels) = self.keypad_digest(layout.keypad_y / layout.height, frame) else {
+            self.skip(CalculatorSkip::Layout(SkipReason::Pixels));
             return;
         };
         layout.check = layout.checksum(&version, frame, pixels);
@@ -397,10 +404,35 @@ impl<C: Connect> Worker<C> {
         steps: &[Step],
         expect: &Expect,
     ) -> Result<Option<(batch::Ground, Vec<Point>)>, Reason> {
-        let version = self.layout_version().await;
-        let frame = self.still_frame_after(None);
         let cache = &self.reader.state.layouts;
         let candidate = cache.file.as_ref().and_then(LayoutFile::load::<Layout>);
+        // On a fast launch the version list can still be in flight. Give
+        // only a static disk candidate a bounded head start over another AX
+        // dump. Sample the pixels and validate the launch after the wait.
+        if candidate.is_some()
+            && cache.restore
+            && cache.checking_version()
+            && self.stationary_mark().is_some()
+        {
+            let until = Instant::now() + PICTURE_AFTER;
+            while Instant::now() < until
+                && self.listing.as_ref().is_some_and(|l| !l.task.is_finished())
+            {
+                self.hold(NOTICE).await?;
+            }
+        }
+        let version = self.layout_version().await;
+        let frame = self.still_frame_after(None);
+        if candidate.is_some()
+            && self.reader.state.layouts.restore
+            && frame.is_none()
+            && self.lost_keypad_video(true)
+        {
+            self.skip(CalculatorSkip::Layout(SkipReason::Frame));
+            self.reader.state.layouts.invalidate();
+            return Err(Reason::Interrupted);
+        }
+        let cache = &self.reader.state.layouts;
         if cache.restore
             && cache.known.is_none()
             && let (Some(layout), Some(version), Some(frame)) = (&candidate, &version, frame)
@@ -432,6 +464,18 @@ impl<C: Connect> Worker<C> {
         let cache = &mut self.reader.state.layouts;
         cache.version = version;
         let Some(mut old) = cache.known.take() else {
+            if candidate.is_some() {
+                let why = if !cache.restore {
+                    SkipReason::Monitor
+                } else if cache.version.is_none() {
+                    SkipReason::Version
+                } else if frame.is_none() {
+                    SkipReason::Frame
+                } else {
+                    SkipReason::Pixels
+                };
+                self.skip(CalculatorSkip::Layout(why));
+            }
             return Ok(None);
         };
         if cache.version.as_ref() != Some(&old.version)
@@ -477,6 +521,13 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .is_some_and(|(_, screen)| *screen != old.layout.screen());
         if contradiction || (old.surface && current.is_none()) || frame != Some(old.frame) {
+            self.skip(CalculatorSkip::Layout(
+                if contradiction || old.surface && current.is_none() {
+                    SkipReason::Bounds
+                } else {
+                    SkipReason::Pixels
+                },
+            ));
             let cache = &mut self.reader.state.layouts;
             cache.invalidate();
             if view.is_none() || (contradiction && frame == Some(old.frame)) {
@@ -518,11 +569,18 @@ impl<C: Connect> Worker<C> {
         self.stay_in(expect);
         let selected = Instant::now();
         let until = selected + Duration::from_millis(60);
-        while Instant::now() < until && self.still_frame_after(Some(selected)).is_none() {
+        let stationary = self.stationary_mark() == Some(old.frame);
+        while !stationary
+            && Instant::now() < until
+            && self.still_frame_after(Some(selected)).is_none()
+        {
             self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                 .await?;
         }
-        if Instant::now() >= until || self.still_frame_after(Some(selected)) != Some(old.frame) {
+        if Instant::now() >= until
+            || !stationary && self.still_frame_after(Some(selected)) != Some(old.frame)
+        {
+            self.skip(CalculatorSkip::Layout(SkipReason::Frame));
             self.reader.state.layouts.invalidate();
             return Ok(None);
         }
@@ -538,8 +596,8 @@ impl<C: Connect> Worker<C> {
             after: selected,
             until,
             live: old.surface,
-            isolated: false,
-            result: None,
+            isolated: stationary,
+            stationary_since: stationary.then_some(selected),
         });
         let cache = &mut self.reader.state.layouts;
         cache.known = Some(old);
@@ -571,7 +629,7 @@ impl<C: Connect> Worker<C> {
         self.check_dispatch(before, latest.as_ref())?;
         let contact = self.keypad_contact.as_ref().ok_or(Reason::Interrupted)?;
         let (frame, live, expected) = (contact.frame, contact.live, contact.screen.clone());
-        let result = contact.result;
+        let stationary = contact.stationary_since;
         let isolated = contact.isolated;
         let until = contact.until;
         self.check_prepared_view()?;
@@ -595,8 +653,8 @@ impl<C: Connect> Worker<C> {
             if Instant::now() >= until {
                 return Err(Reason::Interrupted);
             }
-            if let Some(since) = result {
-                if self.dated_result(since, after) && self.result_frame() == Some(frame) {
+            if let Some(since) = stationary {
+                if self.stationary_contact(since, after, frame) {
                     break;
                 }
             } else if let Some(mark) = self.calculator_frame_after(Some(after)) {
@@ -609,12 +667,15 @@ impl<C: Connect> Worker<C> {
                 .await?;
             self.check_prepared_view()?;
         }
-        if !live || result.is_some() {
+        if !live || stationary.is_some() {
             // An isolated identifier carries no bundle identity. A lock
             // heartbeat and unchanged pixels can both survive a silent
             // switch. Overlap a post-permission process query with rotation
             // unless an independent local surface already names the app.
-            let question = (isolated && !live).then(|| self.question()).transpose()?;
+            let independent = isolated || stationary.is_some() && self.stationary_mark().is_some();
+            let question = (independent && !live)
+                .then(|| self.question())
+                .transpose()?;
             // The native direction request overlaps the listener's next
             // lock heartbeat. Both must follow permission. If notifications
             // and video both lag, even a new beat can still name the old app.
@@ -652,6 +713,16 @@ impl<C: Connect> Worker<C> {
         self.check_layout()
     }
 
+    fn stationary_contact(
+        &mut self,
+        began: Instant,
+        after: Instant,
+        frame: seen::FrameMark,
+    ) -> bool {
+        self.stationary_mark() == Some(frame)
+            || self.dated_result(began, after) && self.result_frame() == Some(frame)
+    }
+
     fn dated_result(&self, began: Instant, after: Instant) -> bool {
         self.device
             .as_ref()
@@ -687,11 +758,9 @@ impl<C: Connect> Worker<C> {
             }
         }
         if let Some(contact) = &self.keypad_contact {
-            let (after, frame, result) = (contact.after, contact.frame, contact.result);
+            let (after, frame, result) = (contact.after, contact.frame, contact.stationary_since);
             let current = match result {
-                Some(began) => {
-                    self.dated_result(began, after) && self.result_frame() == Some(frame)
-                }
+                Some(began) => self.stationary_contact(began, after, frame),
                 None => self.calculator_frame_after(Some(after)) == Some(frame),
             };
             if !current {

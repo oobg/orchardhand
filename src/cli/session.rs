@@ -510,6 +510,8 @@ impl Session {
             // One call for each key would say how long the password is.
             answer.timing.clear();
             answer.calls.clear();
+        } else {
+            answer.skips = *self.calls.skips();
         }
         answer
     }
