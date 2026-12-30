@@ -123,6 +123,9 @@ struct Phone {
     tree: Result<RawTree, Unread>,
     trees_read: usize,
     tree_requests: usize,
+    identifiers: Vec<Vec<u8>>,
+    identifier: Option<&'static str>,
+    during_identifier: Option<Then>,
     /// The iPhone starts AX before the caller awaits keyboard preparation.
     eager_tree: bool,
     /// A full AX response can arrive without any identifiers.
@@ -820,6 +823,16 @@ impl Device for Line {
         })
     }
 
+    async fn element_identifier(&mut self, handle: &[u8]) -> Option<String> {
+        at(&self.0).identifiers.push(handle.to_owned());
+        sleep(Duration::from_millis(240)).await;
+        let mut p = at(&self.0);
+        if let Some(change) = p.during_identifier.take() {
+            change(&mut p);
+        }
+        p.identifier.map(String::from)
+    }
+
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         at(&self.0).tree_requests += 1;
         let eager = at(&self.0).eager_tree;
@@ -1251,6 +1264,9 @@ fn phone() -> Shared {
         }),
         trees_read: 0,
         tree_requests: 0,
+        identifiers: Vec::new(),
+        identifier: None,
+        during_identifier: None,
         eager_tree: false,
         omit_ids_at: None,
         slow_read: None,

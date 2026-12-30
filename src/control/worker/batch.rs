@@ -551,6 +551,7 @@ impl<C: Connect> Worker<C> {
         let mut run = self.run_of(&batch);
         let input = self.tracks.batch.as_ref().map(|track| track.input);
         let mut report = batch_begun(input);
+        let mut display = None;
         let first = usize::from(matches!(batch.steps.first(), Some(Step::Open(_))));
         let mut problems = self.check_steps(&batch.steps, time);
         if sequence
@@ -636,7 +637,8 @@ impl<C: Connect> Worker<C> {
                 }
                 .await;
                 match ready {
-                    Ok((ground, points)) => {
+                    Ok((ground, points, candidate)) => {
+                        display = candidate;
                         run.ground = Some(ground);
                         run.points = points;
                         Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report)).await;
@@ -865,8 +867,10 @@ impl<C: Connect> Worker<C> {
             && let (Some(expect), Some(ground)) = (run.expect, run.ground)
         {
             self.sequence_end = Some(SequenceEnd {
+                display,
                 expect,
                 app_mark: ground.app_mark,
+                way: self.direction,
                 view: self.prepared_view.take(),
                 pending: self.pending_tap.take(),
             });

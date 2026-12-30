@@ -292,6 +292,11 @@ impl<D: Device> Device for Timed<D> {
         })
     }
 
+    async fn element_identifier(&mut self, handle: &[u8]) -> Option<String> {
+        let _running = self.clock.begin(Phase::Other);
+        self.inner.element_identifier(handle).await
+    }
+
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         let tree = self.inner.read_tree(quick);
         let running = self.clock.begin(Phase::Other);

@@ -65,14 +65,14 @@ where
     }
 }
 
-fn wrapped(kind: &str, value: impl Into<Value>) -> Value {
+pub(super) fn wrapped(kind: &str, value: impl Into<Value>) -> Value {
     let mut all = Dictionary::new();
     all.insert("ObjectType".into(), kind.into());
     all.insert("Value".into(), value.into());
     Value::Dictionary(all)
 }
 
-fn element(handle: &[u8]) -> Value {
+pub(super) fn element(handle: &[u8]) -> Value {
     let mut fields = Dictionary::new();
     let handle = wrapped("passthrough", Value::Data(handle.to_vec()));
     fields.insert("PlatformElementValue_v1".into(), handle);

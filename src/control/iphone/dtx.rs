@@ -58,6 +58,8 @@ pub struct Received {
     pub(super) channel: u32,
     pub wants_reply: bool,
     kind: u32,
+    /// Exact framing and no auxiliary data, including non-byte arguments.
+    plain: bool,
     /// The arguments that are bytes. Those are the only ones used here.
     pub arguments: Vec<Vec<u8>>,
     /// The method name, still archived.
@@ -69,6 +71,10 @@ impl Received {
     /// type cannot confirm that a screen reading stopped.
     pub(super) fn is_return(&self) -> bool {
         RETURNS.contains(&self.kind)
+    }
+
+    pub(super) fn is_plain_return(&self) -> bool {
+        self.plain && self.is_return()
     }
 
     pub fn answers(&self, id: u32) -> bool {
@@ -90,6 +96,7 @@ impl Received {
 struct Pieces {
     data: Vec<u8>,
     count: u32,
+    plain: bool,
     next: Option<u32>,
     length: usize,
     next_entry: usize,
@@ -309,6 +316,7 @@ impl Inbox {
             return Ok(None);
         }
         let wants_reply = word(28) == 1;
+        let mut plain = word(28) == 0 && piece < pieces;
         // The first of several pieces is only a header, for the length of all.
         let is_announcement = pieces > 1 && piece == 0;
         let end = HEADER + if is_announcement { 0 } else { length };
@@ -331,6 +339,7 @@ impl Inbox {
             let so_far = self.pieces.entry(key).or_insert_with(|| Pieces {
                 data: Vec::new(),
                 count: pieces,
+                plain,
                 next: Some(0),
                 length,
                 next_entry: 0,
@@ -339,6 +348,7 @@ impl Inbox {
             // cannot repair the sequence.
             so_far.next =
                 (so_far.next == Some(piece) && pieces == so_far.count).then_some(piece + 1);
+            so_far.plain &= plain;
             so_far.data.append(&mut data);
             let all: usize = self.pieces.values().map(|part| part.data.len()).sum();
             if all > LARGEST || self.pieces.len() > MOST_IN_PIECES {
@@ -347,11 +357,12 @@ impl Inbox {
             if piece + 1 < pieces {
                 return Ok(Some(None));
             }
-            data = self
+            let whole = self
                 .pieces
                 .remove(&key)
-                .ok_or_else(|| broken("missing pieces"))?
-                .data;
+                .ok_or_else(|| broken("missing pieces"))?;
+            plain = whole.plain && whole.next == Some(pieces) && whole.length == whole.data.len();
+            data = whole.data;
         }
         // The next message starts in the right place even if this one is odd.
         // A late screen can be large. During cleanup do not parse and copy
@@ -371,6 +382,7 @@ impl Inbox {
             channel,
             wants_reply,
             kind,
+            plain: plain && u32_at(&data, 4) == Some(0) && data.len() == 16 + body.len(),
             arguments,
             body,
         })))

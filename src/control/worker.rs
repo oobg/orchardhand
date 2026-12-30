@@ -234,6 +234,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 mod batch;
 mod by_reading;
 mod checking;
+mod display;
 mod password;
 mod practice;
 mod quick;
@@ -430,6 +431,8 @@ struct Sample {
 /// Only for the next request. Keep the AX identity and the evidence
 /// from before the last down, never a point or the text of a screen.
 struct SequenceEnd {
+    display: Option<Box<display::Display>>,
+    way: Option<Orientation>,
     expect: Expect,
     app_mark: u64,
     view: Option<snapshot::View>,
@@ -1451,7 +1454,10 @@ impl<C: Connect> Worker<C> {
                     {
                         self.look_after = None;
                     }
-                    self.keep(&tree, front, &read, began);
+                    // An isolated result cannot authorize input on a screen.
+                    if !read.is_result || tree.has_all_elements() {
+                        self.keep(&tree, front, &read, began);
+                    }
                     tree
                 });
                 read_screen = tree.as_ref().is_ok_and(Tree::has_ended);
@@ -1907,6 +1913,11 @@ impl<C: Connect> Worker<C> {
             }
         }
         self.check_sequence_end(&mut end, false)?;
+        if let Some(display) = end.display.take()
+            && let Some(result) = Box::pin(self.read_display(&how, &mut end, *display)).await?
+        {
+            return Ok(result);
+        }
         let began = Instant::now();
         let frame = self.calculator_frame();
         let read = self.read_watched(&how, end.view.as_ref()).await?;
@@ -1919,6 +1930,8 @@ impl<C: Connect> Worker<C> {
             .as_ref()
             .is_none_or(|f| !is_expected(f, &end.expect))
             || read.tree.app_mark() != end.app_mark
+            || end.way.is_none()
+            || read.tree.screen.orientation != end.way
         {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
@@ -2400,41 +2413,11 @@ impl<C: Connect> Worker<C> {
         let needs_list = (self.trust_events && (how.is_part || !how.quick))
             || self.reader.managed
                 && (self.reader.verify_front || monitor.is_some() && baseline.is_none());
-        // A result with no excluded apps can close on the same trusted
-        // Calculator root plus a new lock answer. The listener cannot
-        // disprove a silent switch to an excluded app, so any exclusion
-        // still requires an independent post-dump process list.
-        let open_result = is_open
-            && how.is_result
-            && self.trust_events
-            && !how.is_part
-            && !how.quick
-            && !self.reader.verify_front
-            && baseline == Some(label)
-            && !protected
-            && raw.has_ended
-            && raw.has_ids
-            && !raw.has_gaps
-            && raw.is_of_an_app()
-            && matches!(&before, Front::App(app) if app == crate::elements::CALCULATOR)
-            && live.is_some()
-            && monitor == live
-            && self.monitored_screen() == live;
+        // An unchanged AX name cannot disprove a silent switch to another
+        // bundle. Close every sequence result independently of exclusions.
+        let sequence_result = how.is_result && self.trust_events;
         let mut unchanged = false;
-        let after = if open_result {
-            let asked = Instant::now();
-            let locked = ask!(self, self.limits.call, ask_lock())
-                .map_err(|e| Unread::Refused(Reason::Phone(e)))?;
-            if locked {
-                self.block_screen();
-                return Err(Unread::Locked);
-            }
-            if self.monitored_screen() != live {
-                return Err(Unread::Refused(Reason::ScreenMoved));
-            }
-            self.saw(before.clone(), asked);
-            before.clone()
-        } else if self.trust_events
+        let after = if self.trust_events
             && !needs_list
             && !how.is_result
             && !root_changed
@@ -2447,6 +2430,8 @@ impl<C: Connect> Worker<C> {
                 live.as_ref().is_none_or(|old| old == &view) && monitor.as_ref() == Some(&view);
             self.saw(view.front.clone(), Instant::now());
             view.front
+        } else if sequence_result && raw.has_ended {
+            Box::pin(self.close_result(&before, raw.orientation)).await?
         } else if launching {
             let asked = Instant::now();
             let front = self.ask_now(None).await;
@@ -2475,7 +2460,6 @@ impl<C: Connect> Worker<C> {
             }
         };
         // A matching process list cannot overrule a different AX root.
-        let sequence_result = how.is_result && self.trust_events;
         if (!is_open && after != before) || (sequence_result && root_changed) {
             return Err(moved());
         }

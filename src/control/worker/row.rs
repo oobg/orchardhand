@@ -11,6 +11,7 @@ struct Row {
     keys: Vec<(tree::Element, Point)>,
     expect: Expect,
     ground: Ground,
+    display: Option<Box<display::Display>>,
 }
 
 enum Use {
@@ -89,13 +90,14 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Resolve the whole command before the first contact. Only the points
-    /// survive into the input loop. Keep the original steps for the gate.
+    /// guide input. Keep the original steps for the gate and a possible
+    /// display handle for the separate result request.
     pub(super) async fn ready_sequence(
         &mut self,
         steps: &[Step],
         expect: Expect,
         after_open: bool,
-    ) -> Result<(Ground, Vec<Point>), Reason> {
+    ) -> Result<(Ground, Vec<Point>, Option<Box<display::Display>>), Reason> {
         self.show_keyboard().await;
         self.trust_events = true;
         let mut picks = Vec::with_capacity(steps.len());
@@ -150,7 +152,7 @@ impl<C: Connect> Worker<C> {
         {
             return Err(Reason::OffLimits);
         }
-        Ok((ready.ground, points))
+        Ok((ready.ground, points, ready.display))
     }
 
     /// Everything before the first tap, like for a tap by name.
@@ -243,6 +245,7 @@ impl<C: Connect> Worker<C> {
         {
             self.prime_keypad();
         }
+        let before = if sequence { self.monitored() } else { None };
         let (mut shown, mut layout_changed, keys) = loop {
             let reuse = cached.is_some();
             let shown = if let Some(shown) = cached.take() {
@@ -330,8 +333,14 @@ impl<C: Connect> Worker<C> {
                     self.pending_tap = Some(events);
                 }
                 let read = shown.began;
+                let display = before
+                    .filter(|view| shown.monitored && Some(view) == self.prepared_view.as_ref())
+                    .and_then(|view| {
+                        display::Display::from_pad(&shown, &keys, view, &row.how).map(Box::new)
+                    });
                 let keys = keys.into_iter().zip(points).collect();
                 return Ok(Row {
+                    display,
                     keys,
                     expect,
                     ground: Ground {

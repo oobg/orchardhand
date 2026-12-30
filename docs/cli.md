@@ -373,7 +373,10 @@ ohand taps 7 + 2 = --read
   If the switch stops the sequence, unconfirmed taps are `unknown` and do not count toward `done`.
   Keep the phone still. An unreported turn can send the remaining taps to old positions.
   A button can move without an event. Use `ohand run` for navigation or for buttons that may move.
-- `--read` asks once for fresh text with identifiers, including the Calculator display when available.
+- `--read` asks for fresh text with identifiers. On a monitored Calculator keypad it can return
+  just the numeric display identifier. The result is marked incomplete because it omits the keys.
+  The phone must independently confirm the unlocked foreground app and orientation. If the display
+  cannot be identified, the command falls back to a full screen reading without repeating the taps.
   If the result cannot be verified, check the screen before sending anything else.
   Omit it to finish after the steps, or use `--image FILE` for a picture instead. Neither option counts as a tap.
 - A failure can leave earlier steps sent.

@@ -56,8 +56,9 @@ pub struct Read {
     /// Whoever asked gets only a part of it. So after an input with an unknown result,
     /// they have not seen what it did.
     pub is_part: bool,
-    /// To see what the last input did. A tap sequence gets a single result
-    /// scan. Other inputs can read again when the screen changes.
+    /// To see what the last input did. A Calculator tap sequence can return
+    /// just the display (missing other elements), otherwise at most one
+    /// result scan. Other inputs can read again when the screen changes.
     pub is_result: bool,
 }
 

@@ -1314,6 +1314,10 @@ impl Device for IPhone {
         ))
     }
 
+    async fn element_identifier(&mut self, handle: &[u8]) -> Option<String> {
+        self.front.listener.as_ref()?.identifier(handle).await
+    }
+
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         // Text-only commands need app and layout invalidations too. Never
         // open video for them or compete with a pending passive app wait.

@@ -606,10 +606,10 @@ If the listener reconciles only after the keypad scan, the result still needs it
 process list even without exclusions. Two bundles can share the same AX display name.
 
 For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
-opening app check. A direct question closes the scan under protection rules. Only with no excluded
-apps, a complete Calculator result with identifiers, the same trusted root and an unchanged reconciled
-listener can a separate lock query close the scan without another process list. With that listener the
-worker allows 300 ms from the last lift for feedback, including time spent confirming delivery.
+opening app check. Every result scan closes with an independent process list and lock check,
+even when no display handle was available and the exclusion list is empty. The direction at the
+start and end of the scan must match the row. With that listener the worker allows 300 ms from
+the last lift for feedback, including time spent confirming delivery.
 Overlapping highlights may still be moving then. The worker can use the complete result if the same
 monitor and foreground cover the row and scan, the AX root matches and the layout stays fixed during
 the scan. Missing identifiers or elements rule out a moving result even when the protected-app
@@ -652,11 +652,20 @@ The AX decoder processes one element at a time and borrows the nested archive by
 checks the entire tree. Filtering the dump down to the requested keys would miss overlapping
 controls and secure fields. The observed protocol has no key-only query.
 
-The AX service sends one start request. A quick read accepts the first usable dump. The result scan
+The AX service sends one start request. A quick read accepts the first usable dump. A full result scan
 waits for identifiers on that same connection because the displayed number can occur only in an
 identifier. The service must confirm cleanup. With a 2,377 ms identifier scan and a 1,100 ms independent
 closing check, these two calls alone take 3,477 ms. Reusing the resulting map saves the next scan.
 It cannot make a fresh protected result available within a second at these device timings.
+
+When a reconciled listener covers the keypad scan and the whole row, the worker can instead
+ask for the display's `Identifier` on that listener using [the attribute query](screen-reading-protocol.md#54-reading-attributes).
+Only a numeric `StandardInputView;value:` reply qualifies. The response contains just that element.
+A new process list checks the bundle even without exclusions because an identifier has no AX root
+and a heartbeat can miss a switch. Lock and orientation checks run alongside the list.
+In `one_display_question_replaces_the_result_dump`, a simulated 240 ms query and a 150 ms
+closing check take 390 ms with no video. With a 1,011 ms closing check the same calls would
+take 1,251 ms. The display query and its timing still need verification on a phone.
 
 For the iOS 27 trace at `94c7d0a0`, the 231 ms launch, 1,597 ms initial dump and 145 ms
 direction check alone total 1,973 ms. With a one-second independent process query, the
