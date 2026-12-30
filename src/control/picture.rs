@@ -1,8 +1,10 @@
 //! PNG pixels in the same coordinates as the interface and its grid.
 
 use super::tree::Orientation;
+use crate::phone::Point;
 use std::io::Cursor;
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Picture {
     pub width: usize,
     pub height: usize,
@@ -47,6 +49,115 @@ pub(crate) fn encode(picture: &Picture, compression: png::Compression) -> Option
     writer.write_image_data(&picture.data).ok()?;
     writer.finish().ok()?;
     Some(out)
+}
+
+/// Pixels on each side of a square that is compared as a whole.
+pub(crate) const SQUARE: usize = 30;
+/// Differences below this, out of 255, come from animations and compression.
+pub(crate) const VISIBLE: u32 = 10;
+/// Around a point, as a part of the width: about the size of a button.
+pub(crate) const NEAR: f64 = 0.07;
+
+/// Compare decoded pixels so encoder metadata cannot create motion.
+pub(crate) fn same_pixels(before: &[u8], now: &[u8]) -> bool {
+    before == now || matches!((decode(before), decode(now)), (Some(a), Some(b)) if a == b)
+}
+
+/// Only a watched canvas with no AX controls can use this exception.
+/// Check every pixel, including fixed lettering over a moving background.
+/// No pixel may change once and settle, even far from the target.
+pub(crate) fn animated_background(
+    before: &[u8],
+    middle: &[u8],
+    latest: &[u8],
+    point: Point,
+) -> bool {
+    if middle == latest {
+        return false;
+    }
+    let (Some(a), Some(b), Some(c)) = (decode(before), decode(middle), decode(latest)) else {
+        return false;
+    };
+    let shape = |p: &Picture| (p.width, p.height, p.pixel, p.line);
+    if shape(&a) != shape(&b) || shape(&b) != shape(&c) {
+        return false;
+    }
+    let x = point.x() * a.width as f64;
+    let y = point.y() * a.height as f64;
+    let radius = NEAR * a.width as f64 + SQUARE as f64 / 2.;
+    let mut moving = 0;
+    let mut total = 0;
+    let (mut low, mut high) = (255, 0);
+    for top in (0..a.height).step_by(SQUARE) {
+        for left in (0..a.width).step_by(SQUARE) {
+            total += 1;
+            let near = ((left + SQUARE / 2) as f64 - x).abs() <= radius
+                && ((top + SQUARE / 2) as f64 - y).abs() <= radius;
+            let mut changed = false;
+            for row in top..(top + SQUARE).min(a.height) {
+                let start = row * a.line + left * a.pixel;
+                let end = row * a.line + (left + SQUARE).min(a.width) * a.pixel;
+                let original = &a.data[start..end];
+                if original != &b.data[start..end] || original != &c.data[start..end] {
+                    if near {
+                        return false;
+                    }
+                    for i in (start..end).step_by(a.pixel) {
+                        let range = i..i + a.pixel;
+                        let (first, second, third) = (
+                            &a.data[range.clone()],
+                            &b.data[range.clone()],
+                            &c.data[range],
+                        );
+                        if first == second && second == third {
+                            continue;
+                        }
+                        // Reject both a settled edit and a change seen only
+                        // in the last frame. Alpha is never motion evidence.
+                        if !keeps_moving(first, second, third) {
+                            return false;
+                        }
+                        changed = true;
+                    }
+                }
+                if near && (row as f64 - y).abs() <= NEAR * a.width as f64 / 2. {
+                    for (offset, pixel) in original.chunks_exact(a.pixel).enumerate() {
+                        if ((left + offset) as f64 - x).abs() <= NEAR * a.width as f64 / 2. {
+                            low = low.min(pixel[0]);
+                            high = high.max(pixel[0]);
+                        }
+                    }
+                }
+            }
+            moving += usize::from(changed);
+        }
+    }
+    moving > 0 && moving * 2 < total && high.saturating_sub(low) >= 32
+}
+
+fn keeps_moving(first: &[u8], second: &[u8], third: &[u8]) -> bool {
+    let colors = if first.len() <= 2 { 1 } else { 3 };
+    first != second
+        && second != third
+        && first[colors..] == second[colors..]
+        && second[colors..] == third[colors..]
+}
+
+/// The mean difference within one square, from every third pixel of every third
+/// line.
+pub(crate) fn difference(a: &Picture, b: &Picture, left: usize, top: usize) -> u32 {
+    let (mut sum, mut count) = (0_u32, 0_u32);
+    for y in (top..(top + SQUARE).min(a.height)).step_by(3) {
+        for x in (left..(left + SQUARE).min(a.width)).step_by(3) {
+            let at = y * a.line + x * a.pixel;
+            // Without the alpha channel.
+            for i in at..at + a.pixel.min(3) {
+                sum += u32::from(a.data[i].abs_diff(b.data[i]));
+                count += 1;
+            }
+        }
+    }
+    sum / count.max(1)
 }
 
 pub(super) fn size(image: &[u8]) -> Option<(u32, u32)> {

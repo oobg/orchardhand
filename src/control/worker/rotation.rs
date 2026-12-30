@@ -10,6 +10,7 @@ pub(super) struct Picture {
     pub asked: Instant,
     pub way: Option<Orientation>,
     pub aspect: Option<f64>,
+    pub watch: Option<(u64, u64)>,
 }
 
 impl Touch {
@@ -27,6 +28,120 @@ impl Touch {
 }
 
 impl<C: Connect> Worker<C> {
+    // A tall raw buffer alone is ambiguous: landscape apps can also send
+    // one. Require the full-screen AX root in interface coordinates, with
+    // no controls, missing elements, overlay or interruption.
+    pub(super) fn check_canvas(
+        &self,
+        expect: &Expect,
+        tree: Option<&RawTree>,
+        infer: bool,
+    ) -> Result<(), Reason> {
+        let refused = if infer {
+            Reason::OrientationUnknown
+        } else {
+            Reason::Moved
+        };
+        let Some((tree, picture)) = tree.zip(self.named) else {
+            return Err(refused);
+        };
+        let Some((width, height)) = tree.size else {
+            return Err(refused);
+        };
+        let watched = self
+            .device
+            .as_ref()
+            .and_then(Device::front_revision)
+            .is_some_and(|rev| {
+                rev.screen.is_some()
+                    && !rev.provisional
+                    && !rev.unclear
+                    && rev.last.as_deref() == Some(&expected_front(expect))
+                    && Some((rev.source, rev.changes)) == picture.watch
+            });
+        if !watched
+            || !tree.elements.is_empty()
+            || tree.has_gaps
+            || !tree.has_ended
+            || !tree.is_of_an_app()
+            || !matches!(expect, Expect::App(_))
+            || width <= 0.
+            || height <= 0.
+            || !width.is_finite()
+            || !height.is_finite()
+            || !picture
+                .aspect
+                .is_some_and(|aspect| (aspect * width - height).abs() <= 1.)
+        {
+            return Err(refused);
+        }
+        let way = picture.way.unwrap_or(Orientation::Portrait);
+        if tree.orientation.is_some_and(|current| current != way) || (infer && height <= width) {
+            return Err(Reason::Landscape);
+        }
+        way.check_size((width, height))
+    }
+
+    // Private evidence only. Do not publish a new picture or extend the
+    // original decision interval while preparing a contact.
+    async fn canvas_sample(&mut self, expect: &Expect) -> Result<Vec<u8>, Reason> {
+        self.ask_for(expect).await?;
+        self.check_picture_watch()?;
+        self.may_show()?;
+        let png = ask!(self, self.limits.capture, capture()).map_err(Reason::Phone)?;
+        self.check_picture_watch()?;
+        if !is_whole_png(&png) {
+            return Err(Reason::Moved);
+        }
+        Self::display_picture(png, self.named.and_then(|p| p.way)).await
+    }
+
+    // Only a single direct contact may use this proof. Never synthesize
+    // a direction for a drag, keys, a named control or later batch steps.
+    pub(super) async fn confirm_canvas(
+        &mut self,
+        expect: &Expect,
+        point: Point,
+        baseline: Arc<[u8]>,
+        infer: bool,
+    ) -> Result<(), Reason> {
+        let reading = self.start_reading(true)?;
+        let tree = self
+            .wait_for_tree(reading)
+            .await?
+            .ok_or(Reason::OrientationUnknown)?;
+        self.check_point_root(&tree)?;
+        self.check_canvas(expect, Some(&tree), infer)?;
+        // A silent edit or half turn can preserve the bounds. Recheck the
+        // last verified picture even when the orientation is known.
+        let current = self.canvas_sample(expect).await?;
+        if current != baseline.as_ref() {
+            let next = self.canvas_sample(expect).await?;
+            let stable = tokio::task::spawn_blocking(move || {
+                crate::control::picture::animated_background(&baseline, &current, &next, point)
+            })
+            .await
+            .unwrap_or(false);
+            if !stable {
+                return Err(Reason::Moved);
+            }
+        }
+        if !infer {
+            // The normal direction check still runs before contact.
+            return Ok(());
+        }
+        match self.orientation_now().await {
+            Some(Orientation::UpsideDown) => return Err(Reason::OrientationUnknown),
+            Some(Orientation::LandscapeLeft | Orientation::LandscapeRight) => {
+                return Err(Reason::Landscape);
+            }
+            _ => {}
+        }
+        self.check_picture_watch()?;
+        self.prepared_direction = Some(Orientation::Portrait);
+        Ok(())
+    }
+
     /// No confirmed push source for the interface direction. While a stream
     /// is already open, sample when the picture settles. A job, handoff or
     /// shutdown cancels this idle work. Never use it to authorize an input.
@@ -61,7 +176,16 @@ impl<C: Connect> Worker<C> {
         let device = self.device.as_mut().unwrap();
         let limit = self.limits.call;
         if matches!(timeout(limit, device.confirm_front()).await, Ok(Ok(_))) {
-            let _ = self.orientation_now().await;
+            if let Some(way) = self.orientation_now().await
+                && self
+                    .reader
+                    .state
+                    .image
+                    .as_ref()
+                    .is_some_and(|image| image.picture.way.unwrap_or(Orientation::Portrait) != way)
+            {
+                self.reader.state.image = None;
+            }
             if let Some(device) = self.device.as_mut() {
                 let _ = timeout(limit, device.confirm_front()).await;
             }

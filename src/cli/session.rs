@@ -106,10 +106,11 @@ enum Query {
 struct Seen {
     name: String,
     shot: ShotId,
+    watch: Option<(u64, u64)>,
     orientation: Option<control::tree::Orientation>,
     front: Front,
-    png: Vec<u8>,
-    at: tokio::time::Instant,
+    png: Arc<[u8]>,
+    delivered_at: tokio::time::Instant,
     /// An input has relied on it, so the next one has to compare it with the
     /// screen first.
     is_used: bool,
@@ -545,38 +546,42 @@ impl Session {
         if let Some(lab) = self.tried {
             self.labs.tries(self.rules.folder(), lab);
         }
-        match request {
+        // Poll just the selected command. Separate await points for every
+        // command in this frame can exhaust a 1 MiB stack in debug builds.
+        let action: futures_util::future::BoxFuture<'_, Result<Answer, Why>> = match request {
             Request::Key {
                 key: Key::Lock,
                 show,
                 ..
-            } => self.lock(*show, timer).await,
-            Request::Apps => self.apps(timer).await,
-            Request::Screen => self.screen(timer).await,
-            Request::Read { json, ids, part } => match self.read(*json, *ids, part, timer).await {
-                Err(why) if self.is_guided(&why).await => {
-                    self.read_guided(*json, part, timer).await
+            } => Box::pin(self.lock(*show, timer)),
+            Request::Apps => Box::pin(self.apps(timer)),
+            Request::Screen => Box::pin(self.screen(timer)),
+            Request::Read { json, ids, part } => Box::pin(async move {
+                match self.read(*json, *ids, part, timer).await {
+                    Err(why) if self.is_guided(&why).await => {
+                        self.read_guided(*json, part, timer).await
+                    }
+                    read => read,
                 }
-                read => read,
-            },
-            Request::Check { json } => self.check(*json, timer).await,
-            Request::Open { app, show } => self.open(app, None, *show, timer).await,
-            Request::Follow { app, link, show } => {
+            }),
+            Request::Check { json } => Box::pin(self.check(*json, timer)),
+            Request::Open { app, show } => Box::pin(self.open(app, None, *show, timer)),
+            Request::Follow { app, link, show } => Box::pin(async move {
                 let link = self.rules.check_link(app, link)?;
                 self.follow(app, link.into_link(), *show, timer).await
-            }
-            Request::Link { app, url, show } => {
+            }),
+            Request::Link { app, url, show } => Box::pin(async move {
                 if !is_bundle_id(app) {
                     return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
                 }
                 let url =
                     links::read(app, url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
                 self.open(app, Some(url.as_str()), *show, timer).await
-            }
+            }),
             Request::Batch {
                 steps, show, read, ..
             }
-            | Request::Taps { steps, show, read } => {
+            | Request::Taps { steps, show, read } => Box::pin(async move {
                 let (capture, sequence) = match request {
                     Request::Batch { capture, .. } => (capture.as_deref(), false),
                     _ => (None, true),
@@ -592,9 +597,9 @@ impl Session {
                     tell_after(&mut answer, self.read_tree(how, Query::Screen, timer).await);
                 }
                 Ok(answer)
-            }
-            Request::Keys { row, show } => self.keys(row, *show, false, timer).await,
-            Request::CheckScreen => {
+            }),
+            Request::Keys { row, show } => Box::pin(self.keys(row, *show, false, timer)),
+            Request::CheckScreen => Box::pin(async move {
                 let (front, tree) = self.tree(false, Query::Partial, timer).await?;
                 if !matches!(front, Front::App(_))
                     || !tree.complete
@@ -604,37 +609,37 @@ impl Session {
                     return Err(Why::new(Code::ScreenDiffers, "no complete app screen"));
                 }
                 Ok(Answer::new(Ending::Ok, None))
-            }
-            Request::TrySeven => {
+            }),
+            Request::TrySeven => Box::pin(async move {
                 let row = super::preset::seven()?;
                 self.keys(&row, false, true, timer).await
-            }
+            }),
             Request::Key {
                 key: Key::Home,
                 show,
                 ..
-            } => self.go(Go::Home, *show, timer).await,
-            Request::Go { to, show } => self.go(*to, *show, timer).await,
+            } => Box::pin(self.go(Go::Home, *show, timer)),
+            Request::Go { to, show } => Box::pin(self.go(*to, *show, timer)),
             Request::Key { key, show, .. } if key.is_button() => {
-                self.button(*key, *show, timer).await
+                Box::pin(async move { self.button(*key, *show, timer).await })
             }
-            Request::Choices { goal } => self.choices(goal, timer).await,
+            Request::Choices { goal } => Box::pin(self.choices(goal, timer)),
             Request::Pick {
                 screen,
                 number,
                 press,
                 look,
                 goal,
-            } => {
+            } => Box::pin(async move {
                 let next = look.then_some(goal.as_deref());
                 self.pick((screen, *number), *press, next, timer).await
-            }
+            }),
             Request::TapNamed {
                 named,
                 press,
                 wait,
                 show,
-            } => {
+            } => Box::pin(async move {
                 let wanted = Wanted::Named(named.clone());
                 match self.tap_named(wanted, *press, *wait, *show, timer).await {
                     // Nothing was sent yet.
@@ -643,67 +648,75 @@ impl Session {
                     }
                     tapped => tapped,
                 }
-            }
-            Request::Login { entry, submit } => self.log_in(entry, *submit, timer).await,
+            }),
+            Request::Login { entry, submit } => Box::pin(self.log_in(entry, *submit, timer)),
             Request::CheckRun { steps, capture } => {
-                self.check_run(steps, capture.as_deref(), timer).await
+                Box::pin(async move { self.check_run(steps, capture.as_deref(), timer).await })
             }
-            Request::CheckLogin { entry } => self.check_login(entry, timer).await,
+            Request::CheckLogin { entry } => Box::pin(self.check_login(entry, timer)),
             Request::SwipeRead {
                 way,
                 screen,
                 show,
                 read,
-            } => match self.by_reading(request, *show, timer).await {
-                // Nothing was sent yet.
-                Err(why) if self.is_guided(&why).await => {
-                    self.swipe_guided(*way, screen, *read, timer).await
+            } => Box::pin(async move {
+                match self.by_reading(request, *show, timer).await {
+                    // Nothing was sent yet.
+                    Err(why) if self.is_guided(&why).await => {
+                        self.swipe_guided(*way, screen, *read, timer).await
+                    }
+                    swiped => swiped,
                 }
-                swiped => swiped,
-            },
-            Request::TypeRead { show, .. } => self.by_reading(request, *show, timer).await,
+            }),
+            Request::TypeRead { show, .. } => Box::pin(self.by_reading(request, *show, timer)),
             Request::GuideFocus {
                 name,
                 before,
                 lease,
-            } => {
+            } => Box::pin(async move {
                 lease.check_focus(&self.rules)?;
                 let (front, how) = self.guided_front(false, timer).await?;
                 let named = Named::only(name.clone(), Some(elements::Kind::Switch));
                 self.focus_on(&named, &front, how, true, Some((before, *lease)), timer)
                     .await
-            }
-            Request::Focus { named } => match self.focus(named, timer).await {
-                // Nothing was sent yet.
-                Err(why) if self.is_guided(&why).await => self.focus_guided(named, timer).await,
-                focused => focused,
-            },
-            Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
-            Request::Spot { named } => self.spot(named, timer).await,
-            Request::GuideSwitch { name } => self.guide_switch(name, false, timer).await,
-            Request::TrackedSwitch { name } => self.guide_switch(name, true, timer).await,
-            Request::Glance { named } => match self.glance(named, timer).await {
-                Err(why) if self.is_guided(&why).await => self.glance_guided(named, timer).await,
-                glance => glance,
-            },
+            }),
+            Request::Focus { named } => Box::pin(async move {
+                match self.focus(named, timer).await {
+                    // Nothing was sent yet.
+                    Err(why) if self.is_guided(&why).await => self.focus_guided(named, timer).await,
+                    focused => focused,
+                }
+            }),
+            Request::Slide { named, to } => Box::pin(self.slide(named, f64::from(*to), timer)),
+            Request::Spot { named } => Box::pin(self.spot(named, timer)),
+            Request::GuideSwitch { name } => Box::pin(self.guide_switch(name, false, timer)),
+            Request::TrackedSwitch { name } => Box::pin(self.guide_switch(name, true, timer)),
+            Request::Glance { named } => Box::pin(async move {
+                match self.glance(named, timer).await {
+                    Err(why) if self.is_guided(&why).await => {
+                        self.glance_guided(named, timer).await
+                    }
+                    glance => glance,
+                }
+            }),
             Request::TapSpot {
                 spot,
                 press,
                 wait,
                 show,
-            } => {
+            } => Box::pin(async move {
                 let wanted = Wanted::Spot(spot.clone());
                 self.tap_named(wanted, *press, *wait, *show, timer).await
-            }
+            }),
             Request::TapInside {
                 wanted,
                 press,
                 wait,
                 show,
-            } => {
+            } => Box::pin(async move {
                 let wanted = wanted.clone();
                 self.tap_named(wanted, *press, *wait, *show, timer).await
-            }
+            }),
             Request::TapBeside {
                 spot,
                 by,
@@ -711,7 +724,7 @@ impl Session {
                 wait,
                 capture,
                 show,
-            } => {
+            } => Box::pin(async move {
                 // Before the screen is read for it.
                 self.last_picture(capture.as_deref())?;
                 let (x, y) = self.beside(spot, *by, timer).await?;
@@ -724,14 +737,15 @@ impl Session {
                     show: *show,
                 };
                 self.input(&tap, capture.as_deref(), *show, timer).await
-            }
+            }),
             Request::Tap { capture, show, .. }
             | Request::Key { capture, show, .. }
             | Request::Swipe { capture, show, .. }
             | Request::Type { capture, show, .. } => {
-                self.input(request, capture.as_deref(), *show, timer).await
+                Box::pin(async move { self.input(request, capture.as_deref(), *show, timer).await })
             }
-        }
+        };
+        action.await
     }
 
     async fn connected(&mut self, always: bool, say: Say<'_>) -> Result<(), Why> {
@@ -990,7 +1004,14 @@ impl Session {
         } else {
             Query::Inspect
         };
-        let (front, tree) = self.tree(ids, query, timer).await?;
+        let (front, tree) = self.tree(ids, query, timer).await.map_err(|mut why| {
+            if why.code == Code::NoData.as_str()
+                || (why.code == Code::Iphone.as_str() && why.message == control::Fault::Slow.to_string())
+            {
+                why.message.push_str(". For a picture without waiting for screen text, run `ohand screen --image now.png`");
+            }
+            why
+        })?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.text = Some(if json {
@@ -1521,10 +1542,11 @@ impl Session {
         self.seen = Some(Seen {
             name,
             shot: shot.id,
+            watch: self.control.picture_watch(shot.id),
             orientation: shot.orientation,
             front: after,
-            png: shot.png,
-            at: tokio::time::Instant::now(),
+            png: shot.png.into(),
+            delivered_at: tokio::time::Instant::now(),
             is_used: false,
         });
         Ok(())
@@ -1612,7 +1634,14 @@ impl Session {
             } => vec![point(around.0, around.1)?],
             _ => Vec::new(),
         };
-        self.compare(&mut seen, points, timer).await?;
+        let single = matches!(
+            request,
+            Request::Tap {
+                press: Press::Once,
+                ..
+            }
+        );
+        let canvas = self.compare(&mut seen, points, single, timer).await?;
         let shot = Some(seen.shot);
         let control = self.asking();
         // Until it is clear how this ends, also when it is dropped halfway.
@@ -1633,7 +1662,18 @@ impl Session {
                     press: press_of(*press)?,
                     wait: wait_of(*wait, show),
                 };
-                timer.time("input", self.watched(control.tap(tap))).await
+                let control = control.keeping_out(self.still_permitted()?.protected());
+                let decision = control::PictureDecision {
+                    delivered_at: seen.delivered_at,
+                    original: seen.png.clone(),
+                    canvas,
+                };
+                timer
+                    .time(
+                        "input",
+                        self.watched(control.tap_checked(tap, Some(decision))),
+                    )
+                    .await
             }
             Request::Swipe {
                 path: Path::Way(way),
@@ -2154,7 +2194,7 @@ impl Session {
     }
 
     fn is_fresh(&self, seen: &Seen) -> Result<(), Why> {
-        match seen.is_used && seen.at.elapsed() > self.fresh {
+        match seen.delivered_at.elapsed() > self.fresh {
             true => Err(Why::from(&Reason::MayBeCovered)),
             false => Ok(()),
         }
@@ -2162,25 +2202,52 @@ impl Session {
 
     /// One picture is good for one input. For the next one, `ohand` takes another
     /// by itself, but only goes on if it looks like the one that the caller knows.
-    /// Nobody gets to see it.
+    /// Return the last verified frame only when the tap requires the
+    /// canvas exception. Nobody gets to see a private comparison.
     async fn compare(
         &self,
         seen: &mut Seen,
         points: Vec<Point>,
+        single: bool,
         timer: &mut Timer,
-    ) -> Result<(), Why> {
-        if !seen.is_used {
-            return self.still_permitted().map(|_| ());
-        }
+    ) -> Result<Option<Arc<[u8]>>, Why> {
         self.is_fresh(seen)?;
-        let before = std::mem::take(&mut seen.png);
+        // Review a slow visual decision, but never replace an invalidated
+        // picture with a fresh one simply because both look the same.
+        if !seen.is_used {
+            if !single
+                || seen.watch.is_none()
+                || seen.delivered_at.elapsed() < Duration::from_secs(10)
+            {
+                return self.still_permitted().map(|_| None);
+            }
+            if !self.control.holds_image(seen.shot) {
+                return Err(Why::from(&Reason::MayBeCovered));
+            }
+        }
+        let before = seen.png.clone();
         let orientation = seen.orientation;
+        let watch = seen.watch;
+        let check = |shot: &Shot| {
+            if watch.is_some() && self.control.picture_watch(shot.id) != watch {
+                return Err(Why::from(&Reason::MayBeCovered));
+            }
+            self.still_permitted().map(|_| ())
+        };
+        let target = points.first().copied();
         let compared = async {
             let shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
+            check(&shot)?;
             tokio::task::spawn_blocking(move || {
-                let alike = (orientation == shot.orientation)
-                    .then(|| picture::is_alike(&before, &shot.png, &points));
-                (alike, before, shot.id, shot.orientation)
+                let alike = (orientation == shot.orientation).then(|| {
+                    if single {
+                        // One changed digit can disappear in a tile average.
+                        picture::same_pixels(&before, &shot.png)
+                    } else {
+                        picture::is_alike(&before, &shot.png, &points)
+                    }
+                });
+                (alike, shot)
             })
             .await
             .map_err(|e| {
@@ -2190,22 +2257,45 @@ impl Session {
                 )
             })
         };
-        let (alike, before, shot, way) = timer.time("compare screen", compared).await?;
-        seen.png = before;
+        let (alike, mut shot) = timer.time("compare screen", compared).await?;
         let Some(alike) = alike else {
-            let reason = control::tree::Orientation::for_input(way)
+            let reason = control::tree::Orientation::for_input(shot.orientation)
                 .err()
                 .unwrap_or(Reason::Landscape);
             return Err(Why::from(&reason));
         };
-        if !alike {
+        let mut canvas_only = false;
+        if !alike
+            && single
+            && watch.is_some()
+            && let Some(point) = target
+        {
+            // A page replacement can leave a button in exactly the same
+            // place. Require the changed background to keep moving.
+            let next = self.control.capture().await.map_err(|r| Why::from(&r))?;
+            check(&next)?;
+            let middle = shot.png;
+            let before = seen.png.clone();
+            let (latest, animated) = tokio::task::spawn_blocking(move || {
+                let animated = next.orientation == orientation
+                    && picture::animated_background(&before, &middle, &next.png, point);
+                (next, animated)
+            })
+            .await
+            .map_err(|_| Why::from(&Reason::Moved))?;
+            shot = latest;
+            canvas_only = animated;
+        }
+        if !alike && !canvas_only {
             return Err(Why::new(
                 Code::ScreenChanged,
                 "the screen does not look like your last picture any more, so nothing was sent",
             ));
         }
-        seen.shot = shot;
-        self.still_permitted().map(|_| ())
+        self.is_fresh(seen)?;
+        seen.shot = shot.id;
+        self.still_permitted()?;
+        Ok(canvas_only.then(|| shot.png.into()))
     }
 
     /// The control module compares this with the app in front right before every
@@ -2435,7 +2525,7 @@ impl Session {
             match problems {
                 Problems::First => {
                     let points = points.collect::<Result<Vec<_>, _>>()?;
-                    self.compare(seen, points, timer).await?;
+                    self.compare(seen, points, false, timer).await?;
                 }
                 // Comparing takes another picture, and that one would count then.
                 Problems::All(_) => {

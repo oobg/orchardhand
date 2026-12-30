@@ -1,22 +1,20 @@
 //! Compares two pictures of the screen.
 
-pub(super) use crate::control::picture::{Picture, decode, encode};
+pub(super) use crate::control::picture::{
+    Picture, animated_background, decode, encode, same_pixels,
+};
 
 use crate::phone::Point;
 
-/// Pixels on each side of a square that is compared as a whole.
-const SQUARE: usize = 30;
-/// Differences below this, out of 255, come from animations and compression.
-const VISIBLE: u32 = 10;
+use crate::control::picture::{NEAR, SQUARE, VISIBLE, difference};
+
 /// How much of the screen may differ, for example the display of a calculator.
 const MOST: f64 = 0.2;
 /// The clock and the battery change on their own.
 const STATUS_BAR: f64 = 0.06;
-/// Around a point, as a part of the width: about the size of a button.
-const NEAR: f64 = 0.07;
 
 /// Whether the places in `points` look the same in both, and most of the rest
-/// too. Pictures that cannot be read are different.
+/// too. This sampled comparison is not sufficient to authorize a single tap.
 pub fn is_alike(before: &[u8], now: &[u8], points: &[Point]) -> bool {
     if before == now {
         return true;
@@ -49,23 +47,6 @@ pub fn is_alike(before: &[u8], now: &[u8], points: &[Point]) -> bool {
         }
     }
     f64::from(changed) <= MOST * f64::from(all)
-}
-
-/// The mean difference within one square, from every third pixel of every third
-/// line.
-fn difference(a: &Picture, b: &Picture, left: usize, top: usize) -> u32 {
-    let (mut sum, mut count) = (0_u32, 0_u32);
-    for y in (top..(top + SQUARE).min(a.height)).step_by(3) {
-        for x in (left..(left + SQUARE).min(a.width)).step_by(3) {
-            let at = y * a.line + x * a.pixel;
-            // Without the alpha channel.
-            for i in at..at + a.pixel.min(3) {
-                sum += u32::from(a.data[i].abs_diff(b.data[i]));
-                count += 1;
-            }
-        }
-    }
-    sum / count.max(1)
 }
 
 /// The same picture with half the width and height, or a third and so on, so that

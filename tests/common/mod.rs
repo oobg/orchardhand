@@ -73,6 +73,7 @@ pub struct Phone {
     /// How often its screen was read as text.
     pub trees: usize,
     pub orientation_requests: usize,
+    pub missing_direction: Option<usize>,
     /// How often its apps were asked for, how long that takes, and how often it was done.
     pub lists: usize,
     pub list_time: Duration,
@@ -96,6 +97,7 @@ pub struct Phone {
     pub capture_time: Duration,
     pub captured: Option<Instant>,
     pub picture: Vec<u8>,
+    pub next_picture: Option<Vec<u8>>,
     pub video_picture: Option<Arc<rusty_h265::Picture>>,
     pub touches: Vec<Touch>,
     /// What the accessibility focus was moved to.
@@ -205,6 +207,7 @@ impl Fake {
             captures: 0,
             trees: 0,
             orientation_requests: 0,
+            missing_direction: None,
             lists: 0,
             list_time: Duration::ZERO,
             version: None,
@@ -221,6 +224,7 @@ impl Fake {
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
+            next_picture: None,
             video_picture: None,
             touches: Vec::new(),
             focused: Vec::new(),
@@ -405,7 +409,11 @@ impl Device for Fake {
         let phone = self.clone();
         Box::pin(async move {
             ready.await.ok()?;
-            phone.at().tree.as_ref().map_or(
+            let p = phone.at();
+            if p.missing_direction == Some(p.orientation_requests) {
+                return None;
+            }
+            p.tree.as_ref().map_or(
                 Some(orchardhand::control::tree::Orientation::Portrait),
                 |tree| tree.orientation,
             )
@@ -467,7 +475,11 @@ impl Device for Fake {
         if let Some(front) = phone.front_after_capture.take() {
             phone.front = front;
         }
-        Ok(phone.picture.clone())
+        let picture = phone.picture.clone();
+        if let Some(next) = phone.next_picture.take() {
+            phone.picture = next;
+        }
+        Ok(picture)
     }
 
     fn apps(&mut self) -> Listing {
