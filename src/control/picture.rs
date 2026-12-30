@@ -14,7 +14,14 @@ pub(crate) struct Picture {
     pub data: Vec<u8>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn decode(png: &[u8]) -> Option<Picture> {
+    #[cfg(test)]
+    DECODES.set(DECODES.get() + 1);
     let mut decoder = png::Decoder::new(Cursor::new(png));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
@@ -58,15 +65,15 @@ pub(crate) const VISIBLE: u32 = 10;
 /// Around a point, as a part of the width: about the size of a button.
 pub(crate) const NEAR: f64 = 0.07;
 
-/// Borrow the original bytes and decode at most once across exact and
-/// three-frame comparisons, including failed decodes.
-pub(crate) struct Image<'a> {
-    png: &'a [u8],
+/// Keep the bytes and their (possibly failed) decode together. Owned buffers
+/// can travel between blocking jobs, local comparisons can still borrow.
+pub(crate) struct Image<T> {
+    png: T,
     pixels: std::sync::OnceLock<Option<Picture>>,
 }
 
-impl<'a> Image<'a> {
-    pub(crate) fn new(png: &'a [u8]) -> Self {
+impl<T: AsRef<[u8]>> Image<T> {
+    pub(crate) fn new(png: T) -> Self {
         Self {
             png,
             pixels: Default::default(),
@@ -74,18 +81,26 @@ impl<'a> Image<'a> {
     }
 
     fn pixels(&self) -> Option<&Picture> {
-        self.pixels.get_or_init(|| decode(self.png)).as_ref()
+        self.pixels
+            .get_or_init(|| decode(self.png.as_ref()))
+            .as_ref()
     }
 
-    pub(crate) fn same(&self, other: &Self) -> bool {
-        self.png == other.png || matches!((self.pixels(),other.pixels()),(Some(a),Some(b)) if a==b)
+    pub(crate) fn same(&self, other: &Image<impl AsRef<[u8]>>) -> bool {
+        self.png.as_ref() == other.png.as_ref()
+            || matches!((self.pixels(),other.pixels()),(Some(a),Some(b)) if a==b)
     }
 
     /// Only a watched canvas with no AX controls can use this exception.
     /// Check every pixel, including fixed lettering over a moving background.
     /// No pixel may change once and settle, even far from the target.
-    pub(crate) fn animated(&self, middle: &Self, latest: &Self, point: Point) -> bool {
-        if middle.png == latest.png {
+    pub(crate) fn animated(
+        &self,
+        middle: &Image<impl AsRef<[u8]>>,
+        latest: &Image<impl AsRef<[u8]>>,
+        point: Point,
+    ) -> bool {
+        if middle.png.as_ref() == latest.png.as_ref() {
             return false;
         }
         let (Some(a), Some(b)) = (self.pixels(), middle.pixels()) else {
@@ -187,6 +202,7 @@ impl<'a> Image<'a> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn same_pixels(before: &[u8], now: &[u8]) -> bool {
     Image::new(before).same(&Image::new(now))
 }

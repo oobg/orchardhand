@@ -49,6 +49,7 @@ pub struct Phone {
     pub front: Front,
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
+    pub launch_fronts: std::collections::VecDeque<Front>,
     pub reachable: bool,
     /// Why not.
     pub unreachable: &'static str,
@@ -192,6 +193,7 @@ impl Fake {
         Self(Arc::new(Mutex::new(Phone {
             front: Front::App(APP.into()),
             front_after_capture: None,
+            launch_fronts: Default::default(),
             reachable: true,
             unreachable: "there is no iPhone",
             no_front: None,
@@ -379,7 +381,12 @@ impl Device for Fake {
 
     fn ask_front(&mut self) -> Asking {
         let (front, time) = {
-            let phone = self.at();
+            let mut phone = self.at();
+            if !phone.launched.is_empty()
+                && let Some(front) = phone.launch_fronts.pop_front()
+            {
+                phone.front = front;
+            }
             let front = phone.no_front.clone().map_or(Ok(phone.front.clone()), Err);
             (front, phone.front_time)
         };

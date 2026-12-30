@@ -133,6 +133,8 @@ pub struct Session {
     /// Part of every capture name, so that names from another process never fit.
     id: String,
     seen: Option<Seen>,
+    // A refused lock screen carries no pixels or authority for input.
+    picture_locked: bool,
     /// How long a picture counts.
     fresh: Duration,
     /// Whether there has been a connection.
@@ -316,6 +318,7 @@ impl Session {
             rules,
             id: id[..8].to_owned(),
             seen: None,
+            picture_locked: false,
             fresh,
             was_up: false,
             switcher,
@@ -509,6 +512,20 @@ impl Session {
             answer.repeated = offers;
         }
         answer.labs = self.labs.take();
+        if matches!(request, Request::Screen | Request::Open { show: true, .. })
+            && answer.capture.is_none()
+            && let Some(why) = &answer.reason
+        {
+            let stage = match why.code.as_str() {
+                "app_unclear" => "foreground unclear",
+                "protected" | "locked" => "foreground veto",
+                "app_changed" => "foreground changed",
+                "no_picture" => "picture unavailable",
+                _ if matches!(request, Request::Screen) => "capture refused",
+                _ => "launch refused",
+            };
+            timer.add(&[(stage, Duration::ZERO)]);
+        }
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
         if let Request::Login { .. } | Request::CheckLogin { .. } = request {
@@ -994,9 +1011,17 @@ impl Session {
 
     async fn screen(&mut self, timer: &mut Timer) -> Result<Answer, Why> {
         self.recheck_switcher(timer).await;
-        let before = timer.time("front", self.front()).await?;
         self.seen = None;
-        let shot = timer.time("capture", self.control.capture()).await;
+        self.picture_locked = false;
+        let before = timer.time("front", self.front()).await?;
+        if before == Front::Locked {
+            self.picture_locked = true;
+            return Err(Why::from(&Unread::Locked));
+        }
+        let control = self
+            .control
+            .keeping_out(self.still_permitted()?.protected());
+        let shot = timer.time("capture", control.capture()).await;
         let shot = shot.map_err(|r| Why::from(&r))?;
         let mut answer = Answer::new(Ending::Ok, None);
         timer
@@ -1554,6 +1579,7 @@ impl Session {
         answer.capture = Some(name.clone());
         let png = Arc::from(shot.png.as_slice());
         answer.png = Some(shot.png);
+        self.picture_locked = false;
         self.seen = Some(Seen {
             name,
             shot: shot.id,
@@ -2197,6 +2223,9 @@ impl Session {
 
     fn last_picture(&self, named: Option<&str>) -> Result<Seen, Why> {
         let seen = self.seen.clone().ok_or_else(|| {
+            if self.picture_locked {
+                return Why::from(&Unread::Locked);
+            }
             Why::new(
                 Code::NoCapture,
                 "an input needs a picture of the screen from just before it",
@@ -2251,18 +2280,25 @@ impl Session {
         };
         let target = points.first().copied();
         let compared = async {
-            let shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
+            let mut shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
             check(&shot)?;
             tokio::task::spawn_blocking(move || {
+                let mut pair = None;
                 let alike = (orientation == shot.orientation).then(|| {
                     if single {
                         // One changed digit can disappear in a tile average.
-                        picture::same_pixels(&before, &shot.png)
+                        let first = picture::Image::new(before);
+                        let middle = picture::Image::new(std::mem::take(&mut shot.png));
+                        let same = first.same(&middle);
+                        if !same && watch.is_some() {
+                            pair = Some(Box::new((first, middle)));
+                        }
+                        same
                     } else {
                         picture::is_alike(&before, &shot.png, &points)
                     }
                 });
-                (alike, shot)
+                (alike, shot, pair)
             })
             .await
             .map_err(|e| {
@@ -2272,7 +2308,7 @@ impl Session {
                 )
             })
         };
-        let (alike, mut shot) = timer.time("compare screen", compared).await?;
+        let (alike, mut shot, pair) = timer.time("compare screen", compared).await?;
         let Some(alike) = alike else {
             let reason = control::tree::Orientation::for_input(shot.orientation)
                 .err()
@@ -2280,20 +2316,16 @@ impl Session {
             return Err(Why::from(&reason));
         };
         let mut canvas_only = false;
-        if !alike
-            && single
-            && watch.is_some()
-            && let Some(point) = target
-        {
+        if let (Some(pair), Some(point)) = (pair, target) {
             // A page replacement can leave a button in exactly the same
             // place. Require the changed background to keep moving.
             let next = self.control.capture().await.map_err(|r| Why::from(&r))?;
             check(&next)?;
-            let middle = shot.png;
-            let before = seen.png.clone();
             let (latest, animated) = tokio::task::spawn_blocking(move || {
                 let animated = next.orientation == orientation
-                    && picture::animated_background(&before, &middle, &next.png, point);
+                    && pair
+                        .0
+                        .animated(&pair.1, &picture::Image::new(&next.png), point);
                 (next, animated)
             })
             .await
@@ -2859,7 +2891,10 @@ impl Session {
             ready: is_guided,
             ..Launch::default()
         };
-        let control = self.asking();
+        let mut control = self.asking();
+        if show && !is_guided {
+            control = control.keeping_out(self.still_permitted()?.protected());
+        }
         self.seen = None;
         self.under_switcher().await;
         let mut was_elsewhere = is_guided && self.is_elsewhere().await;
@@ -3256,7 +3291,11 @@ impl Session {
                 Some(shot) => shot,
                 None => {
                     sleep(OPENING).await;
-                    self.control.capture().await.map_err(|r| Why::from(&r))?
+                    self.control
+                        .keeping_out(self.still_permitted()?.protected())
+                        .capture()
+                        .await
+                        .map_err(|r| Why::from(&r))?
                 }
             };
             self.hand_out(front, shot, &mut answer).await

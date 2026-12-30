@@ -195,7 +195,36 @@ fn clear_pad(tree: &mut Tree) -> Option<(Tree, f64)> {
 impl<C: Connect> Worker<C> {
     // A direct list can confirm a delivered result, but cannot establish
     // a new listener epoch for it. Selection still rechecks the pixels.
-    pub(super) fn retain_result(&mut self, front: Option<&Front>) {
+    pub(super) async fn retain_result(&mut self, front: Option<&Front>) {
+        // A direct answer may beat the next heartbeat. Wait only for an
+        // overdue publication on the original, still reconciled channel.
+        // Never bridge a gap, a moving view, or a new layout/app epoch.
+        let result = self
+            .button
+            .as_ref()
+            .map(|b| &b.screen)
+            .or(self.reader.state.ax.as_ref());
+        if let Some(screen) = result
+            && screen.delivered()
+            && screen.result_bounds.is_some()
+            && front == Some(&screen.view.front)
+            && let Some(device) = &mut self.device
+            && let Some(rev) = device.front_revision()
+            && rev.source == screen.view.source
+            && rev.app_changes == screen.view.app_changes
+            && rev.screen == Some(screen.view.layout)
+            && rev.last.as_deref() == front
+            && !rev.unclear
+            && !rev.provisional
+            && let Some(mut beats) = device.fronts()
+            && beats.borrow_and_update().as_ref().is_some_and(|h| {
+                Some(&h.front) == front
+                    && h.moving_since.is_none()
+                    && h.asked.elapsed() > self.limits.unseen
+            })
+        {
+            let _ = timeout(Duration::from_millis(80), beats.changed()).await;
+        }
         let view = self.monitored().filter(|v| {
             Some(&v.front) == front
                 && matches!(&v.front, Front::App(id) if id == crate::elements::CALCULATOR)
