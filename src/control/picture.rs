@@ -134,14 +134,27 @@ impl<'a> Image<'a> {
             return false;
         }
         for top in (0..a.height).step_by(SQUARE) {
+            let bottom = (top + SQUARE).min(a.height);
+            let target_rows = near(top, y);
+            // Most distant scanlines are identical. Compare the contiguous
+            // band once instead of revisiting it in narrow tile columns.
+            if !target_rows {
+                let band = top * a.line..bottom * a.line;
+                let original = &a.data[band.clone()];
+                if original == &b.data[band.clone()] && original == &c.data[band] {
+                    continue;
+                }
+            }
             for left in (0..a.width).step_by(SQUARE) {
-                let near = near(left, x) && near(top, y);
+                let near = target_rows && near(left, x);
                 let mut changed = false;
-                for row in top..(top + SQUARE).min(a.height) {
+                for row in top..bottom {
                     let start = row * a.line + left * a.pixel;
                     let end = row * a.line + (left + SQUARE).min(a.width) * a.pixel;
                     let original = &a.data[start..end];
-                    if original != &b.data[start..end] || original != &c.data[start..end] {
+                    // The target already matched the middle frame above.
+                    if (!near && original != &b.data[start..end]) || original != &c.data[start..end]
+                    {
                         if near {
                             return false;
                         }
@@ -157,7 +170,7 @@ impl<'a> Image<'a> {
                             }
                             // Reject both a settled edit and a change seen only
                             // in the last frame. Alpha is never motion evidence.
-                            if !keeps_moving(first, second, third) {
+                            if !keeps_moving(first, second, third) || changed_edge(a, b, c, i) {
                                 return false;
                             }
                             changed = true;
@@ -185,6 +198,24 @@ pub(crate) fn animated_background(
     point: Point,
 ) -> bool {
     Image::new(before).animated(&Image::new(middle), &Image::new(latest), point)
+}
+
+// A stroke disappearing into a moving background can change on both
+// transitions. So can text blended into that background. If two moving
+// neighbors merge or split and stay that way, the edit has settled even
+// though neither absolute color has. Fixed lettering is checked separately.
+fn changed_edge(a: &Picture, b: &Picture, c: &Picture, i: usize) -> bool {
+    let n = a.pixel;
+    let same = |p: &Picture, j: usize| p.data[i..i + n] == p.data[j..j + n];
+    let edited = |j: usize| {
+        let middle = same(b, j);
+        same(a, j) != middle
+            && same(c, j) == middle
+            && keeps_moving(&a.data[j..j + n], &b.data[j..j + n], &c.data[j..j + n])
+    };
+    // Visit each pair once, including edges across tile boundaries.
+    (i % a.line + n < a.line && edited(i + n))
+        || (i + a.line < a.height * a.line && edited(i + a.line))
 }
 
 fn keeps_moving(first: &[u8], second: &[u8], third: &[u8]) -> bool {
@@ -328,6 +359,73 @@ mod tests {
             assert!(!before.animated(&middle, &Image::new(&edit), point));
             image.data[4] = 42;
             image.data[channel] = 42;
+        }
+    }
+
+    #[test]
+    fn a_disappearing_stroke_or_blended_price_change_vetoes_canvas_contact() {
+        let price = |background: u8, digit: u8, opacity: u16| {
+            let mut image = Picture {
+                width: 120,
+                height: 240,
+                pixel: 1,
+                line: 120,
+                data: vec![24; 120 * 240],
+            };
+            // Fixed high-contrast target and a moving tile in the opposite corner.
+            image.data[120 * 120 + 60] = 245;
+            for row in image.data.as_chunks_mut::<120>().0.iter_mut().skip(210) {
+                row[90..].fill(background);
+            }
+            let digit = match digit {
+                1 => [2, 6, 2, 2, 7],
+                8 => [7, 5, 7, 5, 7],
+                9 => [7, 5, 7, 1, 7],
+                _ => unreachable!(),
+            };
+            for (i, glyph) in [[2, 7, 6, 3, 7], digit, [7, 5, 5, 5, 7]].iter().enumerate() {
+                for (y, bits) in glyph.iter().enumerate() {
+                    for x in 0..3 {
+                        if bits & (4 >> x) != 0 {
+                            image.data[(234 + y) * 120 + 108 + 4 * i + x] =
+                                ((opacity * 248 + (4 - opacity) * u16::from(background)) / 4) as u8;
+                        }
+                    }
+                }
+            }
+            encode(&image, png::Compression::Fast).unwrap()
+        };
+        let target = Point::new(0.5, 0.5).unwrap();
+        for opacity in [4, 3] {
+            let before = price(24, 8, opacity);
+            let unchanged = price(24, 9, opacity);
+            let differences = decode(&before)
+                .unwrap()
+                .data
+                .into_iter()
+                .zip(decode(&unchanged).unwrap().data)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(differences, 1);
+            let middle = price(100, 9, opacity);
+            let latest = price(210, 9, opacity);
+            assert!(animated_background(&unchanged, &middle, &latest, target));
+            assert!(!animated_background(
+                &price(24, 1, opacity),
+                &middle,
+                &latest,
+                target
+            ));
+            assert!(
+                !animated_background(&before, &middle, &latest, target),
+                "$80 to $90 at {opacity}/4"
+            );
+            assert!(!animated_background(
+                &unchanged,
+                &price(100, 8, opacity),
+                &price(210, 8, opacity),
+                target
+            ));
         }
     }
 }

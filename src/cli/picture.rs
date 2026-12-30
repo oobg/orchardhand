@@ -267,4 +267,43 @@ mod tests {
             assert_eq!(is_alike(&before, &now, &point), alike, "{what}");
         }
     }
+
+    #[test]
+    fn shrinking_rejects_oversized_and_malformed_pngs_with_or_without_the_shortcut() {
+        let good = screen(&[]);
+        let mut signature = good.clone();
+        signature[0] = 0;
+        let mut leading = good.clone();
+        // Valid tEXt chunk in an invalid position before IHDR.
+        leading.splice(
+            8..8,
+            [
+                0, 0, 0, 7, 116, 69, 88, 116, 115, 101, 101, 100, 0, 52, 50, 175, 173, 78, 60,
+            ],
+        );
+        let mut damaged = good.clone();
+        let idat = damaged.windows(4).position(|s| s == b"IDAT").unwrap();
+        damaged[idat + 4] ^= 255;
+        // A valid RGBA header, one scanline over the 128 MiB limit. Include
+        // an IDAT so read_info succeeds and reaches the decoded-size guard.
+        let mut huge = Vec::new();
+        let mut encoder = png::Encoder::new(&mut huge, 8192, 4097);
+        encoder.set_color(png::ColorType::Rgba);
+        drop(encoder.write_header().unwrap());
+        huge.truncate(33);
+        huge.extend_from_slice(&good[idat - 4..]);
+        let reader = png::Decoder::new(std::io::Cursor::new(&huge))
+            .read_info()
+            .unwrap();
+        assert_eq!(
+            reader.output_buffer_size(),
+            Some(128 * 1024 * 1024 + 8192 * 4)
+        );
+        for bad in [&huge[..], &signature, &good[..19], &leading, &damaged] {
+            assert!(decode(bad).is_none());
+            for limit in [300, 8192] {
+                assert!(shrink(bad, limit).is_none());
+            }
+        }
+    }
 }

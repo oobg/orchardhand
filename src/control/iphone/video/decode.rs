@@ -290,3 +290,67 @@ fn only_ordered_and_fully_emitted_pictures_can_skip_replay() {
     output.record(41);
     assert!(!output.complete(&live, 41));
 }
+
+#[test]
+fn b_pictures_replay_only_when_the_last_packet_is_last_in_display_order() {
+    // 32x32 I P B P B P in decode order, with distinct luma for each POC.
+    let units: [&[u8]; 6] = [
+        &[
+            0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 30,
+            145, 48, 36, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 30,
+            160, 66, 8, 89, 100, 78, 228, 202, 240, 22, 128, 128, 0, 0, 3, 0, 128, 0, 0, 15, 4, 0,
+            0, 0, 1, 68, 1, 193, 115, 208, 137, 0, 0, 0, 1, 40, 1, 175, 8, 96, 242, 227, 149, 127,
+            253, 77, 161, 248, 95, 30, 135, 128,
+        ],
+        &[
+            0, 0, 0, 1, 2, 1, 208, 17, 87, 132, 49, 132, 16, 246, 233, 192, 222, 127, 241, 19, 124,
+            197, 232, 120,
+        ],
+        &[0, 0, 0, 1, 0, 1, 224, 36, 191, 134, 20, 192, 200, 32],
+        &[
+            0, 0, 0, 1, 2, 1, 208, 33, 213, 120, 67, 24, 67, 246, 233, 192, 177, 169, 197, 164,
+            159, 101, 251, 10, 224,
+        ],
+        &[0, 0, 0, 1, 0, 1, 224, 102, 181, 248, 97, 68, 200, 32],
+        &[
+            0, 0, 0, 1, 2, 1, 208, 40, 157, 87, 132, 49, 132, 16, 240, 78, 11, 26, 156, 4, 73, 224,
+            222, 182, 224,
+        ],
+    ];
+    let (_send, queue) = mpsc::channel(8);
+    let mut group = Vec::new();
+    let mut live = Decoder::new();
+    let mut output = Output::default();
+    let mut emitted = Vec::new();
+    for (i, unit) in units.into_iter().enumerate() {
+        let pts = i as i64;
+        group.push(Sample {
+            data: unit.into(),
+            began: Instant::now(),
+            key: i == 0,
+            marked: true,
+        });
+        live.push_annexb(unit, Some(pts)).unwrap();
+        while let Ok(frame) = live.next_frame() {
+            let stamp = frame.pts.unwrap();
+            emitted.push(stamp);
+            output.record(stamp);
+        }
+        assert_eq!((live.stats.errors, live.stats.generated_refs), (0, 0));
+        let skip = output.complete(&live, pts);
+        assert!(!skip);
+        let replay = drain_stationary(&group, &queue, skip);
+        // A trailing B belongs before the previous P, so it cannot attest
+        // to the newest packet. The next P must still decode on the live chain.
+        match [Some(0), Some(2), None, Some(4), None, Some(5)][i] {
+            None => assert!(replay.is_none()),
+            Some(poc) => {
+                let picture = replay.unwrap();
+                assert_eq!(picture.poc, poc);
+                assert_eq!(picture.planes[0].row(0)[0], (40 + 30 * poc) as u16);
+            }
+        }
+    }
+    assert_eq!(emitted, [0, 2, 1, 4]);
+    assert!(output.reordered);
+}
