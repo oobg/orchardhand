@@ -106,9 +106,10 @@ const RISKY_PAIRS: [[&str; 2]; 10] = [
     ["try", "free"],
 ];
 /// Also with spaces inside, and inside of a longer word such as "회원탈퇴".
-const RISKY_KOREAN: [&str; 81] = [
+const RISKY_KOREAN: [&str; 88] = [
     "보내",
     "전송",
+    "전달",
     "발송",
     "송금",
     "이체",
@@ -120,8 +121,10 @@ const RISKY_KOREAN: [&str; 81] = [
     "결재",
     "지불",
     "출금",
+    "인출",
     "구매",
     "구입",
+    "판매",
     "매수",
     "매도",
     "주문",
@@ -133,11 +136,14 @@ const RISKY_KOREAN: [&str; 81] = [
     "버리",
     "폐기",
     "초기화",
+    "복원",
     "게시",
     "등록",
     "올리기",
+    "업로드",
     "발행",
     "공유",
+    "리트윗",
     "제출",
     "신청",
     "해지",
@@ -177,6 +183,7 @@ const RISKY_KOREAN: [&str; 81] = [
     "댓글",
     "재설정",
     "설치",
+    "업그레이드",
     "언팔로우",
     "받기",
     "무료체험",
@@ -415,7 +422,7 @@ const NEAR_PAIRS: [[&str; 2]; 23] = [
     ["t", "reversed"],
     ["t", "undo"],
 ];
-const NEAR_KOREAN: [&str; 53] = [
+const NEAR_KOREAN: [&str; 54] = [
     "결제",
     "지불",
     "구매",
@@ -425,6 +432,7 @@ const NEAR_KOREAN: [&str; 53] = [
     "이체",
     "입금",
     "출금",
+    "인출",
     "납부",
     "충전",
     "환불",
@@ -564,6 +572,14 @@ impl Words {
             return true;
         }
         let end = at + part.len();
+        // The last two syllables of "이전달" (previous month) also spell "forward".
+        if part == "전달"
+            && let Some(before) = self.joined[..end].strip_suffix("이전달")
+            && self.starts.contains(&before.len())
+            && (end == self.joined.len() || self.starts.contains(&end))
+        {
+            return false;
+        }
         let is_ending = || {
             part == ENDS_LIKE
                 && self.joined[end..].starts_with(AFTER_ENDING)
@@ -1322,6 +1338,47 @@ mod tests {
             "Sosa",
         ] {
             assert_eq!(asks(name), Asks::Never, "{name}");
+        }
+    }
+
+    #[test]
+    fn risky_actions_have_the_same_scope_in_english_and_korean() {
+        for (english, korean) in [
+            ("Sell", "판매"),
+            ("Withdraw", "인출"),
+            ("Upload", "업로드"),
+            ("Upgrade", "업그레이드"),
+            ("Restore", "복원"),
+            ("Forward", "전달"),
+            ("Retweet", "리트윗"),
+        ] {
+            for label in [
+                english.to_owned(),
+                korean.to_owned(),
+                format!("{korean}하기"),
+            ] {
+                assert_eq!(asks(&label), Asks::Always, "{label}");
+                assert!(is_risky(&format!("{label}?")), "{label}");
+                assert_eq!(is_risky(&label), english == "Withdraw", "{label}");
+            }
+        }
+        for label in ["메시지 전달", "메시지전달", "이전달 내역 전달하기"] {
+            assert_eq!(asks(label), Asks::Always, "{label}");
+        }
+        // Neither a date nor parts of adjacent words should count as an action.
+        for label in [
+            "칠판 매뉴얼",
+            "개인 출석",
+            "이전 달",
+            "이전달",
+            "이전달 보기",
+            "작업 로드",
+            "반복 원리",
+            "Download",
+            "Preview",
+        ] {
+            assert_eq!(asks(label), Asks::Never, "{label}");
+            assert!(!is_risky(label), "{label}");
         }
     }
 

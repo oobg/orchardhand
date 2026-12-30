@@ -2945,13 +2945,6 @@ impl<C: Connect> Worker<C> {
         self.ask_app(false)
     }
 
-    /// Only for delivery after lift. Authorization still checks the
-    /// reconciled listener and its generation immediately before every down.
-    fn delivery_question(&mut self) -> Result<Question, Reason> {
-        let live = self.prepared_view.is_some() && self.monitored() == self.prepared_view;
-        self.ask_app(live)
-    }
-
     fn ask_app(&mut self, delivery: bool) -> Result<Question, Reason> {
         let device = self
             .device

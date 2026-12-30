@@ -1000,8 +1000,9 @@ pub struct Limits {
     pub tap_hold: Duration,
     /// Between two taps on points that follow each other in a batch.
     pub tap_gap: Duration,
-    /// Such taps do not wait for the check of the app in front. When it changes,
-    /// at most this many can still go to whatever came to the front.
+    /// How many quick taps can go out before waiting for another foreground
+    /// signal. Heartbeats can continue while a switch notification is delayed,
+    /// so more than this many taps can reach the new app.
     pub quick_taps: usize,
     pub key_hold: Duration,
     pub button_hold: Duration,
@@ -2345,8 +2346,8 @@ impl Unsure {
 pub struct Stopped {
     /// Counted from 0.
     pub step: usize,
-    /// Quick taps after this step that may have reached the phone too. They are
-    /// sent before the app in front is known, see [`Limits::quick_taps`].
+    /// Quick taps after this step that may have reached the phone too. A late
+    /// switch notification can leave the whole row unconfirmed.
     pub more_sent: usize,
     /// [`Report::reason`] says why, or [`Report::typed`] when the field holds
     /// something else than the text. [`Outcome::Unknown`] means that this step may

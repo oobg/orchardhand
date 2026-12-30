@@ -369,6 +369,8 @@ ohand taps 7 + 2 = --read
   There is no implicit clear. Use `ohand do calc 1234+5678` to clear first and enter a calculation.
 - During input, each tap still needs permission. A reported touch, lock, app or layout change or loss of the
   active listener stops the sequence. The command does not inspect video or read the screen between taps.
+  If iOS reports an app switch late, taps sent in the meantime can reach the new app, even a protected one.
+  If the switch stops the sequence, unconfirmed taps are `unknown` and do not count toward `done`.
   Keep the phone still. An unreported turn can send the remaining taps to old positions.
   A button can move without an event. Use `ohand run` for navigation or for buttons that may move.
 - `--read` asks once for fresh text with identifiers, including the Calculator display when available.

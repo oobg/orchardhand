@@ -2475,6 +2475,52 @@ async fn a_refused_result_does_not_start_an_overdue_background_scan() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_late_switch_leaves_the_monitored_taps_unconfirmed() {
+    for named in [false, true] {
+        for delay in [410, 720] {
+            let (phone, control, how) = keypad().await;
+            let mut events = control.events();
+            // The process list sees the bank from the first lift. The listener
+            // keeps reporting Calculator until the switch notification arrives.
+            at(&phone).after_touches = Some((1, |p| {
+                p.lags = Some((
+                    Front::App(BANK.into()),
+                    Instant::now() + Duration::from_secs(5),
+                ));
+            }));
+            let notify = async {
+                while lifts(&phone) == 0 {
+                    sleep(Duration::from_millis(1)).await;
+                }
+                let lifted = at(&phone).times[1];
+                tokio::time::sleep_until(lifted + Duration::from_millis(delay)).await;
+                let sent = downs(&phone);
+                {
+                    let p = at(&phone);
+                    assert_eq!((p.tree_requests, p.reads, p.questions), (1, 0, 0));
+                    assert!(sent > 1 + Limits::default().quick_taps && sent < SUM.len());
+                }
+                switch_to(&phone, Front::App(BANK.into()));
+                sent
+            };
+            let (report, sent) = tokio::join!(sequence(&control, how, named), notify);
+            assert_eq!(downs(&phone), sent);
+            assert!(report.done.is_empty(), "{named} {delay}: {report:?}");
+            let stopped = report.stopped.unwrap();
+            assert_eq!(stopped.step, 0);
+            assert_eq!(stopped.report.outcome, Outcome::Unknown);
+            assert!(matches!(stopped.report.reason, Some(Reason::KeptOut(_))));
+            assert_eq!(1 + stopped.more_sent, sent);
+            let events = told(&mut events).await;
+            let unknown = events
+                .iter()
+                .filter(|e| e.kind == EventKind::Tap && e.state == Some(State::Unknown));
+            assert_eq!(unknown.count(), sent);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn changing_digits_and_highlights_do_not_interrupt_the_row() {
     for named in [false, true] {
         let (phone, control, how) = keypad().await;
@@ -2489,6 +2535,8 @@ async fn changing_digits_and_highlights_do_not_interrupt_the_row() {
         let start = Instant::now();
         let report = sequence(&control, how.clone(), named).await;
         assert_eq!(report.done.len(), SUM.len(), "{report:?}");
+        assert!(report.done.iter().all(|tap| tap.outcome == Outcome::Sent));
+        assert!(report.stopped.is_none());
         {
             let p = at(&phone);
             check_sum(&p);

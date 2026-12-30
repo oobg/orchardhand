@@ -428,7 +428,9 @@ The answer has a picture of the end, or what `answer` says. Only that picture co
 
 - **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
   finished steps, and `stopped` names the next one with its outcome and the reason. `more_uncertain` there says how many
-  quick taps right after it may have reached the iPhone too. Nothing is repeated or taken back.
+  quick taps right after it may have reached the iPhone too. A delayed iOS notification can let those taps
+  reach the new app, even a protected one. If the switch stops the batch, unconfirmed taps are `unknown`
+  and excluded from `done`. Nothing is repeated or taken back.
 - `outcome` can also be `partly_sent`: the first steps were done, or only a part of a text. Nothing after the step in
   `stopped` reached the iPhone.
 - `type` waits until the field that was tapped has the cursor and the keyboard is on the screen, and stops when they do not

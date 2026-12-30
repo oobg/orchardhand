@@ -1,5 +1,5 @@
-//! Taps in quick succession. The app in front is asked about while they go out,
-//! because on a real iPhone every answer takes a second or more.
+//! Quick taps can proceed on listener heartbeats. A switch notification can
+//! arrive several taps late, so keep those taps open until the row ends.
 
 use super::{batch::Run, *};
 use crate::control::{Batch, BatchReport, Step, Stopped};
@@ -7,17 +7,53 @@ use crate::control::{Batch, BatchReport, Step, Stopped};
 /// What is known about the taps so far.
 struct Watch {
     expect: Expect,
-    question: Option<(Instant, Question)>,
-    /// When the last question with the right answer was asked. Everything before
-    /// it went to the right app.
-    known: Instant,
-    /// Taps after that, and when each was over.
+    question: Option<(Check, Question)>,
+    /// Progress for pacing only. The listener may still name the previous app.
+    paced_through: Instant,
+    /// Taps since the last direct check, and when each was over.
     open: VecDeque<(usize, Instant)>,
     /// A tap that was cut off. No answer can make it certain.
     cut: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+enum Check {
+    Direct(Instant),
+    Listener(Instant),
+}
+
+impl Check {
+    fn asked(self) -> Instant {
+        match self {
+            Self::Direct(at) | Self::Listener(at) => at,
+        }
+    }
+}
+
+impl Watch {
+    fn in_flight(&self) -> usize {
+        self.open
+            .iter()
+            .rev()
+            .take_while(|(_, over)| *over > self.paced_through)
+            .count()
+    }
+}
+
 impl<C: Connect> Worker<C> {
+    /// Remember the source when asking. The listener may change before we
+    /// handle the answer, including while stopping the row.
+    fn delivery_question(&mut self) -> Result<(Check, Question), Reason> {
+        let live = self.prepared_view.is_some() && self.monitored() == self.prepared_view;
+        let asked = Instant::now();
+        let check = if live {
+            Check::Listener(asked)
+        } else {
+            Check::Direct(asked)
+        };
+        Ok((check, self.ask_app(live)?))
+    }
+
     /// How many steps from here on are plain taps on points.
     pub(super) fn quick_steps(&self, steps: &[Step]) -> usize {
         let is_quick = |step: &&Step| {
@@ -73,12 +109,12 @@ impl<C: Connect> Worker<C> {
         };
         // From here on, the steps are settled by their numbers.
         self.track = None;
-        // A stopped request asks nothing more, but an answer may be there already.
+        // An answer may already be waiting when the row stops.
         if result.is_err()
-            && let Some((asked, question)) = watch.question.take_if(|(_, q)| q.is_finished())
+            && let Some((check, question)) = watch.question.take_if(|(_, q)| q.is_finished())
             && let Ok(Ok(front)) = question.await
         {
-            result = result.and(self.hear(batch, &mut watch, asked, front, report));
+            result = result.and(self.hear(batch, &mut watch, check, front, report));
         }
         // The phone told that another app came. If the only open tap was over before
         // that, the answer makes it certain.
@@ -88,7 +124,7 @@ impl<C: Connect> Worker<C> {
             if let Ok(front) = ask!(self, self.limits.call, ask_front())
                 && let Err(reason) = self.judge(front.clone(), &watch.expect)
             {
-                let _ = self.hear(batch, &mut watch, asked, front, report);
+                let _ = self.hear(batch, &mut watch, Check::Direct(asked), front, report);
                 result = Err(reason);
             }
         }
@@ -107,8 +143,7 @@ impl<C: Connect> Worker<C> {
                 // One tap may open another app, like any last input.
                 Ok(seen) if seen.front_changed == Some(false) || watch.open.len() == 1 => {
                     let alone = watch.open.pop_back().map(|(step, _)| step);
-                    watch.known = asked;
-                    self.settle_open(batch, &mut watch, report);
+                    self.settle_open(batch, &mut watch, asked, report);
                     let is_same = run.ground.is_some() && seen.front_changed == Some(false);
                     self.just_seen = seen.front.clone().filter(|_| is_same).map(|f| (f, asked));
                     last = alone.map(|step| (step, seen));
@@ -197,7 +232,9 @@ impl<C: Connect> Worker<C> {
                 self.nothing_on_top(run, before.as_ref(), false).await?;
                 self.keep_watch(batch, watch, end - i, report).await?;
                 let certain_from = self.last_up.map(|up| up + APP_KNOWN);
-                if certain_from.is_some_and(|from| watch.known < from) {
+                if certain_from
+                    .is_some_and(|from| !watch.open.is_empty() || watch.paced_through < from)
+                {
                     match self.may_touch(None, &[point]) {
                         Err(Reason::OffLimits) => self.be_certain(batch, watch, report).await?,
                         other => other?,
@@ -211,7 +248,7 @@ impl<C: Connect> Worker<C> {
                 watch.insert(Watch {
                     expect: run.expect()?,
                     question: None,
-                    known: ground.known,
+                    paced_through: ground.known,
                     open: VecDeque::new(),
                     cut: None,
                 })
@@ -233,7 +270,7 @@ impl<C: Connect> Worker<C> {
                 watch.insert(Watch {
                     expect,
                     question: None,
-                    known,
+                    paced_through: known,
                     open: VecDeque::new(),
                     cut: None,
                 })
@@ -277,7 +314,7 @@ impl<C: Connect> Worker<C> {
         }
         if watch.question.is_none() && self.is_worth_asking(watch, left) {
             // On a fast connection the answer is there before the next tap.
-            watch.question = Some((Instant::now(), self.delivery_question()?));
+            watch.question = Some(self.delivery_question()?);
         }
         // A verified keypad keeps the full contact and a distinct up
         // interval. Ordinary coordinate taps keep their original spacing.
@@ -331,7 +368,7 @@ impl<C: Connect> Worker<C> {
     fn is_worth_asking(&self, watch: &Watch, left: usize) -> bool {
         let one = self.limits.tap_hold + self.limits.tap_gap;
         let answer = Duration::from_millis(self.answer_ms.load(Ordering::Acquire));
-        watch.open.len() + left > self.limits.quick_taps || answer < one * left as u32
+        watch.in_flight() + left > self.limits.quick_taps || answer < one * left as u32
     }
 
     /// Look at the answers that have come, keep one question on its way, and wait
@@ -346,27 +383,26 @@ impl<C: Connect> Worker<C> {
         let give_up = Instant::now() + self.limits.call;
         loop {
             self.go_on()?;
-            // Whatever comes first counts: an answer, or news that is old enough.
+            // Quiet time can let the next tap go out, but cannot settle a tap.
             if let Some(sure) = self
                 .sure_until(self.limits.news)
-                .filter(|sure| *sure > watch.known)
+                .filter(|sure| *sure > watch.paced_through)
             {
-                watch.known = sure;
-                self.settle_open(batch, watch, report);
+                watch.paced_through = sure;
             }
-            let must_wait = watch.open.len() >= self.limits.quick_taps
-                || watch.known.elapsed() > self.limits.fresh;
+            let must_wait = watch.in_flight() >= self.limits.quick_taps
+                || watch.paced_through.elapsed() > self.limits.fresh;
             if watch.question.is_none() && !must_wait && !self.is_worth_asking(watch, left) {
                 return Ok(());
             }
-            let (asked, mut question) = match watch.question.take() {
+            let (check, mut question) = match watch.question.take() {
                 Some(question) => question,
-                None => (Instant::now(), self.delivery_question()?),
+                None => self.delivery_question()?,
             };
             let wait = if must_wait { NOTICE } else { Duration::ZERO };
             match self.answer(&mut question, wait).await? {
                 None => {
-                    watch.question = Some((asked, question));
+                    watch.question = Some((check, question));
                     if !must_wait {
                         return Ok(());
                     }
@@ -375,11 +411,11 @@ impl<C: Connect> Worker<C> {
                     }
                 }
                 Some(Ok(front)) => {
-                    self.hear(batch, watch, asked, front, report)?;
-                    if asked.elapsed() > self.limits.fresh {
+                    self.hear(batch, watch, check, front, report)?;
+                    if check.asked().elapsed() > self.limits.fresh {
                         return Err(Reason::TooSlow);
                     }
-                    if watch.open.is_empty() {
+                    if watch.in_flight() == 0 {
                         // The next question comes after the next tap, so that its
                         // answer is about that tap.
                         return Ok(());
@@ -414,7 +450,7 @@ impl<C: Connect> Worker<C> {
                 Some(Ok(front)) => {
                     // It may have waited for the one before, and says nothing about then.
                     let asked = *sent.get().ok_or(Reason::TooSlow)?;
-                    self.hear(batch, watch, asked, front, report)?;
+                    self.hear(batch, watch, Check::Direct(asked), front, report)?;
                     if asked.elapsed() > self.limits.fresh {
                         break;
                     }
@@ -432,28 +468,36 @@ impl<C: Connect> Worker<C> {
         &mut self,
         batch: &Batch,
         watch: &mut Watch,
-        asked: Instant,
+        check: Check,
         front: Front,
         report: &mut BatchReport,
     ) -> Result<(), Reason> {
         if let Err(reason) = self.judge(front.clone(), &watch.expect) {
             // A single tap that opened something else is certain.
-            if watch.open.len() == 1 && watch.open[0].1 <= asked {
+            if watch.open.len() == 1 && watch.open[0].1 <= check.asked() {
                 let step = watch.open[0].0;
                 watch.open.clear();
                 self.file_sent(batch, step, front, true, report);
             }
             return Err(reason);
         }
-        watch.known = asked;
-        self.settle_open(batch, watch, report);
+        watch.paced_through = watch.paced_through.max(check.asked());
+        if let Check::Direct(asked) = check {
+            self.settle_open(batch, watch, asked, report);
+        }
         Ok(())
     }
 
-    /// Taps that were over before the last good question are certain.
-    fn settle_open(&mut self, batch: &Batch, watch: &mut Watch, report: &mut BatchReport) {
+    /// Commit the prefix covered by a direct answer or the final row check.
+    fn settle_open(
+        &mut self,
+        batch: &Batch,
+        watch: &mut Watch,
+        through: Instant,
+        report: &mut BatchReport,
+    ) {
         while let Some(&(step, over)) = watch.open.front()
-            && over <= watch.known
+            && over <= through
         {
             watch.open.pop_front();
             let front = match &watch.expect {
