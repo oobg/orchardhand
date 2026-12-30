@@ -249,6 +249,8 @@ pub struct IPhone {
     last_list: LastList,
     /// Asks for the battery, apart from what inputs depend on.
     power: Arc<Mutex<Option<LockdownClient>>>,
+    /// A release must not queue behind a process list or a battery reading.
+    release_check: Option<LockdownClient>,
     /// Apart from the rest, because reading the list of apps is not cut off.
     apps: Arc<Mutex<Option<AppServiceClient<Socket>>>>,
     turns: tree::Turns,
@@ -337,6 +339,7 @@ impl IPhone {
             system_screens,
             questions: OneByOne::new(questions, Pace::new(LIST_AGAIN, LIST_AGAIN_MOST)),
             power: Arc::default(),
+            release_check: None,
             turns,
             accessibility: tree::Service::default(),
             orientation: Arc::default(),
@@ -1265,6 +1268,17 @@ impl Device for IPhone {
             log.interrupted(super::Interruption::Listener);
             questions.ask(|q| Box::pin(q.front())).await
         })
+    }
+
+    async fn confirm_release(&mut self) -> Result<(), Fault> {
+        // Reuse only the service. Either lock state is a fresh reply.
+        retried!(
+            try_locked,
+            &self.adapter,
+            &self.rsd,
+            &mut self.release_check
+        )
+        .map(|_| ())
     }
 
     /// Goes on when nobody waits any more, so that the service is open the next

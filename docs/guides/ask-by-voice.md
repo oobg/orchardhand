@@ -128,7 +128,8 @@ should get in. Do not share the shortcut, because the key is in it.
 You can also start it with a phrase of your own. In Settings, open **Accessibility**, then **Vocal Shortcuts**. Double-tap
 **Set Up**, then **Continue**, choose the shortcut, and say your phrase a few times. Available languages may vary.
 
-**After “Stop”, listen past “Stopped. You have control.”** “Nothing is held down” confirms the release. If you hear that
+**After “Stop”, listen past “Stopped. You have control.”** “Nothing is held down” means no release is pending.
+If a release was needed, the iPhone answered afterward. It does not report which keys or touches it sees. If you hear that
 a finger or key may still be held down or the last action may not have stopped, [check the iPhone](../access.md#take-control)
 before you run `ohand give`. An earlier action may already have reached the iPhone.
 

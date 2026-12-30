@@ -473,6 +473,19 @@ pub(super) fn processes(phone: Phone) -> Socket {
 }
 
 #[tokio::test(start_paused = true)]
+async fn each_release_checks_the_connection_without_listing_apps() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    let before = phone.counts();
+    device.confirm_release().await.unwrap();
+    phone.locked();
+    device.confirm_release().await.unwrap();
+    let after = phone.counts();
+    assert_eq!(after.locks, before.locks + 2);
+    assert_eq!(after.lists, before.lists);
+}
+
+#[tokio::test(start_paused = true)]
 async fn direction_reuses_the_service_but_never_the_answer() {
     let mut phone = Phone::new(Some(CALC));
     let mut device = phone.connect(&|_| {}).await.unwrap();

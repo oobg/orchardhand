@@ -298,7 +298,7 @@ impl<C: Connect> Worker<C> {
         let plan = self.schedule(strokes);
         // With room for all, because a list that grows leaves a copy behind.
         let mut down = Zeroizing::new(Vec::with_capacity(16));
-        let mut behind = Duration::ZERO;
+        let mut behind = None;
         let mut result = self
             .send_keys(
                 expect,
@@ -319,11 +319,20 @@ impl<C: Connect> Worker<C> {
         {
             return result;
         }
+        let sent = behind.is_some();
+        let behind = behind.unwrap_or_default();
         let written = Instant::now() + behind;
         self.keys_until = Some(written + self.limits.key_rest);
         if !down.is_empty() {
             let released = self.let_go(|i| Event::Key(down[i]), down.len()).await;
             result = result.and(released);
+        } else if sent && let Err(fault) = self.check_release().await {
+            // The last empty report released the whole keyboard, but a write
+            // alone cannot clear it. Retry that report without retaining text.
+            self.held.push(Event::KeysUp);
+            self.lift_failures = 0;
+            self.lift_at = Instant::now() + self.limits.retry_first;
+            result = result.and(Err(Reason::Phone(fault)));
         } else if result.is_ok() {
             // Whatever comes next must not overtake the letters.
             let left = written.saturating_duration_since(Instant::now());
@@ -342,8 +351,8 @@ impl<C: Connect> Worker<C> {
     /// [`Limits::unproven_keys`] go out after the last moment at which the right app was
     /// certainly in front. News may be late, so it is only certain some time later, and
     /// where that does not keep up, the phone is asked too. `down` holds every key that
-    /// may be down, and `behind` how long the phone may still be writing, also when this
-    /// fails.
+    /// may be down. `behind` stays None until the first report starts, then records
+    /// how long the phone may still be writing, even on failure.
     async fn send_keys(
         &mut self,
         expect: &Expect,
@@ -351,7 +360,7 @@ impl<C: Connect> Worker<C> {
         (is_text, continuity): (bool, &mut Option<Continuity>),
         known: Instant,
         down: &mut Vec<u8>,
-        behind: &mut Duration,
+        behind: &mut Option<Duration>,
     ) -> Result<(), Reason> {
         let mut proof = Proof {
             sent: 0,
@@ -462,7 +471,7 @@ impl<C: Connect> Worker<C> {
                     span.started = true;
                     span.return_started |= span.submitting;
                 }
-                *behind = frame.behind;
+                *behind = Some(frame.behind);
                 last = Instant::now();
                 if frame.starts > 0 {
                     proof.sent += frame.starts;
