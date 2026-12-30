@@ -3741,10 +3741,9 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(), Reason> {
         let continuous = match (before.revision.as_ref(), latest) {
             (Some(old), Some(now)) => {
-                old.source == now.source
+                old.epoch() == now.epoch()
                     && old.gaps == now.gaps
                     && old.doubts == now.doubts
-                    && old.changes == now.changes
                     && now.different <= old.observed
             }
             (None, None) => match (
@@ -3844,7 +3843,7 @@ impl<C: Connect> Worker<C> {
         last = last.on_phone(way);
         self.permitted()?;
         if self.keypad_contact.is_some() {
-            Box::pin(self.verify_keypad_permit(expect)).await?;
+            Box::pin(self.verify_keypad_permit(expect, &before)).await?;
         }
         // A launch notification can start a scan. An unmanaged caller
         // lacks the independent root check, so sample once after permission.
@@ -3864,7 +3863,7 @@ impl<C: Connect> Worker<C> {
                 self.go_on()?;
                 self.has_permit()?;
                 if self.keypad_contact.is_some() {
-                    Box::pin(self.verify_keypad_permit(expect)).await?;
+                    Box::pin(self.verify_keypad_permit(expect, &before)).await?;
                 }
             }
             self.check_down(expect, &before)?;
@@ -4149,9 +4148,11 @@ impl<C: Connect> Worker<C> {
                 let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
                 if let Some(mut contact) = clear {
                     self.get_ready(&expect, tap.press, None).await?;
-                    if let Some((front, screen)) =
-                        self.device.as_ref().and_then(Device::input_surface)
-                    {
+                    let surface = self.device.as_ref().and_then(Device::input_surface);
+                    if contact.live && surface.is_none() {
+                        return Err(Reason::Interrupted);
+                    }
+                    if let Some((front, screen)) = surface {
                         self.judge(front, &expect)?;
                         if screen != contact.screen {
                             self.reader.state.layouts.invalidate();

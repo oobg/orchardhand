@@ -571,8 +571,20 @@ the row even if a fresh reading finds the requested keys.
 For both a learned row and a delivered All Clear, a matching frame must start arriving after permission
 within the original 60 ms selection window. Renewing permission cannot extend that deadline. Without
 a local display report, the worker also requests the current interface orientation and waits for a
-lock heartbeat requested after permission. It checks the listener generation and matching current
-frame again at dispatch. The direction check catches a silent half turn even when pixels match.
+lock heartbeat requested after permission. The worker compares the live listener epoch against
+the pre-permission epoch as soon as permission returns and again at dispatch. A matching current
+frame is still required. The direction check catches a silent half turn even when pixels match.
+
+All Clear remembers whether a separate bounds report was available when the result was delivered.
+If that report disappears before selection, a fresh AX comparison must confirm the same public map
+and size in points. A loss during permission stops the tap. An iPhone that never provided this
+report continues to use the monitored path.
+
+The fast path trusts events already received. A heartbeat confirms the lock state and republishes
+the last known foreground. It does not fetch a new process list. If both the app notification and
+the video lag by 250 ms, a tap can reach the new app, including a protected app, before either
+stream reveals the switch. The frame time measures packet arrival at the host, not capture on the phone.
+
 A verified full result can update the in-memory frame only if all learned keys still agree. An
 isolated display identifier cannot authorize a clear or supply a reusable screen. A learned row
 never reuses a previous launch's display handle. An app change, lock, local touch, layout event or

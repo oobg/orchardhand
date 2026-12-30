@@ -249,14 +249,17 @@ impl Listener {
     pub(super) fn check(&self) -> Option<impl Future<Output = Option<Front>> + Send + 'static> {
         let heard = self.heard()?;
         let current = heard.borrow().clone()?;
+        let revision = self.log.revision();
         if current.moving_since.is_some()
             || current.asked.elapsed() > BEAT * 3
             || !matches!(current.front, Front::App(_))
-            || self.log.revision().screen.is_none()
+            || revision.screen.is_none()
         {
             return None;
         }
         let checks = self.checks.clone();
+        let epoch = revision.epoch();
+        let log = self.log.clone();
         Some(async move {
             let (reply, answer) = oneshot::channel();
             checks.try_send(reply).ok()?;
@@ -264,7 +267,11 @@ impl Listener {
             heard.has_changed().ok()?;
             let now = heard.borrow();
             let now = now.as_ref()?;
-            (now.front == front && now.since == current.since && now.moving_since.is_none())
+            // A layout event can leave the cached app and its start time intact.
+            (now.front == front
+                && now.since == current.since
+                && now.moving_since.is_none()
+                && log.revision().epoch() == epoch)
                 .then_some(front)
         })
     }
@@ -1605,9 +1612,15 @@ mod tests {
         let comparisons = s.phone.0.lock().unwrap().lists_asked;
         assert_eq!(comparisons, 1);
         assert_eq!(s.listener.revision().screen, Some(first));
+        let pending = s.listener.check().unwrap();
         let layout = dtx::call(30, "hostInspectorNotificationReceived:", "layout", false);
         s.hear(Do::Say(layout)).await;
         assert_ne!(s.listener.revision().screen, Some(first));
+        assert_eq!(
+            pending.await,
+            None,
+            "a new layout invalidates the old check"
+        );
         assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
         let pending = s.listener.check().unwrap();
         s.hear(change(3, NOTES, 4)).await;

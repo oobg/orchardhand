@@ -20,11 +20,18 @@ pub(super) struct View {
     pub front: Front,
 }
 
+// A missing report is safe only when the delivered result never relied on it.
+#[derive(Clone, Copy, PartialEq)]
+enum ResultBounds {
+    Monitored,
+    Reported,
+}
+
 pub(super) struct Snapshot {
     /// A scheduled refresh has no caller or screen ID to acknowledge. It
     /// must be delivered and acknowledged before it can authorize a tap.
     pub refreshed: bool,
-    result: bool,
+    result_bounds: Option<ResultBounds>,
     view: View,
     reader: String,
     keep_out: Vec<String>,
@@ -74,8 +81,8 @@ impl Button {
     /// same picture, stream and listener are checked through dispatch.
     pub(super) fn result_clear(&self) -> Option<layout::Contact> {
         let tree = &self.screen.tree;
-        if !self.screen.result
-            || tree.screen.direction() != Ok(Orientation::Portrait)
+        let bounds = self.screen.result_bounds?;
+        if tree.screen.direction() != Ok(Orientation::Portrait)
             || !tree
                 .elements
                 .iter()
@@ -88,7 +95,7 @@ impl Button {
             frame: self.screen.frame?,
             after: self.selected_at?,
             until: self.selected_at? + Duration::from_millis(60),
-            live: false,
+            live: bounds == ResultBounds::Reported,
         })
     }
 }
@@ -161,10 +168,22 @@ impl<C: Connect> Worker<C> {
         if let Some(mut snapshot) = self.remember_map(&key, quick, view, began, frame) {
             // Never authorize a tap with a result the caller did not receive.
             snapshot.tree.told = read.tree.told.clone();
-            snapshot.result = how.is_result;
             if how.is_result
                 && let Some(frame) = snapshot.frame
             {
+                snapshot.result_bounds =
+                    Some(match self.device.as_ref().and_then(Device::input_surface) {
+                        Some((front, size))
+                            if front == snapshot.view.front && size == quick.screen =>
+                        {
+                            ResultBounds::Reported
+                        }
+                        Some(_) => {
+                            self.reader.state.layouts.invalidate();
+                            return;
+                        }
+                        None => ResultBounds::Monitored,
+                    });
                 self.reader.state.layouts.result(quick, frame);
             }
             self.reader.state.ax = Some(snapshot);
@@ -294,7 +313,7 @@ impl<C: Connect> Worker<C> {
         };
         Some(Snapshot {
             refreshed: false,
-            result: false,
+            result_bounds: None,
             view,
             reader: how.reader.clone(),
             keep_out: how.keep_out.clone(),
@@ -311,6 +330,17 @@ impl<C: Connect> Worker<C> {
 
     fn current_since(&mut self, cached: &Snapshot, selected_at: Option<Instant>) -> bool {
         if self.look_after.is_some() || self.monitored_screen().as_ref() != Some(&cached.view) {
+            return false;
+        }
+        // At selection this sends the delivered map to recheck_map for
+        // an AX comparison. Once permission is underway a loss vetoes it.
+        if cached.result_bounds == Some(ResultBounds::Reported)
+            && self
+                .device
+                .as_ref()
+                .and_then(Device::input_surface)
+                .is_none()
+        {
             return false;
         }
         // Before the first contact an uninterrupted decoder and identical

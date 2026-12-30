@@ -408,8 +408,10 @@ layout event, so each tap needs a fresh reading even when the app has another di
 The result just delivered by `taps --read` can supply that reading once. For example, if the result
 shows `모두 지우기`, an immediate `ohand tap --name "모두 지우기"` can avoid another accessibility
 reading. It requires a matching frame that started arriving after permission. On a native iPhone
-it also waits for a new lock heartbeat and asks for the interface direction. It never infers AC from the last
-key pressed.
+it also waits for a new lock heartbeat and asks for the interface direction. If a separate screen
+size report disappears after delivery, the worker reads the screen again before reusing the key.
+It never infers AC from the last key pressed. A simultaneous delay in video and app notifications
+can let a tap reach another app before the switch is detected.
 A possible local touch, a lock or app change, a listener gap or owner takeover invalidates the reading.
 If a field replaces the last button at the same point, read the screen and choose again.
 

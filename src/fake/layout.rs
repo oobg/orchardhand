@@ -336,6 +336,12 @@ async fn permission_cannot_outlive_the_verified_frame_or_listener() {
 }
 
 async fn interrupted_clear(phone: &Fake, control: &Control, case: &str) {
+    // A native device never had a local bounds report. Keep that distinct
+    // from losing the report between result delivery and the next command.
+    phone.state().no_surface = matches!(
+        case,
+        "direct turn" | "direct switch" | "native delayed" | "native epoch"
+    );
     let how = Read {
         reader: "cli".into(),
         keep_out: vec!["protected.app".into()],
@@ -354,13 +360,27 @@ async fn interrupted_clear(phone: &Fake, control: &Control, case: &str) {
     if case == "turn" {
         device.state().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
     }
-    phone.state().no_surface = matches!(case, "direct turn" | "direct switch" | "native delayed");
+    if case == "lost surface" {
+        let mut state = phone.state();
+        state.no_surface = true;
+        state.tree.as_mut().unwrap().size = Some((428., 866.));
+    }
+    let lose_at_permit = case == "lost at permit";
+    let changed_epoch = case == "native epoch";
     let turn = matches!(case, "late turn" | "direct turn");
     let frozen = case == "frozen";
     let switch = matches!(case, "switch" | "direct switch" | "native delayed");
     let delayed_video = matches!(case, "switch" | "native delayed");
     let control = control.asking_first(move || {
         let mut state = device.state();
+        if lose_at_permit {
+            state.no_surface = true;
+            state.tree.as_mut().unwrap().size = Some((428., 866.));
+        }
+        if changed_epoch {
+            // The last published heartbeat still names Calculator.
+            state.log.changed(false);
+        }
         if turn {
             state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
         }
@@ -388,6 +408,26 @@ async fn interrupted_clear(phone: &Fake, control: &Control, case: &str) {
         .count();
     assert_eq!(downs, 0, "{case}: {done:?}");
     assert_eq!(done.outcome, Outcome::NotSent, "{case}: {done:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivered_clear_loses_its_surface() {
+    for case in ["lost surface", "lost at permit", "native epoch"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        run(&control, &calls, true).await;
+        calls.clear();
+        let began = Instant::now();
+        interrupted_clear(&phone, &control, case).await;
+        let reads = calls
+            .since(began)
+            .iter()
+            .filter(|c| c.call == "read elements")
+            .count();
+        // One result dump, plus a fresh comparison if the feed was
+        // already missing at selection. Never retry after permission.
+        assert_eq!(reads, 1 + usize::from(case == "lost surface"), "{case}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -437,6 +477,7 @@ async fn interrupted_launch(case: &'static str) {
                     state.front = Front::App("protected.app".into());
                     state.frozen_frame = Some(Instant::now());
                 }
+                "native epoch" => state.log.changed(false),
                 "native turn" => {
                     state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
                 }
@@ -474,7 +515,13 @@ async fn interrupted_launch(case: &'static str) {
 
 #[tokio::test(start_paused = true)]
 async fn reopening_cannot_use_video_from_before_permission() {
-    for case in ["switch", "frozen", "native switch", "native turn"] {
+    for case in [
+        "switch",
+        "frozen",
+        "native switch",
+        "native turn",
+        "native epoch",
+    ] {
         interrupted_launch(case).await;
     }
 }

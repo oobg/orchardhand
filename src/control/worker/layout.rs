@@ -447,8 +447,16 @@ impl<C: Connect> Worker<C> {
     // The permission callback can block while both streams lag behind the
     // foreground. A frame already in flight when it returned is not proof.
     // A delayed first poll renews permission and must pass this gate again.
-    pub(super) async fn verify_keypad_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
+    pub(super) async fn verify_keypad_permit(
+        &mut self,
+        expect: &Expect,
+        before: &BeforeDown,
+    ) -> Result<(), Reason> {
         let after = Instant::now();
+        // A cached heartbeat can still name Calculator after FrontLog has
+        // advanced. Compare the live epoch now and again in check_down.
+        let latest = self.device.as_ref().and_then(Device::front_revision);
+        self.check_dispatch(before, latest.as_ref())?;
         let contact = self.keypad_contact.as_ref().ok_or(Reason::Interrupted)?;
         let (frame, live, expected) = (contact.frame, contact.live, contact.screen.clone());
         let until = contact.until;
@@ -485,8 +493,9 @@ impl<C: Connect> Worker<C> {
         }
         if !live {
             // The native direction request overlaps the listener's next
-            // lock heartbeat. Both must follow permission. No heartbeat
-            // can replace the reconciled foreground or the fresh frame.
+            // lock heartbeat. Both must follow permission. If notifications
+            // and video both lag, even a new beat can still name the old app.
+            // This path intentionally avoids a synchronous process list.
             self.recheck_direction(expect).await?;
             let beat_by = after + Duration::from_millis(400);
             loop {
