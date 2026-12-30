@@ -59,6 +59,7 @@ pub struct Phone {
     pub power_time: Duration,
     /// How long it takes to say what is in front.
     pub front_time: Duration,
+    pub release_checks: usize,
     /// How long each touch takes.
     pub touch_time: Duration,
     /// The connection breaks at the next touch.
@@ -195,6 +196,7 @@ impl Fake {
             power: Power::default(),
             power_time: Duration::ZERO,
             front_time: Duration::ZERO,
+            release_checks: 0,
             touch_time: Duration::ZERO,
             breaks: false,
             keeps_finger: false,
@@ -361,6 +363,16 @@ impl Connect for Fake {
 }
 
 impl Device for Fake {
+    async fn confirm_release(&mut self) -> Result<(), Fault> {
+        // Like the iPhone's lock query, this never waits for the app list.
+        let mut phone = self.at();
+        phone.release_checks += 1;
+        if !phone.reachable {
+            return Err(Fault::Lost(phone.unreachable.into()));
+        }
+        Ok(())
+    }
+
     fn ask_front(&mut self) -> Asking {
         let (front, time) = {
             let phone = self.at();

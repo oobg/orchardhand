@@ -4785,9 +4785,24 @@ async fn a_tap_can_return_before_the_new_app_is_known() {
     }
     let answer = ask(&mut start(&phone, &folder), request).await;
     assert_eq!(phone.taps(), 1);
+    assert_eq!(phone.at().release_checks, 1);
     assert_eq!(answer.outcome, Ending::Sent);
     assert!(answer.reason.is_none());
     assert!(!serde_json::to_string(&answer).unwrap().contains(BANK));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_cannot_report_sent_if_the_phone_disappears_at_lift() {
+    let (phone, folder) = with_keypad();
+    phone.at().on_lift = Some(Box::new(|p| p.reachable = false));
+    let mut request = named("Save", None, None);
+    if let Request::TapNamed { wait, .. } = &mut request {
+        *wait = Wait::Sent;
+    }
+    let answer = ask(&mut start(&phone, &folder), request).await;
+    assert_eq!(phone.taps(), 1);
+    assert_eq!(phone.at().release_checks, 1);
+    assert_eq!(answer.outcome, Ending::Unknown);
 }
 
 #[tokio::test(start_paused = true)]
