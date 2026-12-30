@@ -191,19 +191,20 @@ async fn check_clear(control: &Control, calls: &Calls, live: bool) {
             count("read elements"),
             count("ask orientation")
         ),
-        (direct, 0, direct)
+        (0, 0, direct)
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn missing_surface_evidence_requires_independent_checks() {
+async fn native_signals_reopen_and_clear_without_an_ax_scan() {
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
+    phone.state().no_surface = true;
+    phone.state().pace.as_mut().unwrap().front = 200 * MS;
     run(&control, &calls, true).await;
     phone.show(Front::Home);
     sleep(60 * MS).await;
-    phone.state().no_surface = true;
-    run(&control, &calls, true).await;
+    run(&control, &calls, false).await;
     check_clear(&control, &calls, false).await;
 }
 
@@ -353,11 +354,11 @@ async fn interrupted_clear(phone: &Fake, control: &Control, case: &str) {
     if case == "turn" {
         device.state().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
     }
-    phone.state().no_surface = matches!(case, "direct turn" | "direct switch");
+    phone.state().no_surface = matches!(case, "direct turn" | "direct switch" | "native delayed");
     let turn = matches!(case, "late turn" | "direct turn");
     let frozen = case == "frozen";
-    let switch = matches!(case, "switch" | "direct switch");
-    let delayed_video = case == "switch";
+    let switch = matches!(case, "switch" | "direct switch" | "native delayed");
+    let delayed_video = matches!(case, "switch" | "native delayed");
     let control = control.asking_first(move || {
         let mut state = device.state();
         if turn {
@@ -391,7 +392,7 @@ async fn interrupted_clear(phone: &Fake, control: &Control, case: &str) {
 
 #[tokio::test(start_paused = true)]
 async fn a_clear_cannot_use_video_from_before_permission() {
-    for case in ["switch", "frozen", "direct switch"] {
+    for case in ["switch", "frozen", "direct switch", "native delayed"] {
         let store = temporary();
         let (phone, control, calls) = setup(store.dir());
         run(&control, &calls, true).await;
@@ -412,23 +413,32 @@ async fn a_clear_cannot_cross_a_silent_half_turn() {
 async fn interrupted_launch(case: &'static str) {
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
+    phone.state().no_surface = case.starts_with("native ");
     run(&control, &calls, true).await;
     phone.show(Front::Home);
     sleep(60 * MS).await;
     phone.state().actions.clear();
-    phone.state().no_surface = case == "height without feed";
+    if case == "height without feed" {
+        phone.state().no_surface = true;
+    }
+    if case == "native resize" {
+        phone.state().tree.as_mut().unwrap().size = Some((480., 926.));
+    }
     if matches!(case, "height" | "height without feed") {
         phone.state().tree.as_mut().unwrap().size = Some((428., 866.));
     }
-    phone.state().moving_keypad = case == "moving";
+    phone.state().moving_keypad = matches!(case, "moving" | "native moving");
     let device = phone.clone();
     let control = control.asking_first(move || {
         let mut state = device.state();
         if state.front == Front::App(CALCULATOR.into()) {
             match case {
-                "switch" => {
+                "switch" | "native switch" => {
                     state.front = Front::App("protected.app".into());
                     state.frozen_frame = Some(Instant::now());
+                }
+                "native turn" => {
+                    state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
                 }
                 "frozen" => state.frozen_frame = Some(Instant::now()),
                 _ => {}
@@ -453,7 +463,10 @@ async fn interrupted_launch(case: &'static str) {
         .count();
     assert_eq!(downs, 0, "{case}, AX {ax}");
     assert!(report.stopped.is_some(), "{case}: {report:?}");
-    if matches!(case, "height" | "height without feed" | "moving") {
+    if matches!(
+        case,
+        "height" | "height without feed" | "moving" | "native moving" | "native resize"
+    ) {
         assert!(ax > 0, "{case}");
     }
     assert!(!store.dir().join("fixed-layout.json").exists());
@@ -461,7 +474,7 @@ async fn interrupted_launch(case: &'static str) {
 
 #[tokio::test(start_paused = true)]
 async fn reopening_cannot_use_video_from_before_permission() {
-    for case in ["switch", "frozen"] {
+    for case in ["switch", "frozen", "native switch", "native turn"] {
         interrupted_launch(case).await;
     }
 }
@@ -469,12 +482,14 @@ async fn reopening_cannot_use_video_from_before_permission() {
 #[tokio::test(start_paused = true)]
 async fn reopening_requires_an_unmoving_foreground() {
     interrupted_launch("moving").await;
+    interrupted_launch("native moving").await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn reopening_requires_the_same_logical_height_even_with_identical_video() {
     interrupted_launch("height").await;
     interrupted_launch("height without feed").await;
+    interrupted_launch("native resize").await;
 }
 
 #[tokio::test(start_paused = true)]

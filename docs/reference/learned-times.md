@@ -87,8 +87,10 @@ The same live connection must independently verify the file against a complete k
 After a restart the first launch needs that reading again. An app version check runs during the
 animation. A missing or late answer, an edited file, a different screen or a break in monitoring
 prevents reuse. C and AC can replace each other silently. Every spelling of both keys stays out of
-the file. Reuse requires a settled listener and independent live evidence of the foreground, logical
-size in points and direction. Matching video pixels alone cannot establish any of these. See the
+the file. On iPhone the worker ties the learned size in points to the same app version, portrait
+direction, decoder, video dimensions and app pixels. It checks the settled foreground and requires
+a new lock heartbeat, direction response and matching video after permission. An independent report
+of logical bounds, when available, must also agree. See the
 [launch checks](../spec/sources-control.md#opening-an-app-and-tapping-its-buttons).
 
 ## What gets faster

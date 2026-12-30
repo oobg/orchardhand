@@ -151,6 +151,8 @@ struct State {
     #[cfg(test)]
     no_surface: bool,
     #[cfg(test)]
+    pending_keypad_list: bool,
+    #[cfg(test)]
     frozen_frame: Option<tokio::time::Instant>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
@@ -235,6 +237,8 @@ impl Default for Fake {
             moving_keypad: false,
             #[cfg(test)]
             no_surface: false,
+            #[cfg(test)]
+            pending_keypad_list: false,
             #[cfg(test)]
             frozen_frame: None,
             screen: watch::Sender::new(Scene {
@@ -459,12 +463,14 @@ impl Fake {
         heard.send_modify(|slot| {
             state.log.record(&front);
             #[cfg(test)]
-            if state.keypad.is_some() {
+            if state.keypad.is_some() && !state.pending_keypad_list {
                 state.log.reconciled();
             }
             let moving_since = None;
             #[cfg(test)]
-            let moving_since = if state.moving_keypad && matches!(front, Front::App(_)) {
+            let moving_since = if (state.moving_keypad || state.pending_keypad_list)
+                && matches!(front, Front::App(_))
+            {
                 Some(now)
             } else {
                 moving_since
@@ -730,6 +736,10 @@ impl Device for Fake {
             let front = phone.state().front.clone();
             tokio::time::sleep(pace.front / 2).await;
             let mut state = phone.state();
+            #[cfg(test)]
+            if state.pending_keypad_list && state.front == front {
+                state.pending_keypad_list = false;
+            }
             if was_preparing || state.preparations > before {
                 state.asked_meanwhile += 1;
             }
@@ -745,6 +755,10 @@ impl Device for Fake {
         let phone = self.clone();
         Box::pin(async move {
             ready.await.ok()?;
+            #[cfg(test)]
+            if phone.state().no_surface {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
             phone
                 .state()
                 .tree
@@ -872,6 +886,12 @@ impl Device for Fake {
         let mut state = self.state();
         if state.front != Front::Hidden {
             state.front = Front::App(app.app.clone());
+            // Like the iPhone listener, require a post-arrival process list
+            // and the next heartbeat before publishing a settled layout.
+            #[cfg(test)]
+            if state.no_surface && state.keypad.is_some() {
+                state.pending_keypad_list = true;
+            }
         }
         if state.pace.is_none() {
             state.screen_changes();

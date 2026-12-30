@@ -126,6 +126,13 @@ pub struct Listener {
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
     checks: mpsc::Sender<Check>,
+    queries: mpsc::Sender<Query>,
+}
+
+struct Query {
+    handle: Vec<u8>,
+    epoch: (u64, u64, u64),
+    reply: oneshot::Sender<Option<String>>,
 }
 
 // A request is accepted only before sending the next heartbeat. A beat
@@ -161,6 +168,7 @@ impl Listener {
         let writing = log.clone();
         let (stop, mut stopped) = oneshot::channel();
         let (checks, requests) = mpsc::channel(1);
+        let (queries, incoming) = mpsc::channel(1);
         let task = tokio::spawn(async move {
             // Keep the next ON behind the preceding OFF, even when dropping the
             // last lease detached the task and nobody can join it any more.
@@ -196,6 +204,7 @@ impl Listener {
                 id: 0,
                 passive,
                 requests,
+                incoming,
             };
             let _ = session.run(&mut stream, &mut inbox, &mut stopped).await;
             let id = session.id;
@@ -212,7 +221,25 @@ impl Listener {
             log,
             after_end: None,
             checks,
+            queries,
         }
+    }
+
+    pub(super) async fn identifier(&self, handle: &[u8]) -> Option<String> {
+        let revision = self.revision();
+        revision.screen?;
+        let epoch = revision.epoch();
+        let (reply, result) = oneshot::channel();
+        self.queries
+            .try_send(Query {
+                handle: handle.to_vec(),
+                epoch,
+                reply,
+            })
+            .ok()?;
+        let value = timeout(BEAT * 2, result).await.ok()?.ok()??;
+        let now = self.revision();
+        (now.screen.is_some() && now.epoch() == epoch).then_some(value)
     }
 
     pub fn is_live(&self) -> bool {
@@ -303,6 +330,7 @@ impl Listener {
 
 struct Session<'a, A> {
     requests: mpsc::Receiver<Check>,
+    incoming: mpsc::Receiver<Query>,
     ask: &'a A,
     heard: watch::Sender<Option<Heard>>,
     log: FrontLog,
@@ -368,6 +396,7 @@ impl<A: Ask> Session<'_, A> {
         }
         let ask = self.ask;
         let mut beat: Option<Beat> = None;
+        let mut query: Option<(u32, oneshot::Sender<Option<String>>)> = None;
         let mut locking: Option<Answer<Option<bool>>> = None;
         let mut listing: Option<Answer<Option<HashMap<i64, Shown>>>> = None;
         let mut changes_before = 0;
@@ -375,6 +404,9 @@ impl<A: Ask> Session<'_, A> {
         let mut on_since = None;
         let mut beat_at = Instant::now();
         loop {
+            // A timed-out caller drops its receiver. Keep decoding the same
+            // stream, including any late reply and intervening notifications.
+            query.take_if(|(_, pending)| pending.is_closed());
             let mut check = None;
             let silent_at = beat.as_ref().map_or(beat_at, |b| b.asked) + SILENT;
             let is_beating = beat.is_some();
@@ -386,9 +418,17 @@ impl<A: Ask> Session<'_, A> {
                     if message.wants_reply {
                         send(stream, &message.acknowledgement()).await?;
                     }
-                    match &mut beat {
-                        Some(beat) if message.answers(beat.id) => beat.answered = true,
-                        _ => self.take(&message),
+                    // Never stop consuming app, touch or lock news while waiting
+                    // for a value. A late answer cannot satisfy a later request.
+                    if let Some((_, pending)) = query.take_if(|(id, _)| {
+                        message.turn != 0 && message.id == *id && message.channel == 0
+                    }) {
+                        let _ = pending.send(super::tree::identifier_reply(&message));
+                    } else {
+                        match &mut beat {
+                            Some(beat) if message.answers(beat.id) => beat.answered = true,
+                            _ => self.take(&message),
+                        }
                     }
                 }
                 locked = answer(&mut locking) => {
@@ -417,6 +457,16 @@ impl<A: Ask> Session<'_, A> {
                         self.shown = Some(list);
                         self.tell(Publication::List);
                         self.log.reconciled();
+                    }
+                }
+                Some(request) = self.incoming.recv() => {
+                    let rev = self.log.revision();
+                    if !request.reply.is_closed() && !self.locked && self.moving_since.is_none()
+                        && rev.screen.is_some() && request.epoch == rev.epoch()
+                        && query.as_ref().is_none_or(|(_, old)| old.is_closed()) {
+                        let id = self.next_id();
+                        send(stream, &super::tree::identifier_question(id, &request.handle)).await?;
+                        query = Some((id, request.reply));
                     }
                 }
                 Some(reply) = self.requests.recv(), if !is_beating => {
@@ -965,7 +1015,53 @@ mod tests {
 
     enum Do {
         Say(Vec<u8>),
+        Next(IdentifierReply),
         Hush,
+    }
+
+    #[derive(Default)]
+    enum IdentifierReply {
+        #[default]
+        Value,
+        TouchFirst,
+        Silent,
+        Error,
+        WrongLength,
+    }
+
+    fn check_identifier_request(message: &Received) {
+        assert!(message.wants_reply);
+        assert_eq!(message.channel, 0);
+        assert_eq!(message.arguments.len(), 2);
+        let element = Archive::open(&message.arguments[0]).unwrap();
+        let attribute = Archive::open(&message.arguments[1]).unwrap();
+        let field = |root: Item<'_>, kind: &str| {
+            assert_eq!(root.entry("ObjectType").unwrap().text(), Some(kind));
+        };
+        let element = element.root().unwrap();
+        let attribute = attribute.root().unwrap();
+        field(element, "AXAuditElement_v1");
+        field(attribute, "AXAuditElementAttribute_v1");
+        let bytes = element
+            .entry("Value")
+            .unwrap()
+            .entry("Value")
+            .unwrap()
+            .entry("PlatformElementValue_v1")
+            .unwrap()
+            .entry("Value")
+            .unwrap();
+        assert_eq!(bytes.bytes(), Some(&[60, 7][..]));
+        let name = attribute
+            .entry("Value")
+            .unwrap()
+            .entry("Value")
+            .unwrap()
+            .entry("AttributeNameValue_v1")
+            .unwrap()
+            .entry("Value")
+            .unwrap();
+        assert_eq!(name.text(), Some("Identifier"));
     }
 
     /// The service. What it is told to switch comes out of the receiver.
@@ -988,6 +1084,7 @@ mod tests {
         }
         let mut inbox = Inbox::default();
         let mut is_hushed = false;
+        let mut next = IdentifierReply::Value;
         loop {
             tokio::select! {
                 message = inbox.next(&mut stream) => {
@@ -998,12 +1095,34 @@ mod tests {
                         let on = format!("{on:?}").contains("Boolean(true)");
                         switched.send(on).unwrap();
                     }
-                    if message.wants_reply && !is_hushed {
+                    if method.root().and_then(Item::text) == Some("deviceElement:valueForAttribute:") {
+                        check_identifier_request(&message);
+                        let response = std::mem::take(&mut next);
+                        if !is_hushed && !matches!(response, IdentifierReply::Silent) {
+                            if matches!(response, IdentifierReply::TouchFirst) {
+                                let touch = dtx::call(32, "hostInspectorMonitoredEventTypeChanged:", 1, false);
+                                stream.write_all(&touch).await.unwrap();
+                            }
+                            let wrapped = super::super::focus::wrapped("passthrough", "StandardInputView;value:6,912");
+                            let archive = dtx::call(1, "test", wrapped, false);
+                            let body = Inbox::default().next(&mut &archive[..]).await.unwrap().unwrap();
+                            let mut reply = dtx::tests::answer_with(&message, &body.arguments[0]);
+                            if matches!(response, IdentifierReply::Error) {
+                                reply[32..36].copy_from_slice(&4_u32.to_le_bytes());
+                            }
+                            let mut pieces = dtx::tests::in_pieces(&reply, 2);
+                            if matches!(response, IdentifierReply::WrongLength) {
+                                pieces[12] ^= 1;
+                            }
+                            stream.write_all(&pieces).await.unwrap();
+                        }
+                    } else if message.wants_reply && !is_hushed {
                         stream.write_all(&message.acknowledgement()).await.unwrap();
                     }
                 }
                 Some(order) = orders.recv() => match order {
                     Do::Say(bytes) => stream.write_all(&bytes).await.unwrap(),
+                    Do::Next(response) => next = response,
                     Do::Hush => is_hushed = true,
                 },
             }
@@ -1411,6 +1530,66 @@ mod tests {
         let after = s.listener.revision();
         assert_eq!(before.source, after.source);
         assert_eq!(after.doubts, closed.doubts);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reading_an_identifier_shares_the_live_monitor_and_never_moves_focus() {
+        let s = setup().await;
+        let before = s.listener.revision().epoch();
+        assert_eq!(
+            s.listener.identifier(&[60, 7]).await.as_deref(),
+            Some("StandardInputView;value:6,912")
+        );
+        assert_eq!(s.listener.revision().epoch(), before);
+        assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+        s.orders.send(Do::Hush).ok().unwrap();
+        sleep(Duration::from_millis(1)).await;
+        let touch = dtx::call(32, "hostInspectorMonitoredEventTypeChanged:", 1, false);
+        let (answer, _) = tokio::join!(s.listener.identifier(&[60, 7]), async {
+            sleep(Duration::from_millis(10)).await;
+            s.hear(Do::Say(touch)).await
+        });
+        assert_eq!(answer, None);
+        assert_ne!(s.listener.revision().epoch(), before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn display_query_preserves_a_touch_before_the_reply() {
+        let s = setup().await;
+        s.hear(Do::Next(IdentifierReply::TouchFirst)).await;
+        assert_eq!(s.listener.identifier(&[60, 7]).await, None);
+        assert!(s.listener.revision().screen.is_none());
+        assert!(s.listener.check().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn display_query_timeout_does_not_hide_the_next_app() {
+        let s = setup().await;
+        s.hear(Do::Next(IdentifierReply::Silent)).await;
+        assert_eq!(s.listener.identifier(&[60, 7]).await, None);
+        {
+            let mut phone = s.phone.0.lock().unwrap();
+            phone.list.remove(&3);
+            phone.list.insert(4, shown("Web", WEB));
+        }
+        s.hear(change(4, WEB, 8)).await;
+        s.hear(change(3, NOTES, 4)).await;
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        assert_eq!(s.listener.check().unwrap().await, Some(app(WEB)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn display_query_fragmented_error_keeps_the_monitor_alive() {
+        let s = setup().await;
+        for response in [IdentifierReply::Error, IdentifierReply::WrongLength] {
+            s.hear(Do::Next(response)).await;
+            assert_eq!(s.listener.identifier(&[60, 7]).await, None);
+            assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+        }
+        assert_eq!(
+            s.listener.identifier(&[60, 7]).await.as_deref(),
+            Some("StandardInputView;value:6,912")
+        );
     }
 
     #[tokio::test(start_paused = true)]

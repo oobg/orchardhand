@@ -11,6 +11,7 @@ struct Row {
     keys: Vec<(tree::Element, Point)>,
     expect: Expect,
     ground: Ground,
+    display: Option<Box<display::Display>>,
 }
 
 enum Use {
@@ -89,13 +90,14 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Resolve the whole command before the first contact. Only the points
-    /// survive into the input loop. Keep the original steps for the gate.
+    /// guide input. Keep the original steps for the gate and a possible
+    /// display handle for the separate result request.
     pub(super) async fn ready_sequence(
         &mut self,
         steps: &[Step],
         expect: Expect,
         after_open: bool,
-    ) -> Result<(Ground, Vec<Point>), Reason> {
+    ) -> Result<(Ground, Vec<Point>, Option<Box<display::Display>>), Reason> {
         self.show_keyboard().await;
         self.trust_events = true;
         if after_open {
@@ -105,14 +107,15 @@ impl<C: Connect> Worker<C> {
                 .and_then(|e| e.replied)
                 .ok_or(Reason::Interrupted)?;
             if self.reader.state.layouts.checking_version() {
-                self.prime_keypad();
+                Box::pin(self.reconcile_keypad(&expect)).await?;
             }
             // Include time already spent confirming the app and arming. An
             // early notification alone does not end the launch animation.
             self.hold(PICTURE_AFTER.saturating_sub(replied.elapsed()))
                 .await?;
-            if let Some(ready) = Box::pin(self.try_layout(steps, &expect)).await? {
-                return Ok(ready);
+            if let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect)).await? {
+                // Display handles belong only to the scan that produced them.
+                return Ok((ground, points, None));
             }
         }
         let mut picks = Vec::with_capacity(steps.len());
@@ -167,7 +170,7 @@ impl<C: Connect> Worker<C> {
         {
             return Err(Reason::OffLimits);
         }
-        Ok((ready.ground, points))
+        Ok((ready.ground, points, ready.display))
     }
 
     /// Everything before the first tap, like for a tap by name.
@@ -260,11 +263,12 @@ impl<C: Connect> Worker<C> {
         {
             self.prime_keypad();
         }
-        let before = if opening.is_some() && self.reader.state.layouts.collecting() {
+        let frame = if opening.is_some() && self.reader.state.layouts.collecting() {
             self.still_frame_after(None)
         } else {
             None
         };
+        let before = if sequence { self.monitored() } else { None };
         let (mut shown, mut layout_changed, keys) = loop {
             let reuse = cached.is_some();
             let shown = if let Some(shown) = cached.take() {
@@ -357,13 +361,19 @@ impl<C: Connect> Worker<C> {
                     self.pending_tap = Some(events);
                 }
                 if readings == 1
-                    && let Some(before) = before
+                    && let Some(before) = frame
                 {
                     self.learn_layout(&shown.tree, before).await;
                 }
                 let read = shown.began;
+                let display = before
+                    .filter(|view| shown.monitored && Some(view) == self.prepared_view.as_ref())
+                    .and_then(|view| {
+                        display::Display::from_pad(&shown, &keys, view, &row.how).map(Box::new)
+                    });
                 let keys = keys.into_iter().zip(points).collect();
                 return Ok(Row {
+                    display,
                     keys,
                     expect,
                     ground: Ground {

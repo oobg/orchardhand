@@ -127,6 +127,8 @@ fn mark(frame: TapFrame) -> Option<FrameMark> {
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let mut digest = KEY.build_hasher();
     (
+        picture.width(),
+        picture.height(),
         picture.crop,
         picture.chroma_format_idc,
         picture.bit_depth_luma,

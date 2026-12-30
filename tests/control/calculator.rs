@@ -2405,6 +2405,213 @@ fn write_display(p: &mut Phone) {
     });
 }
 
+const RESULT: &str = "StandardInputView;value:6,912";
+
+async fn display_row(protected: bool) -> (Shared, Control, Read) {
+    let (phone, control, mut how) = keypad().await;
+    if !protected {
+        how.keep_out.clear();
+    }
+    {
+        let mut p = at(&phone);
+        write_display(&mut p);
+        tree_of(&mut p).elements.last_mut().unwrap().handle = Some(vec![60, 7]);
+        p.identifier = Some(RESULT);
+        p.after_touches = Some((SUM.len(), write_display));
+        p.front_delay = Duration::from_millis(150);
+    }
+    how.quick = false;
+    how.is_result = true;
+    (phone, control, how)
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_display_question_replaces_the_result_dump() {
+    for protected in [true, false] {
+        let (phone, control, how) = display_row(protected).await;
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len(), "{:?}", report.stopped);
+        let before = at(&phone).questions;
+        assert_eq!(at(&phone).tree_requests, 1);
+        let began = Instant::now();
+        let result = control.read_tree(how.clone()).await.unwrap();
+        {
+            let p = at(&phone);
+            assert_eq!(p.identifiers, [vec![60, 7]]);
+            assert_eq!(p.tree_requests, 1);
+            assert_eq!(p.questions, before + 1);
+            assert_eq!(began.elapsed(), Duration::from_millis(390));
+            assert_eq!(result.elements.len(), 1);
+            assert_eq!(result.elements[0].identifier.as_deref(), Some(RESULT));
+            assert!(result.short().contains("6,912"));
+            assert!(!result.has_all_elements());
+            check_sum(&p);
+        }
+        control.read_tree(how).await.unwrap();
+        assert_eq!(at(&phone).identifiers.len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_unique_live_display_handle_from_a_settled_pad_can_be_queried() {
+    for case in [
+        "missing",
+        "empty",
+        "shared",
+        "expired",
+        "pending",
+        "secure field",
+    ] {
+        let (phone, control, mut how) = if case == "pending" {
+            pending_keypad().await
+        } else {
+            display_row(false).await
+        };
+        how.is_result = true;
+        {
+            let mut p = at(&phone);
+            write_display(&mut p);
+            let elements = &mut tree_of(&mut p).elements;
+            elements.last_mut().unwrap().handle = match case {
+                "missing" => None,
+                "empty" => Some(vec![]),
+                _ => Some(vec![60, 7]),
+            };
+            if case == "shared" {
+                elements[0].handle = Some(vec![60, 7]);
+            }
+            if case == "secure field" {
+                elements.push(RawElement {
+                    name: Some("SecureField".into()),
+                    traits: Some(1 << 24),
+                    frame: Some([10., 50., 100., 20.]),
+                    ..Default::default()
+                });
+            }
+            p.after_touches = Some((SUM.len(), write_display));
+        }
+        let report = sequence(&control, how.clone(), true).await;
+        if case == "secure field" {
+            assert!(report.stopped.is_some());
+            let p = at(&phone);
+            assert!(p.downs.is_empty() && p.identifiers.is_empty());
+            continue;
+        }
+        assert_eq!(report.done.len(), SUM.len(), "{case}: {:?}", report.stopped);
+        if case == "expired" {
+            sleep(Limits::default().seen + Duration::from_secs(1)).await;
+        }
+        let before = at(&phone).questions;
+        let result = control.read_tree(how).await.unwrap();
+        let p = at(&phone);
+        assert!(p.identifiers.is_empty(), "{case}");
+        assert_eq!(p.tree_requests, 2, "{case}");
+        if matches!(case, "missing" | "empty" | "shared" | "expired") {
+            assert_eq!(p.questions, before + 1, "{case}");
+        }
+        assert!(result.complete);
+        check_sum(&p);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_display_identifiers_fall_back_to_one_independently_checked_dump() {
+    for reply in [
+        None,
+        Some(""),
+        Some("6912"),
+        Some("SecureField;value:6912"),
+        Some("StandardInputView;value:"),
+        Some("StandardInputView;value:6,9"),
+        Some("StandardInputView;value:6,912\nsecret"),
+    ] {
+        let (phone, control, how) = display_row(false).await;
+        at(&phone).identifier = reply;
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len());
+        let before = at(&phone).questions;
+        let result = control.read_tree(how).await.unwrap();
+        let p = at(&phone);
+        assert_eq!(p.identifiers.len(), 1);
+        assert_eq!(p.tree_requests, 2);
+        assert_eq!(p.questions, before + 1);
+        assert!(result.complete);
+        assert_eq!(
+            result.elements.last().unwrap().identifier.as_deref(),
+            Some("StandardInputView;value:6912")
+        );
+        check_sum(&p);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn display_query_fallback_refuses_a_rotation() {
+    let (phone, control, how) = display_row(false).await;
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    at(&phone).identifier = None;
+    at(&phone).during_tree = Some(|p| tree_of(p).orientation = Some(Orientation::LandscapeLeft));
+    let result = control.read_tree(how).await;
+    assert_eq!(at(&phone).identifiers.len(), 1);
+    assert_eq!(at(&phone).tree_requests, 2);
+    assert!(matches!(result, Err(Unread::Refused(Reason::ScreenMoved))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn display_query_without_a_candidate_refuses_a_silent_same_name_switch() {
+    let (phone, control, mut how) = keypad().await;
+    how.keep_out.clear();
+    how.quick = false;
+    how.is_result = true;
+    at(&phone).after_touches = Some((SUM.len(), write_display));
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    at(&phone).during_tree = Some(|p| {
+        p.front = Front::App(APP.into());
+        let tree = tree_of(p);
+        assert_eq!(tree.app_name.as_deref(), Some("Calculator"));
+        tree.elements.last_mut().unwrap().identifier = Some("other app text".into());
+    });
+    let result = control.read_tree(how).await;
+    assert!(at(&phone).identifiers.is_empty());
+    assert_eq!(at(&phone).tree_requests, 2);
+    assert!(matches!(result, Err(Unread::Refused(Reason::ScreenMoved))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_display_reply_cannot_overrule_an_interruption_or_silent_bundle_change() {
+    for case in [
+        "silent same name",
+        "excluded",
+        "locked",
+        "touch",
+        "round trip",
+        "turn",
+        "layout",
+    ] {
+        let (phone, control, how) = display_row(case == "excluded").await;
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len());
+        at(&phone).during_identifier = Some(match case {
+            "silent same name" => |p| p.front = Front::App(APP.into()),
+            "excluded" => |p| p.front = Front::App(BANK.into()),
+            "locked" => |p| p.front = Front::Locked,
+            "touch" => |p| p.heard.as_ref().unwrap().log.changed(true),
+            "round trip" => |p| {
+                let heard = p.heard.as_ref().unwrap();
+                tell(heard, Front::App(BANK.into()));
+                tell(heard, p.front.clone());
+                heard.log.reconciled();
+            },
+            "turn" => |p| tree_of(p).orientation = Some(Orientation::LandscapeLeft),
+            _ => |p| p.heard.as_ref().unwrap().log.changed(false),
+        });
+        let result = control.read_tree(how).await;
+        assert!(result.is_err(), "{case}: {result:?}");
+        assert_eq!(at(&phone).identifiers.len(), 1);
+    }
+}
+
 fn update_display(p: &mut Phone) {
     write_display(p);
     let n = p.downs.len();
@@ -2524,7 +2731,7 @@ async fn the_last_highlight_can_outlive_the_start_of_the_identifier_scan() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_an_unrestricted_result_can_close_with_a_lock_check_alone() {
+async fn every_result_scan_closes_with_an_independent_process_list() {
     for case in ["clear", "locked", "excluded"] {
         let (phone, control, mut how) = keypad().await;
         if case != "excluded" {
@@ -2547,12 +2754,8 @@ async fn only_an_unrestricted_result_can_close_with_a_lock_check_alone() {
         let p = at(&phone);
         assert_eq!(answer.is_ok(), case != "locked", "{case}");
         assert_eq!(p.tree_requests, 2);
-        assert_eq!(
-            p.questions - before,
-            usize::from(case == "excluded"),
-            "{case}"
-        );
-        assert_eq!(p.lock_checks, usize::from(case != "excluded"), "{case}");
+        assert_eq!(p.questions - before, 1, "{case}");
+        assert_eq!(p.lock_checks, 0, "{case}");
     }
 }
 
@@ -3689,7 +3892,7 @@ async fn a_delivered_result_can_supply_a_quick_screen_and_one_clear() {
         if matches!(case, "direct" | "screen") {
             assert_eq!(
                 (p.tree_requests, p.questions, p.orientation_requests),
-                (2, 1, 1 + usize::from(case == "screen")),
+                (2, 1, 2 + usize::from(case == "screen")),
                 "{case}"
             );
             assert!(p.times.last().unwrap().duration_since(began) < Duration::from_millis(100));

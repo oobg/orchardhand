@@ -556,28 +556,36 @@ an overlay or an unreported switch.
 
 For the [learned Calculator keypad](../reference/learned-times.md#fixed-keypad), only a monitored
 return through Home and a positive Calculator arrival from that reconciled origin can qualify.
-The listener must have reconciled the foreground and stopped reporting motion. The worker needs a
-heartbeat requested after arrival, the same app version, a matching file and matching portrait video.
-The comparison includes encoded dimensions, decoder generation and app pixels below the excluded strip.
-A separate live device report must confirm the foreground, logical AX width and height in points, and
-interface direction. A positive contradiction triggers a fresh reading for observation and stops the row.
+The listener must have reconciled the foreground and stopped reporting motion. When the arrival
+invalidates its process list, the worker asks for the replacement during the launch animation.
+Only the listener can reconcile it on a later lock heartbeat. A matching app version, file and
+portrait picture are also required. The in-memory comparison includes decoder generation, encoded
+dimensions, visible crop and app pixels below the excluded strip.
+
+On iPhone, these checks bind the learned points to the same display without querying AX for the
+logical bounds. This assumes the point scale stays fixed at the same video size and direction.
+A device offering separate live bounds must still report the learned size in points. Losing that
+feed forces a fresh scan. A conflicting height with identical video or a moving foreground stops
+the row even if a fresh reading finds the requested keys.
 
 For both a learned row and a delivered All Clear, a matching frame must start arriving after permission
-within the original 60 ms selection window. Renewing permission cannot extend that deadline. The worker
-checks the listener generation and current frame again at dispatch. On a native iPhone the video feed
-does not report the logical bounds or interface direction. Reopening requires a new AX scan there.
-A delivered All Clear requires independent foreground and orientation requests on that device.
-A verified result can update the in-memory frame only if all learned keys still agree. A different app, lock, local touch, layout event or gap
-invalidates the evidence. A failed check before selection requires the usual reading or stops the row.
-A failed dispatch never triggers automatic replay.
+within the original 60 ms selection window. Renewing permission cannot extend that deadline. Without
+a local display report, the worker also requests the current interface orientation and waits for a
+lock heartbeat requested after permission. It checks the listener generation and matching current
+frame again at dispatch. The direction check catches a silent half turn even when pixels match.
+A verified full result can update the in-memory frame only if all learned keys still agree. An
+isolated display identifier cannot authorize a clear or supply a reusable screen. A learned row
+never reuses a previous launch's display handle. An app change, lock, local touch, layout event or
+gap invalidates the evidence. A failed dispatch never triggers automatic replay.
 
-The paused-clock test `fake::layout::learn_open_and_clear` simulates a 250 ms launch and a 1,597 ms
-AX request. Its simulated device exposes foreground and display state independently of the video and
-notifications. It measures 2,187 ms to first contact with one keypad scan, then 590 ms with none.
-After a separate result reading, the immediate All Clear takes 100 ms with no new foreground, AX
-or orientation request. Without the independent feed, the simulation needs a keypad scan on reopening
-and All Clear takes 140 ms with one foreground and one orientation request. These are simulated device
-calls. The native iPhone has different latencies and lacks that feed.
+The paused-clock tests in `fake::layout` simulate a 250 ms launch and a 1,597 ms AX request.
+With a separate display report, the first contact takes 2,187 ms with one keypad scan, then
+590 ms with none. All Clear takes 100 ms with no foreground, AX or orientation request.
+`native_signals_reopen_and_clear_without_an_ax_scan` disables the separate report throughout,
+requires a new process list and heartbeat after launch and charges 200 ms for the foreground
+question and 120 ms for orientation. Reopening takes 710 ms to first contact. All Clear takes
+220 ms after delivery of the full result, including one orientation check. Neither operation
+requests another AX tree. These are simulated times. Device and network latency can vary.
 
 Whether starting at Home or in an app, the worker watches for interruptions from immediately before launch.
 The monitor may still be reporting the requested app's arrival while the first scan runs.
@@ -634,10 +642,10 @@ If the listener reconciles only after the keypad scan, the result still needs it
 process list even without exclusions. Two bundles can share the same AX display name.
 
 For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
-opening app check. A direct question closes the scan under protection rules. Only with no excluded
-apps, a complete Calculator result with identifiers, the same trusted root and an unchanged reconciled
-listener can a separate lock query close the scan without another process list. With that listener the
-worker allows 300 ms from the last lift for feedback, including time spent confirming delivery.
+opening app check. Every result scan closes with an independent process list and lock check,
+even when no display handle was available and the exclusion list is empty. The direction at the
+start and end of the scan must match the row. With that listener the worker allows 300 ms from
+the last lift for feedback, including time spent confirming delivery.
 Overlapping highlights may still be moving then. The worker can use the complete result if the same
 monitor and foreground cover the row and scan, the AX root matches and the layout stays fixed during
 the scan. Missing identifiers or elements rule out a moving result even when the protected-app
@@ -680,11 +688,20 @@ The AX decoder processes one element at a time and borrows the nested archive by
 checks the entire tree. Filtering the dump down to the requested keys would miss overlapping
 controls and secure fields. The observed protocol has no key-only query.
 
-The AX service sends one start request. A quick read accepts the first usable dump. The result scan
+The AX service sends one start request. A quick read accepts the first usable dump. A full result scan
 waits for identifiers on that same connection because the displayed number can occur only in an
 identifier. The service must confirm cleanup. With a 2,377 ms identifier scan and a 1,100 ms independent
 closing check, these two calls alone take 3,477 ms. Reusing the resulting map saves the next scan.
 It cannot make a fresh protected result available within a second at these device timings.
+
+When a reconciled listener covers the keypad scan and the whole row, the worker can instead
+ask for the display's `Identifier` on that listener using [the attribute query](screen-reading-protocol.md#54-reading-attributes).
+Only a numeric `StandardInputView;value:` reply qualifies. The response contains just that element.
+A new process list checks the bundle even without exclusions because an identifier has no AX root
+and a heartbeat can miss a switch. Lock and orientation checks run alongside the list.
+In `one_display_question_replaces_the_result_dump`, a simulated 240 ms query and a 150 ms
+closing check take 390 ms with no video. With a 1,011 ms closing check the same calls would
+take 1,251 ms. The display query and its timing still need verification on a phone.
 
 For the iOS 27 trace at `94c7d0a0`, the 231 ms launch, 1,597 ms initial dump and 145 ms
 direction check alone total 1,973 ms. With the 300 ms animation interval and a one-second independent

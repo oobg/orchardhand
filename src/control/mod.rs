@@ -298,6 +298,16 @@ pub trait Device: Send + 'static {
     /// The screen in the form that callers get. A reading that is dropped has to
     /// clean up by itself.
     fn read_tree(&mut self, quick: bool) -> TreeReading;
+
+    /// Ask the current AX listener for one element's identifier. No
+    /// connection may be opened or replaced to satisfy this request.
+    fn element_identifier(
+        &mut self,
+        _handle: &[u8],
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
     /// End everything that the phone does for this connection, but keep the connection
     /// itself, which may recover. Comes back soon, also when the phone is silent. A
     /// device around another one has to pass this on.

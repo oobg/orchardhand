@@ -105,6 +105,7 @@ struct Verified {
     app_mark: u64,
     frame: seen::FrameMark,
     history: batch::TapEvents,
+    surface: bool,
 }
 
 enum Recheck {
@@ -285,7 +286,33 @@ impl<C: Connect> Worker<C> {
             frame,
             app_mark: tree.app_mark(),
             history,
+            surface: self
+                .device
+                .as_ref()
+                .and_then(Device::input_surface)
+                .is_some(),
         }));
+    }
+
+    // An iPhone app notification invalidates the process baseline. Start
+    // its replacement during the animation, then let the listener reconcile
+    // the answer on a subsequent lock heartbeat. Never clear motion here.
+    pub(super) async fn reconcile_keypad(&mut self, expect: &Expect) -> Result<(), Reason> {
+        self.prime_keypad();
+        if let Some(rev) = self.device.as_ref().and_then(Device::front_revision)
+            && rev.screen.is_none()
+            && self
+                .opened
+                .as_ref()
+                .is_some_and(|e| e.saw_arrival(&rev, expect))
+        {
+            self.ask_for(expect).await?;
+            let until = Instant::now() + PICTURE_AFTER;
+            while Instant::now() < until && self.monitored().is_none() {
+                self.hold(NOTICE).await?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn try_layout(
@@ -326,32 +353,30 @@ impl<C: Connect> Worker<C> {
             self.reader.state.layouts.invalidate();
             return Ok(None);
         };
-        if self.still_frame_after(None) != Some(old.frame) {
-            self.reader.state.layouts.invalidate();
-            return Ok(None);
-        }
         let view = self.monitored();
         let current = self.device.as_ref().and_then(Device::input_surface);
         if let Some((front, _)) = &current {
             self.judge(front.clone(), expect)?;
         }
-        // An arrival can start a scan during animation. Only a settled,
-        // reconciled publication can authorize using older coordinates.
-        // Equal encoded dimensions say nothing about the app's AX bounds.
-        if view.is_none()
+        // Native iPhones have no separate AX bounds feed. Bind the learned
+        // points to the same portrait stream, crop and app pixels. If a
+        // device did supply live bounds, never silently lose that check.
+        let frame = self.still_frame_after(None);
+        let contradiction = view.is_none()
             || current
                 .as_ref()
-                .is_none_or(|(_, screen)| *screen != old.layout.screen())
-        {
+                .is_some_and(|(_, screen)| *screen != old.layout.screen());
+        if contradiction || (old.surface && current.is_none()) || frame != Some(old.frame) {
             let cache = &mut self.reader.state.layouts;
             cache.invalidate();
-            cache.recheck = Some(if current.is_some() {
-                Recheck::Stop
-            } else {
-                Recheck::Compare(old.layout.screen())
-            });
+            if view.is_none() || (contradiction && frame == Some(old.frame)) {
+                cache.recheck = Some(Recheck::Stop);
+            } else if current.is_none() {
+                cache.recheck = Some(Recheck::Compare(old.layout.screen()));
+            }
             return Ok(None);
         }
+        old.surface = current.is_some();
         if events.opening(Some(&rev), expect)?
             || self.armed_at.is_none()
             || self
@@ -369,7 +394,13 @@ impl<C: Connect> Worker<C> {
         }
         self.check_prepared_view()?;
         let read = Instant::now();
-        let way = self.orientation_now().await;
+        // Without a local direction report, sample once after permission.
+        // Pin the learned direction now so a silent half turn vetoes input.
+        let way = if old.surface {
+            self.orientation_now().await
+        } else {
+            Some(old.layout.orientation)
+        };
         if self.pin_direction(way)? != old.layout.orientation {
             return Err(Reason::Landscape);
         }
@@ -396,7 +427,7 @@ impl<C: Connect> Worker<C> {
             frame: old.frame,
             after: selected,
             until,
-            live: true,
+            live: old.surface,
         });
         let cache = &mut self.reader.state.layouts;
         cache.known = Some(old);
@@ -453,10 +484,24 @@ impl<C: Connect> Worker<C> {
             self.check_prepared_view()?;
         }
         if !live {
-            // The current native stream has no logical bounds or interface
-            // direction. Only a just-delivered result can take this branch.
-            self.ask_for(expect).await?;
+            // The native direction request overlaps the listener's next
+            // lock heartbeat. Both must follow permission. No heartbeat
+            // can replace the reconciled foreground or the fresh frame.
             self.recheck_direction(expect).await?;
+            let beat_by = after + Duration::from_millis(400);
+            loop {
+                self.check_prepared_view()?;
+                if self
+                    .news()
+                    .is_some_and(|h| h.asked > after && is_expected(&h.front, expect))
+                {
+                    break;
+                }
+                if Instant::now() >= beat_by {
+                    return Err(Reason::Interrupted);
+                }
+                self.hold(NOTICE).await?;
+            }
         }
         self.keypad_contact
             .as_mut()
@@ -468,31 +513,25 @@ impl<C: Connect> Worker<C> {
     pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
         let expected = if cache.hit {
-            Some(
-                cache
-                    .known
-                    .as_ref()
-                    .ok_or(Reason::Interrupted)?
-                    .layout
-                    .screen(),
-            )
+            let old = cache.known.as_ref().ok_or(Reason::Interrupted)?;
+            Some((old.layout.screen(), old.surface))
         } else {
             self.keypad_contact
                 .as_ref()
-                .filter(|c| c.live)
-                .map(|c| c.screen.clone())
+                .map(|c| (c.screen.clone(), c.live))
         };
-        if let Some(expected) = expected {
-            let (front, screen) = self
-                .device
-                .as_ref()
-                .and_then(Device::input_surface)
-                .ok_or(Reason::Interrupted)?;
-            self.judge(front, &Expect::App(CALCULATOR.into()))?;
-            if screen != expected
-                || self.prepared_view.is_none()
-                || self.monitored() != self.prepared_view
-            {
+        if let Some((expected, required)) = expected {
+            match self.device.as_ref().and_then(Device::input_surface) {
+                Some((front, screen)) => {
+                    self.judge(front, &Expect::App(CALCULATOR.into()))?;
+                    if screen != expected {
+                        return Err(Reason::Interrupted);
+                    }
+                }
+                None if required => return Err(Reason::Interrupted),
+                None => {}
+            }
+            if self.prepared_view.is_none() || self.monitored() != self.prepared_view {
                 return Err(Reason::Interrupted);
             }
         }

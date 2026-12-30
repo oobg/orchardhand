@@ -632,6 +632,10 @@ impl<D: Device> Device for Watched<D> {
         })
     }
 
+    async fn element_identifier(&mut self, handle: &[u8]) -> Option<String> {
+        self.inner.element_identifier(handle).await
+    }
+
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         let watch = self.watch.clone();
         let asked = watch.shown.asks();

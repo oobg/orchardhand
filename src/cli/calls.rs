@@ -198,6 +198,11 @@ impl<D: Device> Device for Measured<D> {
         })
     }
 
+    async fn element_identifier(&mut self, handle: &[u8]) -> Option<String> {
+        let _running = self.calls.begin("read element identifier");
+        self.inner.element_identifier(handle).await
+    }
+
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         let running = self.calls.begin("read elements");
         let reading = self.inner.read_tree(quick);

@@ -369,16 +369,19 @@ ohand taps 7 + 2 = --read
   There is no implicit clear. Use `ohand do calc 1234+5678` to clear first and enter a calculation.
 - After `--open`, the first keypad reading waits at least 300 ms from the launch reply. This includes
   time spent confirming the foreground and preparing input. Reopening Apple Calculator from Home can
-  use a [learned keypad](reference/learned-times.md#fixed-keypad) only when the device independently
-  reports the current foreground, logical screen size and orientation. The native iPhone video stream
-  lacks that information, so the command checks the keypad with a fresh accessibility reading.
+  use a [learned keypad](reference/learned-times.md#fixed-keypad) on the same connection. The settled
+  app monitor, app version, portrait direction, video dimensions and keypad picture must agree.
+  The worker checks any separate report of the screen bounds against the learned size in points.
 - During input, each tap still needs permission. A reported touch, lock, app or layout change or loss of the
   active listener stops the sequence. The command does not inspect video or read the screen between taps.
   If iOS reports an app switch late, taps sent in the meantime can reach the new app, even a protected one.
   If the switch stops the sequence, unconfirmed taps are `unknown` and do not count toward `done`.
   Keep the phone still. An unreported turn can send the remaining taps to old positions.
   A button can move without an event. Use `ohand run` for navigation or for buttons that may move.
-- `--read` asks once for fresh text with identifiers, including the Calculator display when available.
+- `--read` asks for fresh text with identifiers. On a monitored Calculator keypad it can return
+  just the numeric display identifier. The result is marked incomplete because it omits the keys.
+  The phone must independently confirm the unlocked foreground app and orientation. If the display
+  cannot be identified, the command falls back to a full screen reading without repeating the taps.
   If the result cannot be verified, check the screen before sending anything else.
   Omit it to finish after the steps, or use `--image FILE` for a picture instead. Neither option counts as a tap.
 - A failure can leave earlier steps sent.
@@ -405,7 +408,7 @@ layout event, so each tap needs a fresh reading even when the app has another di
 The result just delivered by `taps --read` can supply that reading once. For example, if the result
 shows `모두 지우기`, an immediate `ohand tap --name "모두 지우기"` can avoid another accessibility
 reading. It requires a matching frame that started arriving after permission. On a native iPhone
-it also checks the foreground and interface direction directly. It never infers AC from the last
+it also waits for a new lock heartbeat and asks for the interface direction. It never infers AC from the last
 key pressed.
 A possible local touch, a lock or app change, a listener gap or owner takeover invalidates the reading.
 If a field replaces the last button at the same point, read the screen and choose again.
