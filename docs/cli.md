@@ -82,6 +82,11 @@ the squares may move. The button must be visible and the area around it must sta
 This requires an uninterrupted app watch. After preparation, even with a known orientation, the phone
 checks the canvas against the last verified picture and asks again which app is in front. If the pixels
 differ, the same three-picture rule applies again.
+
+If the phone announces the same app once more before contact, a single tap on an unused picture
+can restart these checks once. The same listener must confirm a settled list and a direct query
+must confirm the app. Two new pictures are checked against the original. The time limits stay
+the same. Another interruption stops the tap. A touch that may have gone out is never repeated.
 Use a named control and check the amount and recipient before paying or sending anything.
 
 Before tapping a point in an app, `ohand` also checks the app name in a quick accessibility reading.
@@ -1411,7 +1416,9 @@ missing process information, multiple apps, a prompt, a listener conflict or a c
 When several processes remain, `multi_app` means all are marked as applications,
 `multi_nonapp` means at least one is marked as a non-app, and `multi_unknown_kind` means
 at least one application flag is missing or invalid. All three still block input.
-Both fields appear only with `--timing`. Codes contain no screen text, identifiers or paths.
+For a stopped request, `stop_kind` identifies the check and `stop_stage` tells when it failed.
+For example, `point_app` at `pre_down` means the foreground watch changed before contact.
+These fields appear only with `--timing`. Codes contain no screen text, identifiers or paths.
 
 With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.

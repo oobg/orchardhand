@@ -94,6 +94,8 @@ pub struct Phone {
     pub after_tree: Option<Box<dyn FnOnce() + Send>>,
     /// Happens once while getting ready for the next input.
     pub during_arm: Option<ArmEdit>,
+    pub after_capture: Option<ArmEdit>,
+    pub during_front: Option<ArmEdit>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -222,6 +224,8 @@ impl Fake {
             front_after_tree: None,
             after_tree: None,
             during_arm: None,
+            after_capture: None,
+            during_front: None,
             edit_tree: None,
             no_changes: false,
             capture_time: Duration::ZERO,
@@ -384,6 +388,9 @@ impl Device for Fake {
     fn ask_front(&mut self) -> Asking {
         let (front, time) = {
             let mut phone = self.at();
+            if let Some(edit) = phone.during_front.take() {
+                edit(&mut phone);
+            }
             if !phone.launched.is_empty()
                 && let Some(front) = phone.launch_fronts.pop_front()
             {
@@ -487,6 +494,9 @@ impl Device for Fake {
         let picture = phone.picture.clone();
         if let Some(next) = phone.next_picture.take() {
             phone.picture = next;
+        }
+        if let Some(edit) = phone.after_capture.take() {
+            edit(&mut phone);
         }
         Ok(picture)
     }

@@ -654,14 +654,36 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
-        Box::pin(self.take_picture(wait, false)).await
+        Box::pin(self.take_picture(wait, false, None)).await
     }
 
-    pub(super) async fn capture_request(&mut self, wait: Duration) -> Result<Shot, Reason> {
-        self.take_picture(wait, self.reader.managed).await
+    pub(super) async fn capture_request(
+        &mut self,
+        wait: Duration,
+        compare: Option<PictureWatch>,
+    ) -> Result<Shot, Reason> {
+        self.take_picture(wait, self.reader.managed, compare).await
     }
 
-    async fn take_picture(&mut self, wait: Duration, retry: bool) -> Result<Shot, Reason> {
+    // A private sample spanning a repeat is veto evidence only. Keep the
+    // old watch so this sample cannot authorize a tap without a new proof.
+    fn comparison_watch(&self, old: Option<PictureWatch>) -> Option<PictureWatch> {
+        let Some(old) = old else {
+            return self.picture_watch();
+        };
+        let rev = self.device.as_ref()?.front_revision()?;
+        let now = rev.picture_watch();
+        (now.single_repeat(old)
+            || (now == old && rev.screen.is_some() && !rev.provisional && !rev.unclear))
+            .then_some(old)
+    }
+
+    async fn take_picture(
+        &mut self,
+        wait: Duration,
+        retry: bool,
+        compare: Option<PictureWatch>,
+    ) -> Result<Shot, Reason> {
         self.may_show()?;
         let until = Instant::now() + self.limits.settle.min(FIRST_NEWS);
         if self.reader.managed
@@ -746,14 +768,21 @@ impl<C: Connect> Worker<C> {
                 }
                 self.picture_note("capture retry");
             }
-            let watch = self.reader.managed.then(|| self.picture_watch()).flatten();
+            let watch = self
+                .reader
+                .managed
+                .then(|| self.comparison_watch(compare))
+                .flatten();
+            if compare.is_some() && watch.is_none() {
+                return Err(Reason::MayBeCovered);
+            }
             let asked = Instant::now();
             let way = self.orientation_now().await;
             if attempt > 0 && (way.is_none() || pinned.is_some() && way != pinned) {
                 self.picture_note("capture direction changed");
                 break;
             }
-            if attempt > 0 && (epoch(self) != original || self.picture_watch() != watch) {
+            if attempt > 0 && (epoch(self) != original || self.comparison_watch(compare) != watch) {
                 self.picture_note("capture watch changed");
                 break;
             }
@@ -769,7 +798,10 @@ impl<C: Connect> Worker<C> {
             let mut after = self.orientation_now().await;
             // A missing reply is not a turn. Ask once more under the same watch,
             // never after a conflicting direction or an interruption.
-            if after.is_none() && way.is_some() && watch.is_some() && self.picture_watch() == watch
+            if after.is_none()
+                && way.is_some()
+                && watch.is_some()
+                && self.comparison_watch(compare) == watch
             {
                 after = self.orientation_now().await;
             }
@@ -782,7 +814,7 @@ impl<C: Connect> Worker<C> {
                 self.picture_note("capture direction missing");
                 continue;
             }
-            if watch.is_some() && self.picture_watch() != watch {
+            if watch.is_some() && self.comparison_watch(compare) != watch {
                 self.picture_note("capture watch changed");
                 continue;
             }
@@ -804,7 +836,7 @@ impl<C: Connect> Worker<C> {
                 }
             }
             // Turning a native portrait buffer can take another frame.
-            if watch.is_some() && self.picture_watch() != watch {
+            if watch.is_some() && self.comparison_watch(compare) != watch {
                 self.picture_note("capture watch changed");
                 continue;
             }

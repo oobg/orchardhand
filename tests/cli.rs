@@ -131,6 +131,10 @@ fn dismiss() -> Request {
 
 // Paint text directly into the moving strip. It has no AX counterpart.
 fn labeled_canvas(background: u8, label: &str) -> Vec<u8> {
+    blended_canvas(background, label, 4)
+}
+
+fn blended_canvas(background: u8, label: &str, opacity: u16) -> Vec<u8> {
     let mut pixels = canvas_pixels(background, true);
     for (i, ch) in label.chars().enumerate() {
         let glyph = match ch {
@@ -154,7 +158,8 @@ fn labeled_canvas(background: u8, label: &str) -> Vec<u8> {
         for (row, bits) in glyph.into_iter().enumerate() {
             for x in 0..3 {
                 if bits & (4 >> x) != 0 {
-                    pixels[(125 + row) * 300 + 8 + i * 4 + x] = 250;
+                    pixels[(125 + row) * 300 + 8 + i * 4 + x] =
+                        ((opacity * 250 + (4 - opacity) * u16::from(background)) / 4) as u8;
                 }
             }
         }
@@ -398,6 +403,299 @@ async fn device27_silent_canvas_requires_a_live_unchanged_target() {
         if case == "stop" {
             assert_refused(&answer, "stopped");
         }
+    }
+}
+
+fn repeat_front(log: &FrontLog) {
+    let app = Front::App(APP.into());
+    log.app_state(app.clone(), true, false);
+    log.record(&app);
+    log.reconciled();
+}
+
+async fn repeat_before_down(animated: bool) {
+    let (phone, folder, log) = on_canvas();
+    let mut session = start(&phone, &folder);
+    assert!(ask(&mut session, Request::Screen).await.capture.is_some());
+    phone.at().during_arm = Some(Box::new(move |p| {
+        p.after_capture = Some(Box::new(move |p| {
+            // The last direct query runs between before_down and check_down.
+            p.during_front = Some(Box::new(move |p| {
+                repeat_front(&log);
+                if animated {
+                    p.picture = canvas(90, true);
+                    p.next_picture = Some(canvas(180, true));
+                }
+                p.during_arm = Some(Box::new(|p| assert!(p.touches.is_empty())));
+            }));
+        }));
+    }));
+    let answer = ask(&mut session, image_dismiss()).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(phone.taps(), 1);
+    assert!(phone.at().during_arm.is_none());
+    assert!(answer.skips.stop_kind.is_none() && answer.skips.stop_stage.is_none());
+    assert!(phone.at().captures >= 5); // F1, first proof, two new samples, result
+}
+
+#[tokio::test(start_paused = true)]
+async fn device550_repeat_before_down_still() {
+    repeat_before_down(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn device550_repeat_before_down_animated() {
+    repeat_before_down(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn device550_repeat_during_comparison_arm_or_canvas() {
+    for stage in [
+        "compare2", "compare3", "arm", "canvas1", "canvas2", "pending",
+    ] {
+        let (phone, folder, log) = on_canvas();
+        let mut session = start(&phone, &folder);
+        assert!(ask(&mut session, Request::Screen).await.capture.is_some());
+        let event = log.clone();
+        let trigger = move |p: &mut common::Phone| {
+            repeat_front(&event);
+            p.during_arm = Some(Box::new(|p| {
+                p.picture = canvas(150, true);
+                p.next_picture = Some(canvas(220, true));
+            }));
+        };
+        if stage.starts_with("compare") {
+            sleep(Duration::from_secs(12)).await;
+            phone.at().picture = canvas(75, true);
+            phone.at().next_picture = Some(canvas(115, true));
+            phone.at().after_capture = Some(Box::new(move |p| {
+                if stage == "compare2" {
+                    trigger(p);
+                } else {
+                    p.after_capture = Some(Box::new(trigger));
+                }
+            }));
+        } else {
+            let pending = log.clone();
+            phone.at().during_arm = Some(Box::new(move |p| match stage {
+                "arm" => trigger(p),
+                "pending" => pending.app_state(Front::App(APP.into()), true, false),
+                _ => {
+                    p.picture = canvas(75, true);
+                    p.next_picture = Some(canvas(115, true));
+                    p.after_capture = Some(Box::new(move |p| {
+                        if stage == "canvas1" {
+                            trigger(p);
+                        } else {
+                            p.after_capture = Some(Box::new(trigger));
+                        }
+                    }));
+                }
+            }));
+        }
+        let reconcile = async {
+            if stage == "pending" {
+                wait_while!(phone.at().during_arm.is_some());
+                sleep(Duration::from_millis(400)).await;
+                log.record(&Front::App(APP.into()));
+                log.reconciled();
+            }
+        };
+        let (answer, ()) = tokio::join!(ask(&mut session, image_dismiss()), reconcile);
+        assert_eq!(answer.outcome, Ending::Sent, "{stage}: {answer:?}");
+        assert_eq!(phone.taps(), 1, "{stage}");
+        assert!(phone.at().during_arm.is_none());
+        assert!(answer.skips.stop_kind.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device550_repeat_never_clears_a_veto() {
+    for case in [
+        "other",
+        "protected",
+        "home",
+        "locked",
+        "direct lock",
+        "direct other",
+        "direct protected",
+        "touch",
+        "layout",
+        "gap",
+        "unclear",
+        "prompt",
+        "stop",
+        "turn",
+        "half",
+        "button",
+        "Pay $10",
+        "Pay $80",
+        "blend",
+        "SEND",
+        "DELETE",
+        "expired",
+        "again",
+        "lost",
+        "takeover",
+        "changed sample",
+    ] {
+        let (phone, folder, log) = on_canvas();
+        let mut session = start(&phone, &folder);
+        let opacity = if case == "blend" { 3 } else { 4 };
+        let price = if case == "Pay $10" { case } else { "Pay $80" };
+        phone.at().picture = blended_canvas(24, price, opacity);
+        assert!(ask(&mut session, Request::Screen).await.capture.is_some());
+        if case == "expired" {
+            sleep(Duration::from_secs(59)).await;
+        }
+        phone.at().during_arm = Some(Box::new(move |p| {
+            if case == "changed sample" {
+                p.picture = labeled_canvas(24, "Pay $90");
+                p.after_capture = Some(Box::new(move |p| {
+                    repeat_front(&log);
+                    p.picture = labeled_canvas(24, price);
+                }));
+                return;
+            }
+            repeat_front(&log);
+            match case {
+                "other" | "protected" | "locked" | "home" | "unclear" => {
+                    log.record(&match case {
+                        "other" => Front::App("another.app".into()),
+                        "protected" => Front::App(BANK.into()),
+                        "locked" => Front::Locked,
+                        "home" => Front::Home,
+                        _ => Front::Unclear("private".into()),
+                    });
+                    log.record(&Front::App(APP.into()));
+                    log.reconciled();
+                }
+                "touch" => log.changed(true),
+                "layout" => log.changed(false),
+                "gap" => p.front_log = None,
+                "direct lock" => p.front = Front::Locked,
+                "direct other" => p.front = Front::App("another.app".into()),
+                "direct protected" => p.front = Front::App(BANK.into()),
+                "prompt" => p.front = Front::Unclear("permission prompt".into()),
+                "stop" => {
+                    p.no_tree = Some(Unread::Refused(orchardhand::control::Reason::Interrupted))
+                }
+                "turn" => p.tree.as_mut().unwrap().orientation = Some(Orientation::LandscapeRight),
+                "half" => p.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown),
+                "button" => {
+                    let mut pixels = canvas_pixels(24, true);
+                    pixels.rotate_left(12);
+                    p.picture = canvas_png(&pixels);
+                }
+                "expired" => p.front_time = Duration::from_secs(2),
+                "again" => p.during_arm = Some(Box::new(move |_| repeat_front(&log))),
+                "lost" => p.no_front = Some(orchardhand::control::Fault::Lost("offline".into())),
+                "takeover" => p.front_time = Duration::from_millis(500),
+                _ => {
+                    let label = if matches!(case, "SEND" | "DELETE") {
+                        case
+                    } else {
+                        "Pay $90"
+                    };
+                    p.picture = blended_canvas(100, label, opacity);
+                    p.next_picture = Some(blended_canvas(210, label, opacity));
+                }
+            }
+        }));
+        let takeover = async {
+            if case == "takeover" {
+                wait_while!(phone.at().during_arm.is_some());
+                folder.rules(true);
+            }
+        };
+        let (answer, ()) = tokio::join!(ask(&mut session, image_dismiss()), takeover);
+        assert_eq!(answer.outcome, Ending::NotSent, "{case}: {answer:?}");
+        assert!(phone.at().touches.is_empty(), "{case}");
+        match case {
+            "expired" => assert_refused(&answer, "old_capture"),
+            "Pay $10" | "Pay $80" | "blend" | "SEND" | "DELETE" | "button" | "changed sample" => {
+                assert_refused(&answer, "stopped");
+                let timing = serde_json::json!(answer.skips);
+                assert_eq!(timing["stop_kind"], "canvas_changed");
+                assert_eq!(timing["stop_stage"], "canvas2");
+            }
+            "takeover" => assert_refused(&answer, "taken_over"),
+            "again" | "stop" => {
+                assert_refused(&answer, "stopped");
+                let timing = serde_json::json!(answer.skips);
+                assert_eq!(
+                    timing["stop_kind"],
+                    if case == "again" {
+                        "picture_watch"
+                    } else {
+                        "interrupted"
+                    }
+                );
+                assert_eq!(timing["stop_stage"], "canvas1");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device550_point_veto_records_only_the_first_branch() {
+    for kind in ["point_source", "point_app", "point_layout"] {
+        let (phone, folder, log) = on_canvas();
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        phone.at().during_arm = Some(Box::new(move |p| {
+            p.after_capture = Some(Box::new(move |p| {
+                p.during_front = Some(Box::new(move |p| match kind {
+                    "point_source" => p.front_log = None,
+                    "point_app" => log.changed(true),
+                    _ => log.changed(false),
+                }));
+            }));
+        }));
+        let answer = ask(&mut session, image_dismiss()).await;
+        assert_refused(&answer, "stopped");
+        assert_eq!(
+            serde_json::json!(answer.skips),
+            serde_json::json!({
+                "stop_kind": kind, "stop_stage": "pre_down"
+            })
+        );
+        assert!(phone.at().touches.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device550_used_picture_cannot_restart() {
+    let (phone, folder, log) = on_canvas();
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(ask(&mut session, dismiss()).await.outcome, Ending::Sent);
+    phone.at().during_arm = Some(Box::new(move |_| repeat_front(&log)));
+    let answer = ask(&mut session, image_dismiss()).await;
+    assert_eq!(answer.outcome, Ending::NotSent, "{answer:?}");
+    assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn device550_stopped_observation_names_the_foreground_check() {
+    use orchardhand::control::Fault;
+    for stage in ["front_before", "front_after"] {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        if stage == "front_before" {
+            phone.at().no_front = Some(Fault::ForegroundChanged);
+        } else {
+            phone.at().after_capture =
+                Some(Box::new(|p| p.no_front = Some(Fault::ForegroundChanged)));
+        }
+        let answer = ask(&mut session, Request::Screen).await;
+        assert_eq!(answer.outcome, Ending::Failed, "{answer:?}");
+        assert_eq!(answer.reason.unwrap().code, "stopped");
+        let timing = serde_json::json!(answer.skips);
+        assert_eq!(timing["stop_kind"], "front_epoch_deadline");
+        assert_eq!(timing["stop_stage"], stage);
+        assert!(phone.at().touches.is_empty());
     }
 }
 

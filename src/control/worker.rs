@@ -21,8 +21,9 @@ use super::{
     Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job,
     Key, KeyPress, KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS,
     Method, Moves, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT,
-    Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, Swipe, Tap, TapRead, TapsStop, Target,
-    Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed, VideoSkip, Wait,
+    Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, StopKind, StopStage, Swipe, Tap, TapRead,
+    TapsStop, Target, Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed, VideoSkip,
+    Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -593,6 +594,8 @@ pub(super) struct Worker<C: Connect> {
     keypad_contact: Option<layout::Contact>,
     // One AX check covers a run of points only until the listener reports a change.
     point_watch: Option<batch::TapEvents>,
+    stage: StopStage,
+    interruption: Option<(StopKind, StopStage)>,
     choice_watch: Option<ChoiceWatch>,
     /// A successful one-screen sequence may be followed by one result request.
     /// No tree or point is retained for it.
@@ -760,6 +763,8 @@ impl<C: Connect> Worker<C> {
             verify_point: false,
             keypad_contact: None,
             point_watch: None,
+            stage: StopStage::Request,
+            interruption: None,
             choice_watch: None,
             sequence_end: None,
             trust_events: false,
@@ -1303,6 +1308,25 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    fn interrupted(&mut self, kind: StopKind) -> Reason {
+        self.interruption.get_or_insert((kind, self.stage));
+        Reason::Interrupted
+    }
+
+    fn note_stop(&self, reason: &Reason) {
+        let Some(device) = &self.device else { return };
+        let kind = match reason {
+            Reason::Halted => StopKind::Halt,
+            Reason::StoppedBecause(_) => StopKind::Stop,
+            Reason::Interrupted if *self.closing.borrow() => StopKind::Closing,
+            Reason::Interrupted if self.unwanted().is_some() => StopKind::Stop,
+            Reason::Interrupted => StopKind::Interrupted,
+            _ => return,
+        };
+        let (kind, stage) = self.interruption.unwrap_or((kind, self.stage));
+        device.stopped(kind, stage);
+    }
+
     fn skip(&self, skip: CalculatorSkip) {
         if let Some(device) = &self.device {
             device.calculator_skip(skip);
@@ -1327,6 +1351,8 @@ impl<C: Connect> Worker<C> {
         );
         self.turn = Some(job.turn);
         self.deadline = Instant::now() + self.limits.action;
+        self.stage = StopStage::Request;
+        self.interruption = None;
         self.named = None;
         self.direction = None;
         if let Some(device) = &mut self.device {
@@ -1397,6 +1423,11 @@ impl<C: Connect> Worker<C> {
         }
         match job.ask {
             Ask::Front(sequence, tx) => {
+                self.stage = if self.reader.checking_picture() {
+                    StopStage::FrontAfter
+                } else {
+                    StopStage::FrontBefore
+                };
                 self.told = None;
                 let front = if self.news().is_some_and(|h| h.front == Front::Locked) {
                     self.button = None;
@@ -1436,7 +1467,10 @@ impl<C: Connect> Worker<C> {
                         }
                     }
                 }
-                let _ = tx.send(front.map_err(|e| self.why(e)));
+                let front = front
+                    .map_err(|e| self.why(e))
+                    .inspect_err(|e| self.note_stop(e));
+                let _ = tx.send(front);
             }
             Ask::FrontAndPower(tx) => {
                 let power = self.device.as_mut().map(Device::ask_power);
@@ -1528,23 +1562,31 @@ impl<C: Connect> Worker<C> {
                     .filter(|_| matches!(tree, Err(Unread::Refused(Reason::ScreenMoved))));
                 let _ = tx.send((tree, cover));
             }
-            Ask::Capture(front, tx) => {
+            Ask::Capture(front, compare, tx) => {
+                if let Some((_, stage)) = compare {
+                    self.stage = stage;
+                }
                 let image = match (self.may_show(), front) {
                     (Err(reason), _) => Err(reason),
                     (Ok(()), Some(front)) => self.picture_of(&front).await,
                     (Ok(()), None) => {
                         let wait = self.limits.capture;
                         let unseen = self.look_after;
-                        let result = timeout(wait, Box::pin(self.capture_request(wait)))
-                            .await
-                            .unwrap_or(Err(Reason::Phone(Fault::Slow)));
+                        let result = timeout(
+                            wait,
+                            Box::pin(self.capture_request(wait, compare.map(|(watch, _)| watch))),
+                        )
+                        .await
+                        .unwrap_or(Err(Reason::Phone(Fault::Slow)));
                         if result.is_err() {
                             self.unsee(unseen);
                         }
                         result
                     }
                 };
-                let image = image.map_err(|e| self.why(e));
+                let image = image
+                    .map_err(|e| self.why(e))
+                    .inspect_err(|e| self.note_stop(e));
                 read_screen = image.is_ok();
                 let _ = tx.send(image);
             }
@@ -1795,6 +1837,9 @@ impl<C: Connect> Worker<C> {
             };
             Report::new(outcome, Some(reason))
         });
+        if let Some(reason) = &report.reason {
+            self.note_stop(reason);
+        }
         if report.outcome != Outcome::NotSent {
             report.basis = self.basis;
         }
@@ -3057,10 +3102,18 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    fn check_picture_watch(&self) -> Result<(), Reason> {
+    fn check_picture_watch(&mut self) -> Result<(), Reason> {
         if let Some(watch) = self.named.and_then(|shot| shot.watch)
             && Some(watch) != self.picture_watch()
         {
+            if self
+                .device
+                .as_ref()
+                .and_then(Device::front_revision)
+                .is_some_and(|rev| rev.picture_watch().repeats_only(watch))
+            {
+                return Err(self.interrupted(StopKind::PictureWatch));
+            }
             return Err(Reason::MayBeCovered);
         }
         Ok(())
@@ -3092,6 +3145,18 @@ impl<C: Connect> Worker<C> {
         }
         self.watch_point();
         let tree = self.point_tree(canvas).await?;
+        // A repeat during AX cannot erase a conflicting direction or root.
+        if canvas
+            && let Some(raw) = &tree
+            && let Some(way) = raw.orientation
+            && way
+                != self
+                    .named
+                    .and_then(|p| p.way)
+                    .unwrap_or(Orientation::Portrait)
+        {
+            return Err(Reason::Landscape);
+        }
         // Do not extend the lifetime of the named picture while waiting for AX.
         self.uncovered(before)?;
         Ok(tree)
@@ -3267,7 +3332,7 @@ impl<C: Connect> Worker<C> {
                         {
                             self.skip(CalculatorSkip::Taps(TapsStop::Deadline));
                         }
-                        return Err(Reason::Interrupted);
+                        return Err(self.interrupted(StopKind::FrontEpochDeadline));
                     }
                     if let ForegroundCheck::Permit(question) = &mut check {
                         self.check_prepared_view()?;
@@ -3363,7 +3428,7 @@ impl<C: Connect> Worker<C> {
         // A still screen can outlive its listener. The previous reply
         // cannot establish the foreground on the replacement.
         if said.source != self.front_source() {
-            return Err(Reason::Interrupted);
+            return Err(self.interrupted(StopKind::ArmSource));
         }
         // That may have taken a while.
         if !self.is_enough(said, expect) {
@@ -3421,7 +3486,7 @@ impl<C: Connect> Worker<C> {
                     // A new question can accompany the first open. Replacing an
                     // existing listener breaks the evidence for this touch.
                     if (!is_new || source.is_some()) && source != self.front_source() {
-                        return Err(Reason::Interrupted);
+                        return Err(self.interrupted(StopKind::ArmSource));
                     }
                     if let Err(reason) = self.judge(front, expect) {
                         self.front = None;
@@ -3986,24 +4051,24 @@ impl<C: Connect> Worker<C> {
         before: &BeforeDown,
         latest: Option<&super::FrontRevision>,
     ) -> Result<(), Reason> {
-        let continuous = match (before.revision.as_ref(), latest) {
-            (Some(old), Some(now)) => {
-                old.epoch() == now.epoch()
-                    && old.gaps == now.gaps
-                    && old.doubts == now.doubts
-                    && now.different <= old.observed
-            }
+        let kind = match (before.revision.as_ref(), latest) {
+            (Some(old), Some(now)) if old.source != now.source => StopKind::PointSource,
+            (Some(old), Some(now)) if old.gaps != now.gaps => StopKind::Gap,
+            (Some(old), Some(now)) if old.doubts != now.doubts => StopKind::Doubt,
+            (Some(old), Some(now)) if now.different > old.observed => StopKind::Different,
+            (Some(old), Some(now)) if old.epoch() != now.epoch() => StopKind::DispatchEpoch,
+            (Some(_), Some(_)) => return Ok(()),
             (None, None) => match (
                 &before.legacy,
                 self.device.as_mut().and_then(Device::fronts),
             ) {
-                (None, None) => true,
-                (Some(old), Some(now)) => same_front(old, &now),
-                _ => false,
+                (None, None) => return Ok(()),
+                (Some(old), Some(now)) if same_front(old, &now) => return Ok(()),
+                _ => StopKind::DispatchEpoch,
             },
-            _ => false,
+            _ => StopKind::PointSource,
         };
-        continuous.then_some(()).ok_or(Reason::Interrupted)
+        Err(self.interrupted(kind))
     }
 
     fn check_down(&mut self, expect: &Expect, before: &BeforeDown) -> Result<(), Reason> {
@@ -4025,7 +4090,9 @@ impl<C: Connect> Worker<C> {
         self.check_layout()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
         if let Some(events) = &mut self.point_watch {
-            events.update(latest.as_ref())?;
+            events
+                .update_point(latest.as_ref())
+                .map_err(|kind| self.interrupted(kind))?;
         }
         if !self.touched && self.basis == Some(Basis::Capture) {
             self.check_picture_watch()?;
@@ -4064,7 +4131,14 @@ impl<C: Connect> Worker<C> {
                     asked.elapsed() <= self.limits.fresh && is_expected(front, expect)
                 })
         {
-            return Err(Reason::Interrupted);
+            let kind = if revision.needs_first_list() {
+                StopKind::FirstList
+            } else if revision.unclear {
+                StopKind::Unclear
+            } else {
+                StopKind::WrongFront
+            };
+            return Err(self.interrupted(kind));
         }
         Ok(())
     }
@@ -4077,6 +4151,7 @@ impl<C: Connect> Worker<C> {
         mut watched: Option<&mut Watched>,
         in_row: bool,
     ) -> Result<(), Reason> {
+        self.stage = StopStage::PreDown;
         let mut last = path[0].0;
         // The callbacks below can outlast a listener or an entire app switch.
         // Retain the local evidence without holding a watch borrow across them.
@@ -4095,7 +4170,9 @@ impl<C: Connect> Worker<C> {
         // or switch. The permit callback must see the new answer, and
         // check_down still vetoes listener changes through dispatch.
         if std::mem::take(&mut self.verify_point) {
+            self.stage = StopStage::FrontAfter;
             Box::pin(self.ask_for(expect)).await?;
+            self.stage = StopStage::PreDown;
         }
         self.permitted()?;
         if self.keypad_contact.is_some() {
@@ -4120,6 +4197,7 @@ impl<C: Connect> Worker<C> {
         let over = over(self.turn.clone(), self.closing.clone());
         let event = self.limits.event;
         let send = async {
+            self.stage = StopStage::Down;
             if deferred.load(Ordering::Relaxed) {
                 self.go_on()?;
                 self.has_permit()?;
@@ -4283,33 +4361,142 @@ impl<C: Connect> Worker<C> {
     /// `found` is where the target is on a screen read just now.
     async fn tap(
         &mut self,
-        tap: Tap,
+        mut tap: Tap,
         after: After,
         found: Option<(Screen, Mark)>,
         decision: Option<super::PictureDecision>,
     ) -> Result<Report, Reason> {
-        let expect = self.expected(tap.expect)?;
+        let expect = self.expected(tap.expect.take())?;
         check_press(tap.press)?;
         if let Some(decision) = &decision {
             let picture = self.named.as_mut().ok_or(Reason::MayBeCovered)?;
             picture.asked = picture.asked.min(decision.delivered_at);
         }
-        let mut canvas_only = decision.as_ref().is_some_and(|d| d.canvas.is_some());
-        // Before selecting a single point, a reconciled repeat of this
-        // app can qualify for a fresh canvas proof against the original
-        // pixels. Never forgive a change during the proof or during input.
-        if decision.is_some()
-            && tap.press == Press::Once
-            && self.tracks.batch.is_none()
-            && matches!(tap.target, Target::Point(_))
-            && matches!(expect, Expect::App(_))
-            && let Some(current) = self.picture_watch()
-            && let Some(picture) = &mut self.named
-            && picture.watch.is_some_and(|old| current.repeats_only(old))
+        let original = decision.as_ref().and_then(|d| d.unused_watch).filter(|_| {
+            tap.press == Press::Once
+                && self.tracks.batch.is_none()
+                && matches!(tap.target, Target::Point(_))
+                && matches!(expect, Expect::App(_))
+        });
+        let mut proof = decision.as_ref().map(rotation::CanvasProof::new);
+        let result = Box::pin(self.tap_attempt(&tap, &expect, after, found, proof.as_mut())).await;
+        let (Some(old), Some(mut proof), Some(decision)) = (original, proof, decision) else {
+            return result;
+        };
+        if !matches!(result, Err(Reason::Interrupted))
+            || self.touched
+            || !matches!(
+                self.interruption,
+                Some((
+                    StopKind::PointApp
+                        | StopKind::PictureWatch
+                        | StopKind::DispatchEpoch
+                        | StopKind::FrontEpochDeadline,
+                    _
+                ))
+            )
         {
-            picture.watch = Some(current);
-            canvas_only = true;
+            return result;
         }
+        // This is still the same job. Never reset its deadline, turn, halt,
+        // delivery time, direction pin or any indication of dispatched input.
+        self.reconcile_picture(&expect, old).await?;
+        self.point_watch = None;
+        self.prepared_direction = None;
+        self.verify_point = false;
+        self.basis = None;
+        self.interruption = None;
+        proof.restart(decision.original);
+        match Box::pin(self.tap_attempt(&tap, &expect, after, None, Some(&mut proof))).await {
+            Err(Reason::Moved | Reason::ScreenMoved) if !self.touched => {
+                Err(self.interrupted(StopKind::CanvasChanged))
+            }
+            Err(Reason::Landscape | Reason::OrientationUnknown) if !self.touched => {
+                Err(self.interrupted(StopKind::Direction))
+            }
+            result => result,
+        }
+    }
+
+    async fn reconcile_picture(
+        &mut self,
+        expect: &Expect,
+        old: super::PictureWatch,
+    ) -> Result<(), Reason> {
+        let picture = self.named.ok_or(Reason::MayBeCovered)?;
+        if picture.watch != Some(old) {
+            return Err(Reason::Interrupted);
+        }
+        let until = self.deadline.min(Instant::now() + self.limits.settle);
+        let front = expected_front(expect);
+        self.allowed(&front)?;
+        let current = loop {
+            self.go_on()?;
+            if picture.asked.elapsed() > self.limits.seen {
+                return Err(Reason::MayBeCovered);
+            }
+            let rev = self
+                .device
+                .as_ref()
+                .and_then(Device::front_revision)
+                .ok_or(Reason::Interrupted)?;
+            let now = rev.picture_watch();
+            if !now.single_repeat(old)
+                || rev.last.as_deref() != Some(&front)
+                || rev.unclear
+                || rev.provisional
+                || rev.needs_first_list()
+                || self.protected_seen
+            {
+                return Err(Reason::Interrupted);
+            }
+            // The duplicate explains the first veto. Report a new veto
+            // during reconciliation at the point where it actually occurs.
+            self.interruption = None;
+            self.stage = StopStage::FrontBefore;
+            let settled = match self.device.as_mut().and_then(Device::fronts) {
+                None => true,
+                Some(news) => {
+                    news.has_changed()
+                        .map_err(|_| self.interrupted(StopKind::Gap))?;
+                    let heard = news.borrow();
+                    let Some(heard) = &*heard else {
+                        return Err(self.interrupted(StopKind::FirstList));
+                    };
+                    self.judge(heard.front.clone(), expect)?;
+                    heard.moving_since.is_none()
+                }
+            };
+            if rev.screen.is_some() && settled {
+                break now;
+            }
+            if Instant::now() >= until {
+                return Err(self.interrupted(StopKind::FirstList));
+            }
+            self.hold(NOTICE).await?;
+        };
+        self.has_permit()?;
+        self.ask_for(expect).await?;
+        if self.picture_watch() != Some(current) {
+            return Err(self.interrupted(StopKind::PictureWatch));
+        }
+        self.named = Some(rotation::Picture {
+            watch: Some(current),
+            ..picture
+        });
+        Ok(())
+    }
+
+    async fn tap_attempt(
+        &mut self,
+        tap: &Tap,
+        expect: &Expect,
+        after: After,
+        found: Option<(Screen, Mark)>,
+        proof: Option<&mut rotation::CanvasProof>,
+    ) -> Result<Report, Reason> {
+        self.stage = StopStage::FrontBefore;
+        let canvas_only = proof.as_ref().is_some_and(|proof| proof.required);
         let (point, before) = match &tap.target {
             Target::Element(selector) => {
                 let (screen, mark) = match found {
@@ -4335,7 +4522,7 @@ impl<C: Connect> Worker<C> {
             }
         };
         let direct = matches!(point, TapPoint::Direct(_))
-            && decision.is_some()
+            && proof.is_some()
             && tap.press == Press::Once
             && self.tracks.batch.is_none()
             && self.named.is_some_and(|p| p.watch.is_some());
@@ -4344,12 +4531,20 @@ impl<C: Connect> Worker<C> {
         if !infer {
             self.point_direction(before.as_ref()).await?;
         }
+        if let Some(screen) = &before
+            && proof.is_some()
+        {
+            self.judge(screen.front.clone(), expect)?;
+        }
         self.uncovered(before.as_ref())?;
+        if canvas_only && self.basis != Some(Basis::Capture) {
+            return Err(Reason::Moved);
+        }
         if matches!(point, TapPoint::Direct(_)) {
             let watched_app =
                 direct && self.basis == Some(Basis::Capture) && matches!(expect, Expect::App(_));
             let tree = self
-                .check_point_cover(&expect, before.as_ref(), watched_app)
+                .check_point_cover(expect, before.as_ref(), watched_app)
                 .await?;
             infer |= watched_app
                 && self.direction == Some(Orientation::Portrait)
@@ -4363,20 +4558,22 @@ impl<C: Connect> Worker<C> {
                         .as_ref()
                         .is_none_or(|t| t.elements.is_empty() && t.size.is_none())
             {
-                verify_canvas = Some(self.check_canvas(&expect, tree.as_ref(), infer)?);
+                verify_canvas = Some(self.check_canvas(expect, tree.as_ref(), infer)?);
             } else if direct {
                 // Even a previously static canvas can change while arming.
-                verify_canvas = self.check_canvas(&expect, tree.as_ref(), false).ok();
+                verify_canvas = match self.check_canvas(expect, tree.as_ref(), false) {
+                    Err(Reason::Interrupted) => return Err(Reason::Interrupted),
+                    result => result.ok(),
+                };
             }
         }
-        self.get_ready(&expect, tap.press, None, None).await?;
+        self.stage = StopStage::Arm;
+        self.get_ready(expect, tap.press, None, None).await?;
         if let Some(no_bounds) = verify_canvas {
-            let decision = decision.ok_or(Reason::OrientationUnknown)?;
-            let baseline = decision.canvas.unwrap_or(decision.original);
-            Box::pin(self.confirm_canvas(&expect, point.point(), baseline, infer, no_bounds))
-                .await?;
+            let proof = proof.ok_or(Reason::OrientationUnknown)?;
+            Box::pin(self.confirm_canvas(expect, point.point(), proof, infer, no_bounds)).await?;
         }
-        self.press_at(&expect, point, tap.press, before.as_ref(), after, None)
+        self.press_at(expect, point, tap.press, before.as_ref(), after, None)
             .await
     }
 
@@ -5089,7 +5286,7 @@ impl<C: Connect> Worker<C> {
 
     fn check_prepared_view(&mut self) -> Result<(), Reason> {
         if self.prepared_view.is_some() && self.monitored() != self.prepared_view {
-            return Err(Reason::Interrupted);
+            return Err(self.interrupted(StopKind::PreparedView));
         }
         if let Some(button) = self.button.take() {
             if !self.can_repeat(&button) {

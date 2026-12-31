@@ -13,8 +13,8 @@ use tokio::time::Instant;
 use super::times::Observer;
 use crate::control::{
     Asking, Button, CalculatorSkip, Changes, Connect, Device, Fault, Fronts, Input, Launch,
-    Listing, Naming, Powering, Reading, Say, SkipReason, TapsStop, Touch, TreeReading, Turning,
-    UnclearKind, VideoSkip, watching::Film,
+    Listing, Naming, Powering, Reading, Say, SkipReason, StopKind, StopStage, TapsStop, Touch,
+    TreeReading, Turning, UnclearKind, VideoSkip, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -37,6 +37,10 @@ struct Done {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skips {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_kind: Option<StopKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_stage: Option<StopStage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_skip: Option<VideoSkip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,6 +367,14 @@ impl<D: Device> Device for Measured<D> {
 
     fn unclear(&self, kind: UnclearKind) {
         self.calls.skips().unclear_kind = Some(kind);
+    }
+
+    fn stopped(&self, kind: StopKind, stage: StopStage) {
+        let mut stats = self.calls.skips();
+        if stats.stop_kind.is_none() {
+            stats.stop_kind = Some(kind);
+            stats.stop_stage = Some(stage);
+        }
     }
 
     fn calculator_skip(&self, skip: CalculatorSkip) {
