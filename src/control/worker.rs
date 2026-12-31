@@ -2036,25 +2036,11 @@ impl<C: Connect> Worker<C> {
         self.check_sequence_end(&mut end, false)?;
         // The lift hold can expire just before the final decode. Pin this
         // result generation throughout the wait, never across a new layout.
-        if self.reader.managed
-            && end.view.is_some()
+        if end.view.is_some()
             && matches!(&end.expect, Expect::App(id) if id == crate::elements::CALCULATOR)
             && self.scene().is_some()
-            && !matches!(
-                self.device.as_ref().map(Device::tap_frame),
-                None | Some(crate::control::TapFrame::Unsupported)
-            )
         {
-            let until = Instant::now() + PICTURE_AFTER;
-            while Instant::now() < until
-                && (self.result_frame().is_none()
-                    || self.is_flickering() && self.stationary_mark().is_none())
-            {
-                self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
-                    .await
-                    .map_err(Unread::Refused)?;
-                self.check_sequence_end(&mut end, true)?;
-            }
+            Box::pin(self.settle_display(&mut end)).await?;
         }
         if let Some(display) = std::mem::replace(&mut end.display, Ok(None)).map_err(|e| *e)?
             && let Some(result) = Box::pin(self.read_display(&how, &mut end, *display)).await?
@@ -4650,6 +4636,14 @@ impl<C: Connect> Worker<C> {
             .trust_events
             .then(|| self.prepared_view.clone().or_else(|| self.monitored()))
             .flatten();
+        if self.trust_events
+            && matches!(&expect, Some(Expect::App(app)) if app == crate::elements::CALCULATOR)
+            && previous
+                .as_ref()
+                .is_some_and(|b| b.lost_result_view(&how, view.as_ref()))
+        {
+            return Err(Reason::Interrupted);
+        }
         if let Some(view) = &view {
             self.may_show()?;
             if let Some(expected) = &expect {
@@ -4676,10 +4670,10 @@ impl<C: Connect> Worker<C> {
                     && self.tracks.batch.is_none())
                 .then(|| button.result_clear())
                 .flatten();
+                let renew = (clear.is_some() && tap.wait == Wait::Seen && !button.renewed)
+                    .then(|| self.clear_evidence(&mut button.screen.tree, None))
+                    .flatten();
                 self.button = previous.take();
-                // Requesting a key frame breaks the continuous coverage
-                // that authorizes this repeat, even if it arrives at once.
-                let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
                 if let Some(mut contact) = clear {
                     self.get_ready(&expect, tap.press, None, None).await?;
                     let surface = self.device.as_ref().and_then(Device::input_surface);
@@ -4705,6 +4699,9 @@ impl<C: Connect> Worker<C> {
                 {
                     return Ok(report);
                 }
+                // Do not request a key frame or break the coverage that
+                // authorizes this contact.
+                let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
                 self.basis = Some(Basis::Tree);
                 let report = self
                     .press_at(
@@ -4716,6 +4713,11 @@ impl<C: Connect> Worker<C> {
                         before,
                     )
                     .await?;
+                if report.change == Change::Changed
+                    && let Some(clear) = renew
+                {
+                    self.renew_clear(clear, &how);
+                }
                 if self.tracks.batch.is_none() && self.requires_direct() {
                     self.last_button = Some((how.reader.clone(), view.front.clone(), place));
                 }
@@ -4916,6 +4918,7 @@ impl<C: Connect> Worker<C> {
                 {
                     Some(snapshot::Button {
                         clear_only: false,
+                        renewed: false,
                         stationary: false,
                         screen,
                         id: Some(picked.id.clone()),
@@ -6611,6 +6614,9 @@ impl<C: Connect> Worker<C> {
         let timing = learn
             .then(|| self.practice.opening(&app.app, &self.known_apps))
             .flatten();
+        if front == Front::Home && app.ready && app.app == crate::elements::CALCULATOR {
+            Box::pin(self.await_layout_origin()).await?;
+        }
         self.has_permit()?;
         gate.map_or(Ok(()), |gate| gate.last(&app).map_err(Reason::Refused))?;
         self.goes_out()?;

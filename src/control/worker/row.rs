@@ -123,10 +123,12 @@ impl<C: Connect> Worker<C> {
                 // The stream can settle before the first key frame or the
                 // listener's next heartbeat. Wait before both disk lookup
                 // and AX, without granting another launch interval.
-                let until = (replied + self.limits.settle).min(Instant::now() + PICTURE_AFTER);
+                let until = (replied + self.limits.settle)
+                    .min(self.deadline)
+                    .min(Instant::now() + Duration::from_millis(500));
                 while Instant::now() < until
-                    && self.scene().is_some()
-                    && self.calculator_frame().is_none()
+                    && (self.monitored().is_none()
+                        || self.scene().is_some() && self.calculator_frame().is_none())
                 {
                     self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                         .await?;
@@ -421,7 +423,7 @@ impl<C: Connect> Worker<C> {
                             && Some(view) == self.prepared_view.as_ref()
                     })
                     .and_then(|view| {
-                        self.display_from_pad(&mut shown.tree, read, &keys, view, &row.how)
+                        self.display_from_pad(&mut shown.tree, read, &keys, view, &row.how, None)
                     });
                 if sequence && display.is_none() && self.tracks.read_result {
                     self.skip(CalculatorSkip::Display(SkipReason::Monitor));

@@ -8,6 +8,7 @@ use crate::elements::{CALCULATOR, calculator_key};
 // quick handle scan with the remaining taps. No result text from this scan
 // is returned. Dropping a stopped row also cancels the reading.
 pub(super) struct Pending {
+    picture: Option<(crate::control::TapFrame, Changes)>,
     view: snapshot::View,
     began: Instant,
     how: Read,
@@ -123,7 +124,11 @@ fn numeric(value: &str) -> bool {
 }
 
 impl<C: Connect> Worker<C> {
-    pub(super) fn begin_display_scan(&mut self, reader: &str) -> Option<Box<Pending>> {
+    pub(super) fn begin_display_scan(
+        &mut self,
+        reader: &str,
+        picture: Option<(crate::control::TapFrame, Changes)>,
+    ) -> Option<Box<Pending>> {
         let view = self.monitored()?;
         if self.prepared_view.as_ref() != Some(&view)
             || self.screen_blocked()
@@ -136,6 +141,7 @@ impl<C: Connect> Worker<C> {
         let reading = self.start_reading(true).ok()?;
         let limit = self.limits.read;
         Some(Box::new(Pending {
+            picture,
             view,
             began,
             how: Read {
@@ -197,6 +203,7 @@ impl<C: Connect> Worker<C> {
             &keys,
             reading.view.clone(),
             &reading.how,
+            reading.picture.take(),
         );
         self.app_label = Some((reading.view.source, reading.view.app_changes, end.app_mark));
         Ok(display)
@@ -209,6 +216,7 @@ impl<C: Connect> Worker<C> {
         keys: &[tree::Element],
         view: snapshot::View,
         how: &Read,
+        picture: Option<(crate::control::TapFrame, Changes)>,
     ) -> Option<Box<Display>> {
         let Some(mut display) = Display::from_pad(tree, began, keys, view, how) else {
             let reason = match tree.elements.iter().find(|e| display_traits(e)) {
@@ -224,7 +232,7 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Display(reason));
             return None;
         };
-        display.clear = self.clear_evidence(tree);
+        display.clear = self.clear_evidence(tree, picture);
         if display.clear.is_none() {
             self.skip(CalculatorSkip::Ac(SkipReason::Keypad));
         }
@@ -267,6 +275,59 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
         Ok(front)
+    }
+
+    // Share one settling budget between the display and the result map.
+    // A motion-only stream has no decoded picture, but can still report a
+    // late highlight. Pin both the listener and the stream across the wait.
+    pub(super) async fn settle_display(&mut self, end: &mut SequenceEnd) -> Result<(), Unread> {
+        let display = matches!(end.display, Ok(Some(_)));
+        let decoded = self.reader.managed
+            && !matches!(
+                self.device.as_ref().map(Device::tap_frame),
+                None | Some(crate::control::TapFrame::Unsupported)
+            );
+        if !display && !decoded {
+            return Ok(());
+        }
+        let Some(stream) = self.device.as_mut().and_then(Device::changes) else {
+            return Ok(());
+        };
+        let budget = if display {
+            Duration::from_millis(500)
+        } else {
+            PICTURE_AFTER
+        };
+        let until = self.deadline.min(Instant::now() + budget);
+        loop {
+            if stream.has_changed().is_err()
+                || self
+                    .device
+                    .as_mut()
+                    .and_then(Device::changes)
+                    .is_none_or(|live| !stream.same_channel(&live))
+            {
+                return Err(Unread::Refused(Reason::ScreenMoved));
+            }
+            let still = stream.borrow().is_still;
+            if still
+                && (!decoded || self.result_frame().is_some())
+                && (!self.is_flickering() || self.stationary_mark().is_some())
+            {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                if display {
+                    self.skip(CalculatorSkip::Display(SkipReason::Moving));
+                    end.display = Ok(None);
+                }
+                return Ok(());
+            }
+            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                .await
+                .map_err(Unread::Refused)?;
+            self.check_sequence_end(end, true)?;
+        }
     }
 
     pub(super) async fn read_display(

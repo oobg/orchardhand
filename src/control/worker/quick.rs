@@ -84,6 +84,9 @@ impl<C: Connect> Worker<C> {
         let mut watch = None;
         let mut before = None;
         let mut result = Ok(());
+        let mut picture = (self.tracks.read_result && self.reader.state.layouts.hit())
+            .then(|| self.launch_picture())
+            .flatten();
         for step in first..end {
             result = self
                 .quick_tap(batch, (step, end), run, &mut watch, &mut before, report)
@@ -95,7 +98,7 @@ impl<C: Connect> Worker<C> {
                 && !batch.show
                 && let Step::TapRead { pick, .. } = &batch.steps[first]
             {
-                run.reading = self.begin_display_scan(pick.reader);
+                run.reading = self.begin_display_scan(pick.reader, picture.take());
             }
             if self.touched {
                 run.sent = true;
