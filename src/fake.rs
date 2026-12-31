@@ -499,7 +499,15 @@ impl Fake {
         let front = state.listener_front.clone().unwrap_or(front);
         let last = heard.borrow().clone().filter(|last| last.front == front);
         heard.send_modify(|slot| {
-            state.log.record(&front);
+            #[cfg(test)]
+            let cached = state.pending_keypad_list && state.listener_front.is_some();
+            #[cfg(not(test))]
+            let cached = false;
+            if cached {
+                state.log.record_cached(&front);
+            } else {
+                state.log.record(&front);
+            }
             #[cfg(test)]
             if state.keypad.is_some() && !state.pending_keypad_list {
                 state.log.reconciled();
@@ -776,17 +784,21 @@ impl Device for Fake {
                 let state = phone.state();
                 (state.is_preparing, state.preparations)
             };
+            // Two rounded sleeps would add a millisecond to odd list times.
+            let end = tokio::time::Instant::now() + pace.front;
             tokio::time::sleep(pace.front / 2).await;
             let front = phone.state().front.clone();
-            tokio::time::sleep(pace.front / 2).await;
+            tokio::time::sleep_until(end).await;
             let mut state = phone.state();
             #[cfg(test)]
             if matches!(front, Front::App(_))
                 && let Some(sample) = state.launch_samples.pop_front()
             {
                 // Mirror the direct process service's history during a launch.
-                if state.pending_keypad_list && sample == Ok(Front::Home) {
-                    state.log.answered(Some(&Front::Home));
+                if state.pending_keypad_list
+                    && let Ok(front) = &sample
+                {
+                    state.log.answered(Some(front));
                 }
                 return sample;
             }

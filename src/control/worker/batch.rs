@@ -73,6 +73,19 @@ impl TapEvents {
         self.watched_origin
     }
 
+    // A direct launch confirmation can precede the listener's first
+    // publication. The original Home is evidence for waiting only.
+    pub(super) fn waiting_at_home(&self, rev: &FrontRevision, expect: &Expect) -> bool {
+        !self.confirmed
+            && self.watched_origin
+            && self.origin == Some(Front::Home)
+            && self.source == Some(rev.source)
+            && !rev.unclear
+            && !rev.provisional
+            && rev.listener_at_home()
+            && self.covers_launch(rev, expect)
+    }
+
     pub(super) fn retry_home(&mut self, rev: &FrontRevision, expect: &Expect) -> bool {
         // A direct list can lag an arrival from either Home or a watched
         // app. No actual Home notification after arrival is covered here.
@@ -80,13 +93,15 @@ impl TapEvents {
             rev.transitions.back(),
             Some((_, crate::control::AppState::PendingHome { .. }))
         );
-        if self.confirmed
-            || (!pending && (rev.screen.is_some() || self.origin != Some(Front::Home)))
-        {
+        if self.confirmed {
             return false;
         }
-        self.retry_home_through = rev.foreground_events;
-        self.saw_arrival(rev, expect)
+        if pending {
+            self.retry_home_through = rev.foreground_events;
+        }
+        self.waiting_at_home(rev, expect)
+            || (pending || rev.screen.is_none() && self.origin == Some(Front::Home))
+                && self.saw_arrival(rev, expect)
     }
 
     /// Positive evidence only. A cached publication, a partial list or
@@ -159,7 +174,11 @@ impl TapEvents {
         let mut arrived = self.confirmed;
         for (at, state) in runs.range(start..) {
             match state {
-                AppState::Foreground(front) if is_expected(front, expect) => arrived = true,
+                AppState::Foreground(front) | AppState::DirectFromHome(front)
+                    if is_expected(front, expect) =>
+                {
+                    arrived = true;
+                }
                 // Only a Home launch can retry a direct list contradicting
                 // an already settled listener. A real return still vetoes it.
                 AppState::PendingHome { settled }
@@ -2378,6 +2397,46 @@ async fn a_direct_home_answer_before_the_first_list_cannot_hide_a_detour() {
             "home={from_home}, departure={departure}, via_home={via_home}"
         );
         device.release().await;
+    }
+}
+
+#[test]
+fn device554_home_retry_needs_an_unbroken_launch_history() {
+    use crate::control::FrontLog;
+    let expect = Expect::App("example.target".into());
+    for case in [
+        "starting",
+        "returned",
+        "detour",
+        "gap",
+        "notification",
+        "list",
+    ] {
+        let log = FrontLog::default();
+        log.record(&Front::Home);
+        log.reconciled();
+        let mut events = TapEvents::before_launch(Some(&log.revision()), Some(Front::Home));
+        log.app_state(Front::Home, false, false);
+        match case {
+            "returned" => log.record(&expected_front(&expect)),
+            "detour" => log.record(&Front::App("example.other".into())),
+            "gap" => log.changed(true),
+            "notification" => {
+                log.answered(Some(&expected_front(&expect)));
+                log.arrived(&expected_front(&expect));
+            }
+            "list" => log.answered(Some(&expected_front(&expect))),
+            _ => log.app_state(expected_front(&expect), false, false),
+        }
+        if case != "notification" {
+            log.record(&Front::Home);
+        }
+        log.answered(Some(&Front::Home));
+        assert_eq!(
+            events.retry_home(&log.revision(), &expect),
+            case == "starting",
+            "{case}"
+        );
     }
 }
 

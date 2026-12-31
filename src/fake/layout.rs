@@ -36,6 +36,181 @@ fn device553_slow_decoder_keeps_the_pad_display_and_clear() {
         .block_on(learn_from_video(burst));
 }
 
+// Direct confirmation completes during arming, before the listener has
+// published anything but Home. Keep the launch reply as the deadline anchor.
+fn delayed_home(phone: &Fake, launch: u32) {
+    stationary_pad(phone);
+    let mut state = phone.state();
+    state.list_faults.clear();
+    state.listener_front = Some(Front::Home);
+    state.launch_samples.extend([
+        Ok(Front::App(CALCULATOR.into())),
+        Err(Fault::ForegroundChanged),
+        Err(Fault::ForegroundChanged),
+        Ok(Front::Home),
+    ]);
+    let pace = state.pace.as_mut().unwrap();
+    pace.launch = launch * MS;
+    pace.ready = (145 - launch) * MS;
+    pace.front = 50 * MS;
+    let began = Instant::now();
+    let device = phone.clone();
+    tokio::spawn(async move {
+        let at = |ms| tokio::time::sleep_until(began + ms * MS);
+        at(launch - 1).await;
+        {
+            // A delayed heartbeat forces direct confirmation during arming.
+            let state = device.state();
+            state.log.app_state(Front::Home, false, false);
+            state
+                .heard
+                .as_ref()
+                .unwrap()
+                .send_modify(|h| h.as_mut().unwrap().asked -= 2000 * MS);
+        }
+        for (start, duration) in [(130, 782), (900, 532), (1400, 533), (1900, 250)] {
+            at(start).await;
+            device.state().pace.as_mut().unwrap().front = duration * MS;
+        }
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn device554_home_before_the_first_listener_arrival() {
+    let store = temporary();
+    for cold in [true, false] {
+        let (phone, control, calls) = setup(store.dir());
+        delayed_home(&phone, 73);
+        phone
+            .state()
+            .tree
+            .as_mut()
+            .unwrap()
+            .elements
+            .last_mut()
+            .unwrap()
+            .traits = Some((1 << 33) | (1 << 42));
+        let began = Instant::now();
+        let arrive = async {
+            sleep(2050 * MS).await;
+            phone.state().listener_front = None;
+            phone.tell();
+            phone.moves();
+        };
+        let (report, ()) = tokio::join!(control.taps_with_result(open_sum()), arrive);
+        let trace = calls.since(began);
+        assert_eq!(
+            report.done.len(),
+            11,
+            "{:?} {report:?} {trace:?}",
+            *calls.skips()
+        );
+        let lists: Vec<_> = trace
+            .iter()
+            .filter(|c| c.call == "app in front")
+            .map(|c| (c.at_ms, c.at_ms + c.ms))
+            .collect();
+        assert_eq!(
+            &lists[1..4],
+            &[(145, 927), (927, 1459), (1459, 1992)],
+            "{trace:?}"
+        );
+        assert_eq!(calls.skips().front_changed, Some(2));
+        assert_eq!(calls.skips().front_home, Some(1));
+        let scan = trace.iter().find(|c| c.call == "read elements").unwrap();
+        let tap = trace.iter().find(|c| c.call == "touch").unwrap();
+        assert!(scan.at_ms >= 2200 && tap.at_ms >= 2200);
+        assert_eq!(scan.at_ms < tap.at_ms, cold, "{trace:?}");
+        assert_eq!(
+            phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down "))
+                .count(),
+            10
+        );
+        assert!(
+            store.dir().join("fixed-layout.json").is_file(),
+            "{:?}",
+            *calls.skips()
+        );
+        result_and_seen_clear(&phone, &control, &calls, true).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device554_home_retry_cannot_hide_a_return_or_another_app() {
+    use crate::control::{Reason, TapsStop};
+    for case in ["returned", "persistent", "other", "protected"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        delayed_home(&phone, 62);
+        let mut batch = open_sum();
+        batch.keep_out.push("protected.app".into());
+        let began = Instant::now();
+        let expected = match case {
+            "returned" => {
+                let device = phone.clone();
+                tokio::spawn(async move {
+                    sleep(900 * MS).await;
+                    device.state().listener_front = None;
+                    device.tell();
+                    sleep(1000 * MS).await;
+                    device.state().listener_front = Some(Front::Home);
+                    device.tell();
+                });
+                1992
+            }
+            "persistent" => {
+                phone
+                    .state()
+                    .launch_samples
+                    .extend(std::iter::repeat_n(Ok(Front::Home), 8));
+                5062
+            }
+            _ => {
+                phone
+                    .state()
+                    .launch_samples
+                    .push_back(Ok(Front::App(format!("{case}.app"))));
+                2542
+            }
+        };
+        let report = control.tap_sequence(batch).await;
+        let trace = calls.since(began);
+        let reason = report
+            .stopped
+            .as_ref()
+            .and_then(|s| s.report.reason.as_ref());
+        match (case, reason) {
+            ("protected", Some(Reason::KeptOut(Front::App(id)))) if id == "protected.app" => {}
+            (
+                "other",
+                Some(Reason::WrongApp {
+                    actual: Front::App(id),
+                    ..
+                }),
+            ) if id == "other.app" => {}
+            (
+                "returned" | "persistent",
+                Some(Reason::WrongApp {
+                    actual: Front::Home,
+                    ..
+                }),
+            ) => {}
+            _ => panic!("{case}: {report:?} {trace:?}"),
+        }
+        assert_eq!(began.elapsed(), expected * MS, "{case}: {trace:?}");
+        assert_eq!(calls.skips().taps_stop, Some(TapsStop::Reconcile));
+        assert!(
+            !trace
+                .iter()
+                .any(|c| matches!(c.call.as_str(), "touch" | "read elements"))
+        );
+        assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn device553_home_list_after_listener_settled_during_launch() {
     let store = temporary();
