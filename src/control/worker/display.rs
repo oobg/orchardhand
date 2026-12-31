@@ -24,6 +24,7 @@ impl Drop for Pending {
 pub(super) struct Display {
     handle: Vec<u8>,
     clear: Option<snapshot::Clear>,
+    settled: Option<seen::FrameMark>,
     view: snapshot::View,
     how: Read,
     began: Instant,
@@ -80,6 +81,7 @@ impl Display {
         }
         Some(Self {
             clear: None,
+            settled: None,
             handle: display
                 .handle
                 .as_ref()
@@ -291,12 +293,22 @@ impl<C: Connect> Worker<C> {
             return Ok(());
         }
         let Some(stream) = self.device.as_mut().and_then(Device::changes) else {
+            if decoded && display {
+                self.skip(CalculatorSkip::Display(SkipReason::Moving));
+                end.display = Ok(None);
+            }
             return Ok(());
         };
-        // The motion detector can already report still while the equals
-        // key is fading. Share one deadline with the pixel comparison.
-        let budget = Duration::from_millis(650);
+        // A decoder draining queued pictures can trail the motion detector
+        // by more than the highlight interval. Wait for the actual picture,
+        // never extend the lifetime of a pre-lift frame or dated span.
+        let budget = if decoded && display {
+            PICTURE_CALM
+        } else {
+            Duration::from_millis(650)
+        };
         let until = self.deadline.min(Instant::now() + budget);
+        let mut first = None;
         loop {
             if stream.has_changed().is_err()
                 || self
@@ -307,10 +319,25 @@ impl<C: Connect> Worker<C> {
             {
                 return Err(Unread::Refused(Reason::ScreenMoved));
             }
-            let still = stream.borrow().is_still;
-            if still
-                && (!decoded || self.result_frame().is_some())
-                && (!self.is_flickering() || self.stationary_mark().is_some())
+            let scene = *stream.borrow();
+            // On a pulsing stream each complete picture can be younger
+            // than 150 ms forever. Require identical app pixels over that
+            // interval, or a single retained, fully decoded final picture.
+            let flicker = self.is_flickering();
+            let complete = flicker.then(|| self.completed_result()).flatten();
+            let stable = if let Some((mark, came)) = complete {
+                let sample = (scene, mark);
+                let (old, since) = first.get_or_insert((sample, came));
+                if *old != sample {
+                    (*old, *since) = (sample, came);
+                }
+                since.elapsed() >= Duration::from_millis(150)
+            } else {
+                first = None;
+                !flicker && (!decoded || self.result_frame().is_some())
+            };
+            if scene.is_still
+                && stable
                 && end
                     .display
                     .as_ref()
@@ -318,6 +345,9 @@ impl<C: Connect> Worker<C> {
                     .and_then(|candidate| candidate.as_ref()?.clear.as_ref())
                     .is_none_or(|clear| self.same_keypad(clear))
             {
+                if let Ok(Some(display)) = &mut end.display {
+                    display.settled = complete.map(|(mark, _)| mark);
+                }
                 return Ok(());
             }
             if Instant::now() >= until {
@@ -331,6 +361,15 @@ impl<C: Connect> Worker<C> {
                 .await
                 .map_err(Unread::Refused)?;
             self.check_sequence_end(end, true)?;
+        }
+    }
+
+    fn same_display(&mut self, settled: Option<seen::FrameMark>) -> bool {
+        match settled {
+            Some(before) => self
+                .completed_result()
+                .is_some_and(|(mark, _)| mark == before),
+            None => !self.is_flickering(),
         }
     }
 
@@ -357,8 +396,7 @@ impl<C: Connect> Worker<C> {
         }
         // The detector remembers earlier status-bar pulses. Only an
         // unchanged, fully decoded stationary app can supersede that history.
-        let stationary = self.is_flickering().then(|| self.stationary_mark());
-        if stationary == Some(None) {
+        if !self.same_display(display.settled) {
             self.skip(CalculatorSkip::Display(SkipReason::Moving));
             return Ok(None);
         }
@@ -394,11 +432,10 @@ impl<C: Connect> Worker<C> {
             (Some((old, stream)), Some((now, live))) => old == now && stream.same_channel(&live),
             _ => false,
         };
-        let changed = match stationary {
-            Some(before) => self.stationary_mark() != before,
-            None => self.is_flickering(),
-        };
-        if !still || changed || display.began.elapsed() > self.limits.seen {
+        if !still
+            || !self.same_display(display.settled)
+            || display.began.elapsed() > self.limits.seen
+        {
             self.skip(CalculatorSkip::Display(SkipReason::Moving));
             return Ok(None);
         }

@@ -159,6 +159,8 @@ struct State {
     #[cfg(test)]
     stationary: bool,
     #[cfg(test)]
+    pulsing: bool,
+    #[cfg(test)]
     decoding_until: Option<tokio::time::Instant>,
     #[cfg(test)]
     reel: Option<Box<crate::control::iphone::Reel>>,
@@ -263,6 +265,8 @@ impl Default for Fake {
             frozen_frame: None,
             #[cfg(test)]
             stationary: false,
+            #[cfg(test)]
+            pulsing: false,
             #[cfg(test)]
             decoding_until: None,
             #[cfg(test)]
@@ -1076,6 +1080,9 @@ impl Device for Fake {
     #[cfg(test)]
     fn stationary_frame(&self, came: tokio::time::Instant) -> bool {
         let state = self.state();
+        if state.pulsing {
+            return !state.without_changes && state.frozen_frame == Some(came);
+        }
         state.stationary
             && state
                 .reel

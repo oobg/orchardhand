@@ -61,8 +61,8 @@ pub(super) fn eligible(how: &Read) -> bool {
     how.quick && !how.is_part && !how.is_result && how.gone.is_empty()
 }
 
-/// Tree::new has already removed private text. Only retain its markers
-/// when the corresponding text is indeed absent.
+/// A redacted field still disqualifies the whole reading. Check before
+/// projecting a Calculator pad, since projection would erase the marker.
 fn public(tree: &Tree) -> Option<()> {
     if tree.repeats_withheld {
         return None;
@@ -72,12 +72,8 @@ fn public(tree: &Tree) -> Option<()> {
             || e.kind == tree::Kind::Key
                 && !crate::elements::calculator_key(tree, e)
                 && !crate::elements::calculator_extra(tree, e)
-            || e.value_status == tree::ValueStatus::Withheld && e.value.is_some()
-            || e.withheld.iter().any(|what| match *what {
-                "name" => e.name.is_some(),
-                "identifier" => e.identifier.is_some(),
-                _ => true,
-            })
+            || e.value_status == tree::ValueStatus::Withheld
+            || !e.withheld.is_empty()
         {
             return None;
         }
@@ -87,6 +83,31 @@ fn public(tree: &Tree) -> Option<()> {
 
 fn public_copy(tree: &mut Tree) -> Option<Tree> {
     public(tree)?;
+    Some(copy_without_handles(tree, false))
+}
+
+// Home widgets can have unknown traits. Preserve only their already
+// redacted presentation for repeated reads of a monitored Home screen.
+// A redacted presentation is never a candidate for input.
+fn screen_copy(tree: &mut Tree) -> Option<Tree> {
+    if tree.front != Some(Front::Home) {
+        return public_copy(tree);
+    }
+    if !tree.is_known_screen()
+        || tree.repeats_withheld
+        || tree.elements.iter().any(|e| {
+            e.kind.is_field()
+                || e.kind == tree::Kind::Key
+                || e.value_status == tree::ValueStatus::Withheld && e.value.is_some()
+                || e.withheld.iter().any(|what| match *what {
+                    "name" => e.name.is_some(),
+                    "identifier" => e.identifier.is_some(),
+                    _ => true,
+                })
+        })
+    {
+        return None;
+    }
     Some(copy_without_handles(tree, false))
 }
 
@@ -555,7 +576,7 @@ impl<C: Connect> Worker<C> {
             began,
             video,
             frame,
-            tree: public_copy(tree)?,
+            tree: screen_copy(tree)?,
         })
     }
 
@@ -642,6 +663,7 @@ impl<C: Connect> Worker<C> {
             .ax
             .take()
             .filter(Snapshot::delivered)
+            .filter(|screen| screen.view.front != Front::Home || public(&screen.tree).is_some())
             .map(|screen| Button {
                 screen,
                 clear_only: false,
@@ -893,7 +915,7 @@ fn a_withheld_pin_cannot_be_cached_under_another_label() {
         let app = Front::App("org.example.app".into());
         let mut clean = Tree::new(raw.clone(), true, Some(&app));
         assert_eq!(clean.elements[0].value_status, tree::ValueStatus::Withheld);
-        assert!(public_copy(&mut clean).is_some());
+        assert!(public_copy(&mut clean).is_none());
         for field in ["app", "bundle", "name", "identifier", "value"] {
             let mut raw = raw.clone();
             let mut front = app.clone();
@@ -905,14 +927,7 @@ fn a_withheld_pin_cannot_be_cached_under_another_label() {
                 _ => raw.elements[1].value = Some("Result 4702".into()),
             }
             let mut tree = Tree::new(raw, true, Some(&front));
-            if let Some(copy) = public_copy(&mut tree) {
-                let json = serde_json::to_string(&(&copy.app, &copy.elements)).unwrap();
-                assert!(
-                    !json.contains("4702") && !json.contains("4-7-0-2"),
-                    "{field}"
-                );
-                assert!(!matches!(copy.front, Some(Front::App(id)) if id.contains("4702")));
-            }
+            assert!(public_copy(&mut tree).is_none(), "{field}");
         }
     }
 }
@@ -939,7 +954,8 @@ fn a_marker_cannot_hide_private_text_or_a_device_handle_in_the_cache() {
     let mut tree = Tree::new(raw, true, Some(&Front::Home));
     assert_eq!(tree.elements[0].withheld, ["name", "identifier"]);
     assert_eq!(tree.elements[1].percent, Some(34.0));
-    let copy = public_copy(&mut tree).unwrap();
+    assert!(public_copy(&mut tree).is_none());
+    let copy = copy_without_handles(&mut tree, false);
     assert_eq!(tree.elements[0].handle.as_deref(), Some(&[1, 2, 3][..]));
     assert!(
         copy.elements
