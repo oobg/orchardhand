@@ -6,7 +6,7 @@
 
 use std::sync::{
     Arc, Mutex, PoisonError, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use tokio::{
@@ -48,8 +48,9 @@ pub struct VideoFrame {
 pub struct Film {
     events: Arc<Mutex<Events>>,
     frames: broadcast::Sender<VideoFrame>,
-    /// How many people ever began to watch. Each needs a key frame.
-    begun: Arc<watch::Sender<u64>>,
+    /// Key requests are sampled on every RTP packet. No receiver waits
+    /// for this generation, so reading it need not take a watch lock.
+    begun: Arc<AtomicU64>,
     fronts: Arc<Mutex<Option<Fronts>>>,
     wanted: Arc<watch::Sender<Wanted>>,
     /// Frames were left out, and what comes next needs them.
@@ -171,7 +172,7 @@ impl Film {
 
     /// Whoever watches needs another key frame.
     pub fn wants_key(&self) {
-        self.begun.send_modify(|begun| *begun += 1);
+        self.begun.fetch_add(1, Ordering::Release);
     }
 
     /// Whether the stream should be open for somebody who watches.
@@ -217,7 +218,7 @@ impl Film {
     }
 
     pub fn begun(&self) -> u64 {
-        *self.begun.borrow()
+        self.begun.load(Ordering::Acquire)
     }
 
     /// Leaves out what comes while the owner uses the iPhone, and then everything until

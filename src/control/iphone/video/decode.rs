@@ -24,6 +24,7 @@ pub(in crate::control::iphone) type Current = watch::Receiver<Option<watch::Rece
 pub(super) struct Decode {
     current: watch::Sender<Option<watch::Receiver<TapFrame>>>,
     queue: Option<mpsc::Sender<Sample>>,
+    suspended: Option<watch::Receiver<TapFrame>>,
 }
 
 impl Decode {
@@ -31,10 +32,29 @@ impl Decode {
         self.current.subscribe()
     }
 
+    // Keep the decoder's references during reordering, but never let
+    // a tap observe the previous picture through an outstanding hole.
+    pub(super) fn suspend(&mut self) {
+        if self.suspended.is_none() && self.queue.is_some() {
+            self.suspended = self.current.send_replace(None);
+        }
+    }
+
+    pub(super) fn resume(&mut self) {
+        if let Some(latest) = self.suspended.take() {
+            self.current.send_replace(Some(latest));
+        }
+    }
+
     pub(super) fn reset(&mut self) {
+        self.suspended = None;
         if self.queue.take().is_some() {
             self.current.send_replace(None);
         }
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.queue.as_ref().is_some_and(mpsc::Sender::is_closed)
     }
 
     pub(super) fn offer(
@@ -43,7 +63,7 @@ impl Decode {
         began: Instant,
         marked: bool,
     ) -> Result<(), VideoSkip> {
-        let failed = self.queue.as_ref().is_some_and(mpsc::Sender::is_closed);
+        let failed = self.failed();
         if failed {
             self.reset();
         }

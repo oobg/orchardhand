@@ -1621,12 +1621,15 @@ impl Device for IPhone {
 
     fn tap_observer(&self) -> Option<super::TapObserver> {
         let stream = self.stream.as_ref()?;
-        let mut current = stream.frames.clone();
-        let frames = current.borrow_and_update().clone()?;
+        let current = stream.frames.clone();
+        let frames = current.borrow().clone()?;
         let log = self.front.listener.as_ref()?.log.clone();
         let film = self.film.clone();
         Some(Box::new(move || {
-            if current.has_changed().ok()? || film.is_paused() {
+            // Fragment assembly may briefly hide this decoder. A real
+            // reset always creates a different channel, even on an IDR.
+            current.has_changed().ok()?;
+            if film.is_paused() || !current.borrow().as_ref()?.same_channel(&frames) {
                 return None;
             }
             frames.has_changed().ok()?;
@@ -1637,8 +1640,11 @@ impl Device for IPhone {
     fn needs_tap_frame(&self) -> bool {
         !self.film.is_paused()
             && self.stream.as_ref().is_some_and(|stream| {
-                // A running decoder may already be working on its first picture.
-                stream.is_live() && stream.frames.borrow().is_none()
+                // A running decoder may be working on its first picture
+                // or briefly hidden while assembling a fragmented one.
+                stream.is_live()
+                    && stream.reception.borrow().skip.is_some()
+                    && stream.frames.borrow().is_none()
             })
     }
 
@@ -1792,43 +1798,52 @@ impl LiveStream {
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
             reel.requested = Some(requested);
+            let mut video_port = None;
+            let mut tick = tokio::time::interval(video::OVERTAKEN / 4);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tokio::select! {
-                    // Also ends when the phone that owns this is dropped.
+                let packet = tokio::select! {
                     _ = &mut stopped => break,
-                    packet = stream.next() => {
-                        let Some(packet) = packet else { return };
-                        let now = Instant::now();
-                        let mut reply = None;
-                        let mut reception = *seen.borrow();
-                        if let media::Packet::Video { data, port } = packet {
-                            let scene = motion.take(&data, now);
-                            // Before the scene, which counts for less then.
-                            flickers.store(motion.is_flickering(), Ordering::Release);
-                            if let Some(scene) = scene {
-                                changed.send_replace(scene);
-                            }
-                            let may_ask = quiet.borrow().may_ask(now);
-                            if let Some(request) = reel.take(&data, now, may_ask) {
-                                if let Some(scene) = motion.asks_for_key(now) {
-                                    changed.send_replace(scene);
-                                }
-                                reply = Some((port, request));
-                            }
-                        }
-                        if let Some(last) = reel.last_rtp {
-                            reception.video_packet = last;
-                        }
-                        reception.skip = reel.skip;
-                        reception.marked = reel.stationary();
-                        reception.video = motion.video_span;
-                        reception.dated = reel.dated;
-                        seen.send_replace(reception);
-                        if let Some((port, request)) = reply {
-                            stream.answer(port, request).await;
-                        }
+                    packet = stream.next() => match packet {
+                        None => return,
+                        Some(media::Packet::Audio) => continue,
+                        Some(media::Packet::Video { data, port }) => Some((data, port)),
+                    },
+                    _ = tick.tick() => None,
+                };
+                let now = Instant::now();
+                let may_ask = quiet.borrow().may_ask(now);
+                let request = if let Some((data, port)) = packet {
+                    let scene = motion.take(&data, now);
+                    // Before the scene, which counts for less then.
+                    flickers.store(motion.is_flickering(), Ordering::Release);
+                    if let Some(scene) = scene {
+                        changed.send_replace(scene);
                     }
+                    let before = reel.last_rtp;
+                    let request = reel.take(&data, now, may_ask);
+                    if reel.last_rtp != before {
+                        video_port = Some(port);
+                    }
+                    request
+                } else {
+                    reel.tick(now, may_ask)
+                };
+                if let (Some(request), Some(port)) = (request, video_port) {
+                    if let Some(scene) = motion.asks_for_key(now) {
+                        changed.send_replace(scene);
+                    }
+                    stream.answer(port, request);
                 }
+                let mut reception = *seen.borrow();
+                if let Some(last) = reel.last_rtp {
+                    reception.video_packet = last;
+                }
+                reception.skip = reel.skip;
+                reception.marked = reel.stationary();
+                reception.video = motion.video_span;
+                reception.dated = reel.dated;
+                seen.send_replace(reception);
             }
             let _ = timeout(STREAM_ENDS, stream.stop()).await;
         });

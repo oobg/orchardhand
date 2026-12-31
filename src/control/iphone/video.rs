@@ -136,10 +136,10 @@ impl Reel {
                 if let Some(old) = self.reported.replace(report.sent)
                     && let Some(reason) = report.sent.missing_since(old, received)
                 {
-                    self.dated = None;
                     self.frame = None;
-                    // Keep the sequence history so replayed packets cannot
-                    // restore the picture that was just invalidated.
+                    // Keep the high-water mark, but never release a queued
+                    // key from the disputed interval after this report.
+                    self.order.discard_pending();
                     self.breaks();
                     self.skip = Some(reason);
                 }
@@ -147,20 +147,36 @@ impl Reel {
                 if self.clock.span.is_zero() {
                     self.dated = None;
                 }
+                if self.wants_key && may_ask {
+                    return self.tick(now, true);
+                }
             }
             return None;
         }
-        let Some(packet) = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO) else {
+        let Some(packet) = RtpPacket::parse(datagram) else {
             self.marked = None;
             return None;
         };
+        if packet.payload_type != VIDEO {
+            return None;
+        }
+        let padding = packet.padding && packet.payload.is_empty();
+        let expired = self
+            .last_rtp
+            .is_some_and(|last| now.duration_since(last) >= super::STREAM_TIMEOUT);
+        // One negotiated video source. An unrelated SSRC must not
+        // replace its sequence history, parameters or SR baseline.
+        if (self.sender.is_some_and(|s| s != packet.ssrc) && !expired)
+            || padding && (expired || self.sender.is_none())
+        {
+            return None;
+        }
         // Classify before updating the deadline, sender clock or counters.
         let number = if self.sender == Some(packet.ssrc) {
             match self.order.arrival(packet.sequence_number) {
                 Arrival::New(number) => number,
                 Arrival::Duplicate => return None,
                 Arrival::Discontinuous => {
-                    self.dated = None;
                     self.starts_anew();
                     return if may_ask {
                         self.request(packet.ssrc, now)
@@ -172,22 +188,24 @@ impl Reel {
         } else {
             i64::from(packet.sequence_number)
         };
-        let expired = self
-            .last_rtp
-            .replace(now)
-            .is_some_and(|last| now.duration_since(last) >= super::STREAM_TIMEOUT);
+        if !padding {
+            self.last_rtp = Some(now);
+        }
         if self.sender.replace(packet.ssrc) != Some(packet.ssrc) || expired {
             self.reported = None;
             self.received = RtpCounts::default();
             self.clock = Clock::default();
-            self.dated = None;
             self.parameters = Parameters::default();
             self.starts_anew();
             self.skip = Some(VideoSkip::NoKeyframe);
             // The first frame may already carry everything we need.
             self.wants_key = self.film.is_watched();
         }
-        let made = self.clock.made(packet.timestamp, now);
+        let made = if padding {
+            None
+        } else {
+            self.clock.made(packet.timestamp, now)
+        };
         self.dated = made.and_then(|estimate| {
             let end = self.clock.through(self.requested?, packet.timestamp)?;
             if end > estimate {
@@ -199,26 +217,32 @@ impl Reel {
                 .map_or(now, |(at, _)| at);
             Some((since, end))
         });
-        // Also when the frame around them is not whole, like the very first one. They may
-        // come only once.
-        self.parameters.note(packet.payload);
         if self.film.is_paused() || self.decoder.is_none() && !self.film.is_watched() {
+            // The parameters may come only once, before anyone watches.
+            self.parameters.note(packet.payload);
             self.starts_anew();
             self.wants_key = false;
             return None;
         }
-        let begun = self.film.begun();
-        if begun != self.begun {
-            (self.begun, self.wants_key, self.asked) = (begun, true, None);
-        }
+        self.check_viewers();
         let piece = Piece {
-            marker: datagram[1] & 0x80 != 0,
+            marker: packet.marker,
+            padding,
             timestamp: packet.timestamp,
             made,
             came: now,
             payload: packet.payload,
         };
-        if number == *self.order.next.get_or_insert(number) {
+        // At startup a fragment may overtake the very first VPS. Until
+        // a boundary arrives, keep both sides of the first sequence number.
+        if self.order.next.is_none() && (self.decoder.is_none() || begins_sequence(packet.payload))
+        {
+            self.order.next = Some(number);
+            if !self.order.early.is_empty() {
+                self.order.early = self.order.early.split_off(&number);
+            }
+        }
+        if self.order.next == Some(number) {
             self.order.advance(number, now);
             self.add(piece);
         } else {
@@ -228,6 +252,7 @@ impl Reel {
                 Piece {
                     payload: piece.payload.to_vec(),
                     marker: piece.marker,
+                    padding,
                     timestamp: piece.timestamp,
                     made: piece.made,
                     came: piece.came,
@@ -241,10 +266,54 @@ impl Reel {
             .received
             .octets
             .wrapping_add(packet.payload.len() as u32);
+        self.drain(now);
+        if may_ask {
+            self.request(packet.ssrc, now)
+        } else {
+            None
+        }
+    }
+
+    fn check_viewers(&mut self) {
+        let begun = self.film.begun();
+        if begun != self.begun {
+            (self.begun, self.wants_key, self.asked) = (begun, true, None);
+        }
+    }
+
+    // A stopped display may send no more video to drive the reorder
+    // deadline or a key request deferred during input.
+    pub(super) fn tick(&mut self, now: Instant, may_ask: bool) -> Option<Vec<u8>> {
+        let sender = self.sender?;
+        if self.film.is_paused() || now.duration_since(self.last_rtp?) >= super::STREAM_TIMEOUT {
+            return None;
+        }
+        self.drain(now);
+        if self.order.missing.is_none()
+            && self
+                .frame
+                .as_ref()
+                .is_some_and(|f| now >= f.came + OVERTAKEN)
+        {
+            self.frame = None;
+            self.breaks();
+        }
+        if self.decoder.as_ref().is_some_and(decode::Decode::failed) {
+            self.breaks();
+            self.skip = Some(VideoSkip::DecodeError);
+        }
+        self.check_viewers();
+        if may_ask {
+            self.request(sender, now)
+        } else {
+            None
+        }
+    }
+
+    fn drain(&mut self, now: Instant) {
         while let Some(next) = self.order.next(now) {
             match next {
                 Next::Lost => {
-                    self.dated = None;
                     self.breaks();
                     self.frame = None;
                 }
@@ -256,10 +325,17 @@ impl Reel {
         if self.order.missing.is_some() || self.is_broken {
             self.dated = None;
         }
-        if may_ask {
-            self.request(packet.ssrc, now)
-        } else {
-            None
+        if let Some(decoder) = &mut self.decoder {
+            if self.order.missing.is_some()
+                || self
+                    .frame
+                    .as_ref()
+                    .is_some_and(|f| !f.is_whole || f.open.is_some())
+            {
+                decoder.suspend();
+            } else {
+                decoder.resume();
+            }
         }
     }
 
@@ -270,6 +346,10 @@ impl Reel {
     }
 
     fn breaks(&mut self) {
+        self.dated = None;
+        if !self.is_broken {
+            self.asked = None;
+        }
         self.skip = Some(VideoSkip::PacketGap);
         if let Some(decoder) = &mut self.decoder {
             decoder.reset();
@@ -280,6 +360,12 @@ impl Reel {
     }
 
     fn add(&mut self, piece: Piece<impl AsRef<[u8]>>) {
+        // Padding consumes a sequence number and counts in SR, but is
+        // never a media boundary or evidence of a live picture.
+        if piece.padding {
+            return;
+        }
+        self.parameters.note(piece.payload.as_ref());
         let is_new = |frame: &Frame| frame.timestamp != piece.timestamp;
         if self.frame.as_ref().is_none_or(is_new) {
             // The first packet saved at stream startup can itself begin
@@ -299,6 +385,7 @@ impl Reel {
                 data: Vec::new(),
                 parameters: Vec::new(),
                 key: false,
+                idr: false,
                 open: None,
                 bytes: 0,
             });
@@ -325,7 +412,6 @@ impl Reel {
 
     fn finish(&mut self, frame: Frame, marked: bool) {
         if !frame.is_whole || frame.open.is_some() {
-            self.dated = None;
             self.breaks();
             return;
         }
@@ -333,7 +419,9 @@ impl Reel {
             self.parameters.keep(&frame.data[range.clone()]);
         }
         let is_key = frame.key;
-        if self.is_broken && !is_key {
+        // A random-access picture may still have leading pictures.
+        // A fresh tap decoder must start at an IDR after losing references.
+        if self.is_broken && (!is_key || self.decoder.is_some() && !frame.idr) {
             self.wants_key = true;
             return;
         }
@@ -613,6 +701,7 @@ struct Frame {
     data: Vec<u8>,
     parameters: Vec<std::ops::Range<usize>>,
     key: bool,
+    idr: bool,
     /// A unit that came in pieces so far.
     open: Option<usize>,
     bytes: usize,
@@ -632,6 +721,7 @@ impl Frame {
             self.parameters.push(start..self.data.len());
         } else if let Some(&first) = unit.first() {
             self.key |= (16..=23).contains(&kind_of(first));
+            self.idr |= matches!(kind_of(first), 19 | 20);
         }
     }
 
@@ -692,6 +782,10 @@ impl Frame {
             }
             PIECE => {
                 let (&[first, second, about], data) = payload.split_first_chunk()?;
+                if data.is_empty() || about & 0xc0 == 0xc0 || about & 63 >= SEVERAL {
+                    return None;
+                }
+                let header = [first & 0x81 | (about & 0x3f) << 1, second];
                 if about & 0x80 != 0 {
                     if self.open.is_some() {
                         return None;
@@ -699,10 +793,12 @@ impl Frame {
                     // The header of the whole unit, with its own type.
                     self.data.extend(START);
                     self.open = Some(self.data.len());
-                    self.data
-                        .extend([first & 0x81 | (about & 0x3f) << 1, second]);
+                    self.data.extend(header);
                 }
                 let start = self.open?;
+                if self.data[start..start + 2] != header {
+                    return None;
+                }
                 self.data.extend_from_slice(data);
                 if about & 0x40 != 0 {
                     self.open = None;
@@ -719,6 +815,7 @@ impl Frame {
 
 struct Piece<T = Vec<u8>> {
     marker: bool,
+    padding: bool,
     timestamp: u32,
     made: Option<Instant>,
     came: Instant,
@@ -748,16 +845,34 @@ enum Arrival {
 
 impl Order {
     fn arrival(&self, number: u16) -> Arrival {
-        let next = self.next.unwrap_or_else(|| i64::from(number));
+        if let Some(next) = self.next
+            && next as u16 == number
+        {
+            return Arrival::New(next);
+        }
+        let next = self
+            .next
+            .or_else(|| self.early.first_key_value().map(|(&n, _)| n))
+            .unwrap_or_else(|| i64::from(number));
         let ahead = number.wrapping_sub(next as u16).cast_signed();
         let index = next + i64::from(ahead);
         if usize::from(ahead.unsigned_abs()) > MOST_PACKETS {
             Arrival::Discontinuous
-        } else if ahead < 0 || self.early.contains_key(&index) {
+        } else if ahead < 0 && self.next.is_some() || self.early.contains_key(&index) {
             Arrival::Duplicate
+        } else if self.early.len() >= MOST_PACKETS {
+            Arrival::Discontinuous
         } else {
             Arrival::New(index)
         }
+    }
+
+    fn discard_pending(&mut self) {
+        if let Some((&last, _)) = self.early.last_key_value() {
+            self.next = Some(last + 1);
+        }
+        self.early.clear();
+        self.missing = None;
     }
 
     fn advance(&mut self, number: i64, now: Instant) {
@@ -767,16 +882,18 @@ impl Order {
     }
 
     fn next(&mut self, now: Instant) -> Option<Next> {
-        let next = self.next.as_mut()?;
-        if let Some(piece) = self.early.remove(next) {
-            let number = *next;
-            self.advance(number, now);
+        let since = self.missing?;
+        let (&first, piece) = self.early.first_key_value()?;
+        if self.next == Some(first) {
+            let (_, piece) = self.early.pop_first()?;
+            self.advance(first, now);
             return Some(Next::Piece(piece));
         }
-        if now < self.missing? + OVERTAKEN {
+        // Draining a different hole must not restart this packet's wait.
+        if now < since.min(piece.came) + OVERTAKEN {
             return None;
         }
-        *next = *self.early.first_key_value()?.0;
+        self.next = Some(first);
         Some(Next::Lost)
     }
 }
@@ -864,6 +981,39 @@ mod tests {
             octets
         }
 
+        // A genuine IDR, with HEVC filler data for a > 256 KiB burst.
+        fn burst(&mut self) {
+            let data = include_bytes!("../../serve/view/pretend-light.h265");
+            let units = rusty_h265::nal::split_annex_b(data);
+            let (idr, prefix) = units.split_last().unwrap();
+            let mut packets: Vec<_> = prefix.iter().map(|u| self.packet(u)).collect();
+            let mut filler = vec![0xff; 256 * 1024];
+            filler[..2].copy_from_slice(&[38 << 1, 1]);
+            *filler.last_mut().unwrap() = 0x80;
+            let mut padding = self.packet(&[0, 2]);
+            padding[0] |= 0x20;
+            packets.push(padding);
+            for unit in [filler.as_slice(), *idr] {
+                let mut fragments = unit[2..].chunks(1197).peekable();
+                let mut start = 128;
+                while let Some(bytes) = fragments.next() {
+                    let end = if fragments.peek().is_none() { 64 } else { 0 };
+                    let mut fu = vec![PIECE << 1, 1, start | end | kind_of(unit[0])];
+                    fu.extend(bytes);
+                    packets.push(self.packet(&fu));
+                    start = 0;
+                }
+            }
+            packets.last_mut().unwrap()[1] |= 128;
+            for group in packets.chunks(32) {
+                self.arrives(&[0x80, 201, 0, 1, 0, 0, 0, 5]);
+                self.arrives(group.last().unwrap());
+                for packet in group.iter().rev() {
+                    self.arrives(packet);
+                }
+            }
+        }
+
         fn plain(&mut self, mark: u8) {
             self.sends(&[PLAIN << 1, 1, mark]);
             self.next_frame();
@@ -886,6 +1036,66 @@ mod tests {
     }
 
     impl Reel {
+        pub(crate) fn incomplete_key(came: Instant) -> Self {
+            let (mut phone, _) = Phone::new();
+            phone.now = came;
+            let current = phone.reel.for_taps();
+            phone.marked_key();
+            phone.next_frame();
+            phone.sends(&[PIECE << 1, 1, 128 | KEY, 1]);
+            let _lost = phone.packet(&[PIECE << 1, 1, KEY, 2]);
+            let mut end = phone.packet(&[PIECE << 1, 1, 64 | KEY, 3]);
+            end[1] |= 128;
+            phone.arrives(&end);
+            assert!(current.borrow().is_none());
+            // No more packets. Even a quiet input must invalidate the
+            // chain on time, then ask once when it is allowed to.
+            let due = phone.now + OVERTAKEN;
+            assert!(phone.reel.tick(due, false).is_none());
+            assert_eq!(phone.reel.skip, Some(VideoSkip::PacketGap));
+            assert!(phone.reel.tick(due, true).is_some());
+            assert!(phone.reel.tick(due, true).is_none());
+            phone.now = due;
+            for _ in 0..4 {
+                phone.plain(7);
+            }
+            assert!(current.borrow().is_none());
+            assert!(phone.reel.stationary().is_none());
+            phone.reel
+        }
+
+        pub(crate) async fn recovered_burst() -> Result<crate::control::TapFrame, VideoSkip> {
+            use crate::control::TapFrame;
+            let (mut phone, _) = Phone::new();
+            let current = phone.reel.for_taps();
+            phone.marked_key();
+            phone.next_frame();
+            phone.sends(&[PIECE << 1, 1, 128 | PLAIN, 1]);
+            let _lost = phone.packet(&[PIECE << 1, 1, PLAIN, 2]);
+            let mut end = phone.packet(&[PIECE << 1, 1, 64 | PLAIN, 3]);
+            end[1] |= 128;
+            phone.arrives(&end);
+            phone.now += OVERTAKEN;
+            phone.next_frame();
+            phone.plain(1);
+            assert!(current.borrow().is_none());
+            assert_eq!(phone.asked, 1);
+            phone.burst();
+            if let Some(reason) = phone.reel.skip {
+                return Err(reason);
+            }
+            let mut frames = current.borrow().clone().unwrap();
+            let next = frames.wait_for(|v| matches!(v, TapFrame::Current { .. }));
+            let frame = tokio::time::timeout(Duration::from_secs(5), next)
+                .await
+                .unwrap()
+                .unwrap()
+                .clone();
+            assert!(matches!(&frame, TapFrame::Current { came, .. } if *came == phone.now));
+            assert_eq!(phone.reel.stationary(), Some(phone.now));
+            Ok(frame)
+        }
+
         // Feed the same packet parser used for the phone to the keypad tests.
         pub(crate) fn still_key(came: Instant) -> Self {
             let (mut phone, film) = Phone::new();
@@ -947,6 +1157,123 @@ mod tests {
             packet.extend(bytes.to_be_bytes());
             self.take(&packet, Instant::now(), false);
         }
+    }
+
+    #[tokio::test]
+    async fn burst_at_startup_can_overtake_the_first_parameter_sets() {
+        let (mut phone, _) = Phone::new();
+        let current = phone.reel.for_taps();
+        phone.burst();
+        assert!(current.borrow().is_some());
+        assert_eq!(phone.reel.stationary(), Some(phone.now));
+        assert_eq!(phone.reel.skip, None);
+        assert_eq!(phone.asked, 0);
+    }
+
+    #[tokio::test]
+    async fn burst_noise_preserves_the_sender_deadline_and_both_rtcp_counters() {
+        let (mut phone, _) = Phone::new();
+        let current = phone.reel.for_taps();
+        phone.marked_key();
+        let first = phone.now;
+        phone.reel.sender_report(0, 100, 200);
+        phone.next_frame();
+        let mut other = phone.packet(&[PLAIN << 1, 1, 5]);
+        other[11] = 6;
+        phone.arrives(&other);
+        other[11] = 5;
+        other[1] = VIDEO + 1;
+        phone.arrives(&other);
+        phone.number = phone.number.wrapping_sub(1);
+        let mut pad = phone.packet(&[0, 2]);
+        pad[0] |= 0x20;
+        pad[1] |= 0x80;
+        phone.arrives(&pad);
+        phone.arrives(&pad);
+        phone.reel.sender_report(1, 101, 200);
+        assert_eq!(phone.reel.stationary(), Some(first));
+        assert_eq!(phone.reel.last_rtp, Some(first));
+        assert!(current.borrow().is_some());
+        phone.reel.sender_report(2, 102, 200);
+        assert_eq!(phone.reel.skip, Some(VideoSkip::RtcpPackets));
+        assert!(current.borrow().is_none());
+    }
+
+    #[tokio::test]
+    async fn burst_reordering_keeps_the_decoder_but_a_loss_replaces_it() {
+        let (mut phone, _) = Phone::new();
+        let current = phone.reel.for_taps();
+        phone.marked_key();
+        let original = current.borrow().clone().unwrap();
+        phone.next_frame();
+        let mut pad = phone.packet(&[1]);
+        pad[0] |= 0x20;
+        phone.marked_key();
+        assert!(current.borrow().is_none());
+        phone.arrives(&pad);
+        assert!(current.borrow().as_ref().unwrap().same_channel(&original));
+        assert_eq!(phone.asked, 0);
+        phone.next_frame();
+        let _lost = phone.packet(&[PLAIN << 1, 1, 2]);
+        phone.next_frame();
+        phone.marked_key();
+        assert!(current.borrow().is_none());
+        phone.reel.tick(phone.now + OVERTAKEN, true);
+        assert!(!current.borrow().as_ref().unwrap().same_channel(&original));
+    }
+
+    #[tokio::test]
+    async fn burst_silence_releases_only_an_undisputed_new_key() {
+        for mismatch in [false, true] {
+            let (mut phone, _) = Phone::new();
+            let current = phone.reel.for_taps();
+            phone.marked_key();
+            phone.reel.sender_report(0, 5, 100);
+            phone.next_frame();
+            let _lost = phone.packet(&[PLAIN << 1, 1, 2]);
+            phone.next_frame();
+            let first = phone.number;
+            let octets = phone.marked_key();
+            assert!(current.borrow().is_none());
+            if mismatch {
+                phone.reel.sender_report(1, 11, 103 + octets);
+            }
+            let due = phone.now + OVERTAKEN;
+            let key_time = phone.now;
+            phone.now = due;
+            phone.reel.tick(due, true);
+            if mismatch {
+                assert!(current.borrow().is_none());
+                phone.number = first;
+                phone.marked_key();
+                assert!(current.borrow().is_none());
+                phone.next_frame();
+                phone.marked_key();
+            }
+            let expected = if mismatch { phone.now } else { key_time };
+            assert_eq!(phone.reel.stationary(), Some(expected));
+            assert!(current.borrow().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn burst_stalled_fragment_cannot_recover_on_a_non_idr() {
+        let (mut phone, _) = Phone::new();
+        let current = phone.reel.for_taps();
+        phone.marked_key();
+        phone.next_frame();
+        phone.sends(&[PIECE << 1, 1, 128 | KEY, 1]);
+        assert!(current.borrow().is_none());
+        phone.now += OVERTAKEN;
+        assert!(phone.reel.tick(phone.now, true).is_some());
+        assert!(current.borrow().is_none());
+        phone.next_frame();
+        phone.sends(&[35 << 1, 1, 1]);
+        let mut cra = phone.packet(&[21 << 1, 1, 9]);
+        cra[1] |= 128;
+        phone.arrives(&cra);
+        assert!(current.borrow().is_none());
+        assert!(phone.reel.stationary().is_none());
     }
 
     #[test]
