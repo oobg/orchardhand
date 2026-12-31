@@ -29,6 +29,16 @@ fn korean_pad(phone: &Fake) {
 #[tokio::test]
 async fn burst_recovery_learns_the_pad_reads_one_display_and_clears_without_ax() {
     let burst = crate::control::iphone::Reel::recovered_burst().await;
+    learn_from_video(burst).await;
+}
+
+#[tokio::test]
+async fn rtcp_ios27_keeps_the_pad_reads_one_display_and_clears_without_ax() {
+    let frame = crate::control::iphone::Reel::ios27_frames().await;
+    learn_from_video(Ok(frame)).await;
+}
+
+async fn learn_from_video(burst: Result<crate::control::TapFrame, crate::control::VideoSkip>) {
     tokio::time::pause();
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
@@ -770,11 +780,18 @@ async fn rtcp_late_packet_cannot_mask_a_lost_payment_key_change() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn burst_incomplete_idr_cannot_clear_a_replaced_key() {
-    replaced_key_after_reports(VideoLoss::Incomplete).await;
+async fn rtcp_switching_octet_counts_cannot_clear_a_replaced_key() {
+    replaced_key_after_reports(VideoLoss::Switch).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn burst_incomplete_idr_cannot_clear_a_replaced_key() {
+    replaced_key(VideoLoss::Incomplete, 0).await;
+}
+
+#[derive(Clone, Copy)]
 enum VideoLoss {
+    Switch,
     Incomplete,
     DelayedPacket,
     Silence,
@@ -783,7 +800,13 @@ enum VideoLoss {
 }
 
 async fn replaced_key_after_reports(loss: VideoLoss) {
-    use crate::control::iphone::Reel;
+    for header in [0, 20] {
+        replaced_key(loss, header).await;
+    }
+}
+
+async fn replaced_key(loss: VideoLoss, header: u32) {
+    use crate::control::{VideoSkip, iphone::Reel};
 
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
@@ -801,31 +824,42 @@ async fn replaced_key_after_reports(loss: VideoLoss) {
         tokio::time::sleep_until(came + 2330 * MS).await;
         reel
     } else if matches!(loss, VideoLoss::Silence) {
-        let mut reel = Reel::still_key(came);
+        let (mut reel, octets) = Reel::reported_key(came, header, false);
         for second in 0..=12 {
             tokio::time::sleep_until(came + second * 1000 * MS).await;
-            reel.sender_report(second, 10 + second, 500 + 100 * second);
+            reel.sender_report(second, 14 + second, octets + (100 + header) * second);
+            if second > 0 {
+                reel.assert_rtcp_skip(VideoSkip::RtcpPackets);
+            }
         }
         tokio::time::sleep_until(came + 12330 * MS).await;
         reel
     } else {
-        let (mut reel, packets, octets) = if matches!(loss, VideoLoss::DelayedPacket) {
-            let (reel, octets) = Reel::delayed_packet_key(came);
-            (reel, 15, octets)
+        let (mut reel, packets, octets, reason) = if matches!(loss, VideoLoss::DelayedPacket) {
+            let (reel, octets) = Reel::delayed_packet_key(came, header);
+            (reel, 15, octets, VideoSkip::RtcpOctets)
         } else {
             let duplicate = matches!(loss, VideoLoss::Duplicates);
-            // Five packets followed SR 9. SR 74 reports a missing tail.
-            // With duplicates only, even a one-packet advance is a gap.
-            (
-                Reel::reported_key(came, duplicate),
-                if duplicate { 15 } else { 74 },
-                14_000,
-            )
+            let (reel, octets) = Reel::reported_key(came, header, duplicate);
+            if matches!(loss, VideoLoss::Switch) {
+                // Count the five key packets in the opposite convention.
+                let switched = octets - 5 * header + 5 * (20 - header);
+                (reel, 14, switched, VideoSkip::RtcpOctets)
+            } else {
+                // A missing tail, or a one-packet advance hidden by replays.
+                let packets = if duplicate { 15 } else { 74 };
+                (
+                    reel,
+                    packets,
+                    14_000 + packets * header,
+                    VideoSkip::RtcpPackets,
+                )
+            }
         };
         for second in 1..=2 {
             tokio::time::sleep_until(came + second * 1000 * MS).await;
             reel.sender_report(second, packets, octets);
-            assert!(reel.stationary().is_none(), "still valid after SR {second}");
+            reel.assert_rtcp_skip(reason);
         }
         tokio::time::sleep_until(came + 2330 * MS).await;
         reel

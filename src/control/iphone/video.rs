@@ -72,9 +72,10 @@ pub struct Reel {
     pub(super) skip: Option<VideoSkip>,
     /// RTCP and audio never renew the media deadline.
     pub(super) last_rtp: Option<Instant>,
-    /// Sender totals and distinct RTP payloads since that report.
+    /// Sender totals and distinct RTP datagrams since that report.
     reported: Option<RtpCounts>,
-    received: RtpCounts,
+    received: Received,
+    octet_basis: Option<OctetBasis>,
     /// Frames before the next key frame cannot be shown.
     is_broken: bool,
     /// Who sends the video.
@@ -102,7 +103,8 @@ impl Reel {
             skip: Some(VideoSkip::NoPackets),
             last_rtp: None,
             reported: None,
-            received: RtpCounts::default(),
+            received: Received::default(),
+            octet_basis: None,
             is_broken: true,
             sender: None,
             begun: 0,
@@ -134,7 +136,10 @@ impl Reel {
                 // the gap. Compare the same interval at both ends instead.
                 let received = std::mem::take(&mut self.received);
                 if let Some(old) = self.reported.replace(report.sent)
-                    && let Some(reason) = report.sent.missing_since(old, received)
+                    && let Some(reason) =
+                        report
+                            .sent
+                            .missing_since(old, received, &mut self.octet_basis)
                 {
                     self.frame = None;
                     // Keep the high-water mark, but never release a queued
@@ -191,9 +196,13 @@ impl Reel {
         if !padding {
             self.last_rtp = Some(now);
         }
-        if self.sender.replace(packet.ssrc) != Some(packet.ssrc) || expired {
+        let new_sender = self.sender.replace(packet.ssrc) != Some(packet.ssrc);
+        if new_sender {
+            self.octet_basis = None;
+        }
+        if new_sender || expired {
             self.reported = None;
-            self.received = RtpCounts::default();
+            self.received = Received::default();
             self.clock = Clock::default();
             self.parameters = Parameters::default();
             self.starts_anew();
@@ -259,13 +268,8 @@ impl Reel {
                 },
             );
         }
-        // Only new sequence numbers get here. RTCP excludes RTP headers
-        // and padding, as does the parser's payload slice.
-        self.received.packets = self.received.packets.wrapping_add(1);
-        self.received.octets = self
-            .received
-            .octets
-            .wrapping_add(packet.payload.len() as u32);
+        // Count once on arrival, even if reassembly must wait for a gap.
+        self.received.add(packet.payload.len(), datagram.len());
         self.drain(now);
         if may_ask {
             self.request(packet.ssrc, now)
@@ -350,7 +354,16 @@ impl Reel {
         if !self.is_broken {
             self.asked = None;
         }
-        self.skip = Some(VideoSkip::PacketGap);
+        // Clearing the frame and marker after a failed SR also makes
+        // the next picture incomplete. Keep the cause until recovery.
+        if !self.is_broken
+            || !matches!(
+                self.skip,
+                Some(VideoSkip::RtcpPackets | VideoSkip::RtcpOctets)
+            )
+        {
+            self.skip = Some(VideoSkip::PacketGap);
+        }
         if let Some(decoder) = &mut self.decoder {
             decoder.reset();
         }
@@ -498,17 +511,52 @@ struct RtpCounts {
     octets: u32,
 }
 
+#[derive(Default)]
+struct Received {
+    packets: u32,
+    payload_bytes: u32,
+    packet_bytes: u32,
+}
+
+impl Received {
+    fn add(&mut self, payload: usize, packet: usize) {
+        self.packets = self.packets.wrapping_add(1);
+        self.payload_bytes = self.payload_bytes.wrapping_add(payload as u32);
+        self.packet_bytes = self.packet_bytes.wrapping_add(packet as u32);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OctetBasis {
+    Payload,
+    Packet,
+}
+
 impl RtpCounts {
-    fn missing_since(self, before: Self, received: Self) -> Option<VideoSkip> {
+    fn missing_since(
+        self,
+        before: Self,
+        received: Received,
+        basis: &mut Option<OctetBasis>,
+    ) -> Option<VideoSkip> {
         // A late packet from before the report can mask a missing tail
         // in the packet count. Both counters wrap independently.
         if self.packets.wrapping_sub(before.packets) > received.packets {
-            Some(VideoSkip::RtcpPackets)
-        } else if self.octets.wrapping_sub(before.octets) != received.octets {
-            Some(VideoSkip::RtcpOctets)
-        } else {
-            None
+            return Some(VideoSkip::RtcpPackets);
         }
+        // RFC 3550 counts payload only. iOS 27 counts the whole datagram.
+        // An empty interval cannot distinguish them. Never switch midstream.
+        let bytes = self.octets.wrapping_sub(before.octets);
+        let observed = match (
+            bytes == received.payload_bytes,
+            bytes == received.packet_bytes,
+        ) {
+            (true, true) => return None,
+            (true, false) => OctetBasis::Payload,
+            (false, true) => OctetBasis::Packet,
+            (false, false) => return Some(VideoSkip::RtcpOctets),
+        };
+        (*basis.get_or_insert(observed) != observed).then_some(VideoSkip::RtcpOctets)
     }
 }
 
@@ -914,6 +962,7 @@ mod tests {
         now: Instant,
         asked: usize,
         is_busy: bool,
+        extended: bool,
     }
 
     #[test]
@@ -936,6 +985,7 @@ mod tests {
                 now: Instant::now(),
                 asked: 0,
                 is_busy: false,
+                extended: false,
             };
             (phone, film)
         }
@@ -945,6 +995,10 @@ mod tests {
             packet.extend(self.number.to_be_bytes());
             packet.extend(self.time.to_be_bytes());
             packet.extend([0, 0, 0, 5]);
+            if self.extended {
+                packet[0] |= 0x10;
+                packet.extend([0xbe, 0xde, 0, 1, 0, 0, 0, 0]);
+            }
             packet.extend(payload);
             self.number = self.number.wrapping_add(1);
             packet
@@ -1012,6 +1066,24 @@ mod tests {
                     self.arrives(packet);
                 }
             }
+        }
+
+        // The first nonempty SR interval selects one counting convention.
+        fn lock_reports(&mut self, came: Instant, header: u32) {
+            self.extended = true;
+            self.now = came - Duration::from_millis(51);
+            self.plain(7);
+            self.reel.sender_report(0, 8, 497 + 8 * header);
+            self.plain(8);
+            self.reel.sender_report(0, 9, 500 + 9 * header);
+            assert_eq!(
+                self.reel.octet_basis,
+                Some(if header == 0 {
+                    OctetBasis::Payload
+                } else {
+                    OctetBasis::Packet
+                })
+            );
         }
 
         fn plain(&mut self, mark: u8) {
@@ -1096,6 +1168,95 @@ mod tests {
             Ok(frame)
         }
 
+        // One marked picture per second, with the measured packet and byte
+        // totals. Only the first picture starts with parameter sets.
+        pub(crate) async fn ios27_frames() -> crate::control::TapFrame {
+            use crate::control::TapFrame;
+            let (mut phone, _) = Phone::new();
+            phone.extended = true;
+            phone.number = 46062;
+            let current = phone.reel.for_taps();
+            let data = include_bytes!("../../serve/view/pretend-light.h265");
+            let units = rusty_h265::nal::split_annex_b(data);
+            let (idr, prefix) = units.split_last().unwrap();
+            let start = Instant::now() - Duration::from_secs(5);
+            let mut packets = 0;
+            let mut bytes = 0;
+            let mut resets = 0;
+            let mut gaps = 0;
+            let mut last = TapFrame::Missing;
+            let mut decoded = 0;
+            for (second, count, size) in [
+                (1, 311, 337_520),
+                (2, 118, 77_519),
+                (3, 118, 73_779),
+                (4, 120, 75_060),
+                (5, 206, 190_084),
+            ] {
+                phone.now = start + Duration::from_secs(second as u64);
+                phone.time = second * 24_000;
+                let mut payloads = Vec::new();
+                if second == 1 {
+                    payloads.extend(prefix.iter().map(|u| u.to_vec()));
+                }
+                // Use HEVC filler to reproduce the observed payload lengths.
+                let mut left =
+                    size - count * 20 - idr.len() - payloads.iter().map(Vec::len).sum::<usize>();
+                for n in (1..count - payloads.len()).rev() {
+                    let mut filler = vec![0xff; left / n];
+                    filler[..2].copy_from_slice(&[38 << 1, 1]);
+                    *filler.last_mut().unwrap() = 0x80;
+                    left -= filler.len();
+                    payloads.push(filler);
+                }
+                payloads.push(idr.to_vec());
+                let mut received = 0;
+                for (i, unit) in payloads.iter().enumerate() {
+                    let mut packet = phone.packet(unit);
+                    if i + 1 == count {
+                        packet[1] |= 128;
+                    }
+                    received += packet.len();
+                    phone.arrives(&packet);
+                }
+                assert_eq!(received, size);
+                gaps += usize::from(phone.reel.skip == Some(VideoSkip::PacketGap));
+                packets += count as u32;
+                bytes += size as u32;
+                phone
+                    .reel
+                    .sender_report_at(second, packets, bytes, phone.now);
+                resets += usize::from(phone.reel.skip == Some(VideoSkip::RtcpOctets));
+                let Some(mut frames) = current.borrow().clone() else {
+                    continue;
+                };
+                let next = frames.wait_for(
+                    |v| matches!(v, TapFrame::Current { came, .. } if *came == phone.now),
+                );
+                last = tokio::time::timeout(Duration::from_secs(5), next)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .clone();
+                decoded += 1;
+                assert_eq!(phone.reel.stationary(), Some(phone.now));
+                assert_eq!(phone.reel.skip, None);
+            }
+            phone.next_frame();
+            let mut marker = phone.packet(idr);
+            marker[1] |= 128;
+            phone.arrives(&marker);
+            gaps += usize::from(phone.reel.skip == Some(VideoSkip::PacketGap));
+            assert_eq!(
+                (resets, gaps),
+                (0, 0),
+                "SR resets and subsequent marker gaps"
+            );
+            assert_eq!(phone.reel.skip, None);
+            assert_eq!(decoded, 5);
+            last
+        }
+
         // Feed the same packet parser used for the phone to the keypad tests.
         pub(crate) fn still_key(came: Instant) -> Self {
             let (mut phone, film) = Phone::new();
@@ -1108,34 +1269,30 @@ mod tests {
             phone.reel
         }
 
-        pub(crate) fn reported_key(came: Instant, duplicate: bool) -> Self {
+        pub(crate) fn reported_key(came: Instant, header: u32, duplicate: bool) -> (Self, u32) {
             let (mut phone, film) = Phone::new();
             let _viewer = film.watch();
+            phone.lock_reports(came, header);
             phone.now = came;
-            phone.plain(0);
-            phone.now = came;
-            phone.reel.sender_report(0, 9, 500);
             let first = phone.number;
             let octets = phone.marked_key();
             assert_eq!(phone.number.wrapping_sub(first), 5);
             if duplicate {
                 // Account for the key, then replay its five original packets.
-                phone.reel.sender_report(0, 14, 500 + octets);
+                phone.reel.sender_report(0, 14, 500 + octets + 14 * header);
                 phone.number = first;
                 phone.now += Duration::from_millis(50);
                 phone.marked_key();
             }
             assert_eq!(phone.reel.stationary(), Some(came));
-            phone.reel
+            (phone.reel, 500 + octets + 14 * header)
         }
 
-        pub(crate) fn delayed_packet_key(came: Instant) -> (Self, u32) {
+        pub(crate) fn delayed_packet_key(came: Instant, header: u32) -> (Self, u32) {
             let (mut phone, film) = Phone::new();
             let _viewer = film.watch();
-            phone.number = 8;
-            phone.now = came - Duration::from_millis(34);
-            phone.plain(8);
-            phone.reel.sender_report(0, 9, 500);
+            phone.number = 7;
+            phone.lock_reports(came, header);
             // The 3-byte packet 9 is already in SR 9, but arrives after it.
             phone.plain(9);
             phone.now = came;
@@ -1144,10 +1301,28 @@ mod tests {
             assert_eq!(phone.reel.stationary(), Some(came));
             // Missing packet 15 carried 800 bytes. Both sides counted six
             // packets, but the sender advanced by 797 more payload bytes.
-            (phone.reel, 500 + octets + 800)
+            let sent = 500 + octets + 800 + 15 * header;
+            let received = &phone.reel.received;
+            assert_eq!(received.packets, 6);
+            let counted = if header == 0 {
+                received.payload_bytes
+            } else {
+                received.packet_bytes
+            };
+            assert_eq!(sent - (500 + 9 * header) - counted, 797);
+            (phone.reel, sent)
+        }
+
+        pub(crate) fn assert_rtcp_skip(&self, reason: VideoSkip) {
+            assert_eq!(self.skip, Some(reason));
+            assert!(self.stationary().is_none());
         }
 
         pub(crate) fn sender_report(&mut self, second: u32, packets: u32, bytes: u32) {
+            self.sender_report_at(second, packets, bytes, Instant::now());
+        }
+
+        fn sender_report_at(&mut self, second: u32, packets: u32, bytes: u32, now: Instant) {
             let of = report(second * 1000, 24);
             let mut packet = vec![0x80, SENDER_REPORT, 0, 6];
             packet.extend(of.sender.to_be_bytes());
@@ -1155,7 +1330,7 @@ mod tests {
             packet.extend(of.timestamp.to_be_bytes());
             packet.extend(packets.to_be_bytes());
             packet.extend(bytes.to_be_bytes());
-            self.take(&packet, Instant::now(), false);
+            self.take(&packet, now, false);
         }
     }
 
@@ -1274,6 +1449,54 @@ mod tests {
         phone.arrives(&cra);
         assert!(current.borrow().is_none());
         assert!(phone.reel.stationary().is_none());
+    }
+
+    #[tokio::test]
+    async fn rtcp_rejects_one_byte_or_packet_and_keeps_the_reason_until_recovery() {
+        for header in [0, 20] {
+            for reason in [VideoSkip::RtcpOctets, VideoSkip::RtcpPackets] {
+                let (mut phone, _) = Phone::new();
+                let current = phone.reel.for_taps();
+                phone.extended = true;
+                phone.marked_key();
+                phone.reel.sender_report(0, 5, 100);
+                phone.reel.sender_report(1, 5, 100);
+                assert_eq!(phone.reel.octet_basis, None);
+
+                // One CSRC, eight extension bytes and three padding bytes.
+                // A replay cannot make either count advance twice.
+                let mut pad = phone.packet(&[0, 0, 3]);
+                pad[0] |= 0x21;
+                pad.splice(12..12, [0, 0, 0, 1]);
+                phone.arrives(&pad);
+                phone.arrives(&pad);
+                let bytes = if header == 0 { 100 } else { 127 };
+                phone.reel.sender_report(2, 6, bytes);
+                assert!(current.borrow().is_some());
+                let locked = phone.reel.octet_basis;
+                assert!(locked.is_some());
+
+                let packets = if reason == VideoSkip::RtcpPackets {
+                    7
+                } else {
+                    6
+                };
+                phone.reel.sender_report(3, packets, bytes + 1);
+                phone.reel.assert_rtcp_skip(reason);
+                assert!(current.borrow().is_none());
+                phone.next_frame();
+                let mut marker = phone.packet(&[PLAIN << 1, 1, 1]);
+                marker[1] |= 128;
+                phone.arrives(&marker);
+                phone.reel.assert_rtcp_skip(reason);
+                assert!(current.borrow().is_none());
+                phone.next_frame();
+                phone.marked_key();
+                assert_eq!(phone.reel.octet_basis, locked);
+                assert_eq!(phone.reel.skip, None);
+                assert!(current.borrow().is_some());
+            }
+        }
     }
 
     #[test]
