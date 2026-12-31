@@ -131,8 +131,7 @@ impl<C: Connect> Worker<C> {
                     && (self.monitored().is_none()
                         || self.scene().is_some() && self.calculator_frame().is_none())
                 {
-                    self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
-                        .await?;
+                    self.keypad_beat(until).await?;
                 }
             }
             if let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect))
@@ -399,9 +398,8 @@ impl<C: Connect> Worker<C> {
                     || self.may_go(&shown, readings))
             {
                 if let Some(events) = opening {
-                    // A listener that caught up after AX cannot bind that
-                    // scan's display name to a bundle for the result read.
-                    // No further launch exceptions, including during the
+                    // Only the listener epoch pinned before AX can bind
+                    // its display handle. No further exceptions during the
                     // permit callback and before the first actual down.
                     self.verify_launch |= !self.reader.managed && events.watched_origin();
                     self.pending_tap = Some(events);

@@ -293,11 +293,9 @@ impl<C: Connect> Worker<C> {
         let Some(stream) = self.device.as_mut().and_then(Device::changes) else {
             return Ok(());
         };
-        let budget = if display {
-            Duration::from_millis(500)
-        } else {
-            PICTURE_AFTER
-        };
+        // The motion detector can already report still while the equals
+        // key is fading. Share one deadline with the pixel comparison.
+        let budget = Duration::from_millis(650);
         let until = self.deadline.min(Instant::now() + budget);
         loop {
             if stream.has_changed().is_err()
@@ -313,6 +311,12 @@ impl<C: Connect> Worker<C> {
             if still
                 && (!decoded || self.result_frame().is_some())
                 && (!self.is_flickering() || self.stationary_mark().is_some())
+                && end
+                    .display
+                    .as_ref()
+                    .ok()
+                    .and_then(|candidate| candidate.as_ref()?.clear.as_ref())
+                    .is_none_or(|clear| self.same_keypad(clear))
             {
                 return Ok(());
             }
