@@ -26,6 +26,37 @@ fn korean_pad(phone: &Fake) {
     state.dated_video = Some(Instant::now());
 }
 
+#[tokio::test]
+async fn burst_recovery_learns_the_pad_reads_one_display_and_clears_without_ax() {
+    let burst = crate::control::iphone::Reel::recovered_burst().await;
+    tokio::time::pause();
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    {
+        let mut state = phone.state();
+        state.burst = Some(burst);
+        state.list_faults.push_back(Fault::ForegroundChanged);
+        state
+            .tree
+            .as_mut()
+            .unwrap()
+            .elements
+            .last_mut()
+            .unwrap()
+            .traits = Some((1 << 33) | (1 << 42));
+    }
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11, "{report:?}");
+    assert!(
+        store.dir().join("fixed-layout.json").is_file(),
+        "{:?}",
+        *calls.skips()
+    );
+    assert_eq!(calls.skips().front_changed, Some(2));
+    result_and_seen_clear(&phone, &control, &calls, true).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn device27_korean_display_with_both_traits_needs_only_one_identifier() {
     let store = temporary();
@@ -738,7 +769,13 @@ async fn rtcp_late_packet_cannot_mask_a_lost_payment_key_change() {
     replaced_key_after_reports(VideoLoss::DelayedPacket).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn burst_incomplete_idr_cannot_clear_a_replaced_key() {
+    replaced_key_after_reports(VideoLoss::Incomplete).await;
+}
+
 enum VideoLoss {
+    Incomplete,
     DelayedPacket,
     Silence,
     MissingTail,
@@ -759,7 +796,11 @@ async fn replaced_key_after_reports(loss: VideoLoss) {
     let crate::control::TapFrame::Current { came, .. } = phone.tap_frame() else {
         panic!("missing result picture");
     };
-    let reel = if matches!(loss, VideoLoss::Silence) {
+    let reel = if matches!(loss, VideoLoss::Incomplete) {
+        let reel = Reel::incomplete_key(came);
+        tokio::time::sleep_until(came + 2330 * MS).await;
+        reel
+    } else if matches!(loss, VideoLoss::Silence) {
         let mut reel = Reel::still_key(came);
         for second in 0..=12 {
             tokio::time::sleep_until(came + second * 1000 * MS).await;

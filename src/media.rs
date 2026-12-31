@@ -5,7 +5,7 @@
 //! Adapted from `tools/src/coredevice_stream.rs` in jkcoxson/idevice.
 //! MIT License, see LICENSES/idevice.txt.
 
-use std::{pin::Pin, time::Duration};
+use std::{pin::Pin, sync::Arc, time::Duration};
 
 use idevice::{
     IdeviceError, ReadWrite, RsdService,
@@ -39,7 +39,11 @@ pub struct Stream {
     client: DisplayServiceClient<Box<dyn ReadWrite>>,
     /// Closing these ports ends the stream.
     audio: UdpSocketHandle,
-    video: UdpSocketHandle,
+    // This is a userspace port inside the TCP tunnel. The adapter
+    // independently drains UDP into an unbounded channel. There is no
+    // kernel UDP receive buffer to tune on this path.
+    video: Arc<UdpSocketHandle>,
+    reply: Option<tokio_util::task::AbortOnDropHandle<()>>,
     first: Option<Packet>,
     /// What the iPhone was told to call the receiver of the video.
     pub id: u32,
@@ -80,8 +84,15 @@ impl Stream {
 
     /// Ask the iPhone for something about the video. Nothing depends on it. That it
     /// listens on the port where the video comes from is not tested yet.
-    pub async fn answer(&self, port: u16, data: Vec<u8>) {
-        let _ = timeout(Duration::from_millis(100), self.video.send_to(port, data)).await;
+    pub fn answer(&mut self, port: u16, data: Vec<u8>) {
+        // Never wait for the tunnel writer in the receive loop. Only
+        // the most recent key request matters, even on a stalled tunnel.
+        let video = self.video.clone();
+        self.reply = Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+            async move {
+                let _ = timeout(Duration::from_millis(100), video.send_to(port, data)).await;
+            },
+        )));
     }
 
     pub async fn stop(mut self) {
@@ -177,7 +188,8 @@ pub async fn start(
         client,
         first: None,
         audio,
-        video,
+        video: Arc::new(video),
+        reply: None,
         id,
     })
 }

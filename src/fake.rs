@@ -163,6 +163,8 @@ struct State {
     #[cfg(test)]
     reel: Option<Box<crate::control::iphone::Reel>>,
     #[cfg(test)]
+    burst: Option<Result<crate::control::TapFrame, crate::control::VideoSkip>>,
+    #[cfg(test)]
     list_faults: std::collections::VecDeque<Fault>,
     #[cfg(test)]
     launch_samples: std::collections::VecDeque<Result<Front, Fault>>,
@@ -265,6 +267,8 @@ impl Default for Fake {
             decoding_until: None,
             #[cfg(test)]
             reel: None,
+            #[cfg(test)]
+            burst: None,
             #[cfg(test)]
             list_faults: Default::default(),
             #[cfg(test)]
@@ -1075,6 +1079,16 @@ impl Device for Fake {
     }
 
     #[cfg(test)]
+    fn video_skip(&self) -> crate::control::VideoSkip {
+        self.state()
+            .burst
+            .as_ref()
+            .and_then(|frame| frame.as_ref().err())
+            .copied()
+            .unwrap_or(crate::control::VideoSkip::NoKeyframe)
+    }
+
+    #[cfg(test)]
     fn tap_frame(&self) -> crate::control::TapFrame {
         let state = self.state();
         if state
@@ -1094,6 +1108,21 @@ impl Device for Fake {
                 return crate::control::TapFrame::Missing;
             };
             came = at + state.pace.unwrap().settle;
+        }
+        if let Some(burst) = &state.burst {
+            // Replay the decoded pixels on the fake phone's settle clock.
+            return match burst {
+                Ok(crate::control::TapFrame::Current {
+                    picture,
+                    generation,
+                    ..
+                }) => crate::control::TapFrame::Current {
+                    came,
+                    generation: *generation,
+                    picture: picture.clone(),
+                },
+                _ => crate::control::TapFrame::Missing,
+            };
         }
         let width = match state.tree.as_ref().and_then(|t| t.size) {
             Some((428., _)) => 32,
