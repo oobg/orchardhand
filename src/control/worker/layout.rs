@@ -455,9 +455,9 @@ impl<C: Connect> Worker<C> {
             let until = self
                 .opened
                 .as_ref()
-                .and_then(|e| e.replied)
-                .unwrap_or_else(Instant::now)
-                + self.limits.settle;
+                .and_then(|e| e.timing)
+                .ok_or(Reason::Interrupted)?
+                .settle_by;
             // The process call has its own, potentially longer timeout.
             // Expiry cannot replace an observed Home with a service fault.
             let mut result = Err(Reason::Interrupted);

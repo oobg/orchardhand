@@ -513,7 +513,8 @@ async fn launch_samples_on_the_process_service_cannot_hide_a_detour() {
         let events = batch::TapEvents::before_launch(Some(&revision), Some(Front::Home));
         phone.change(3, CALC, 8);
         sleep(ms(10)).await;
-        worker.opened = Some(events.at(Instant::now()));
+        let replied = Instant::now();
+        worker.opened = Some(events.at(replied, replied + worker.limits.settle));
         let expect = Expect::App(CALC.into());
         let settle = async {
             sleep(ms(140)).await;

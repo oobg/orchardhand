@@ -6614,8 +6614,13 @@ impl<C: Connect> Worker<C> {
         let timing = learn
             .then(|| self.practice.opening(&app.app, &self.known_apps))
             .flatten();
+        // Waiting for a reconciled Home spends part of the same settling
+        // budget as confirming the launch and retrying a lagging list.
+        let mut settle = self.limits.settle;
         if front == Front::Home && app.ready && app.app == crate::elements::CALCULATOR {
+            let started = Instant::now();
             Box::pin(self.await_layout_origin()).await?;
+            settle = settle.saturating_sub(started.elapsed());
         }
         self.has_permit()?;
         gate.map_or(Ok(()), |gate| gate.last(&app).map_err(Reason::Refused))?;
@@ -6673,7 +6678,7 @@ impl<C: Connect> Worker<C> {
             self.prime_keypad();
         }
         self.last_app = None;
-        let mut until = replied + self.limits.settle;
+        let mut until = replied + settle;
         let mut early = app.ready && self.armed_at.is_none();
         let standalone_arm = early && !self.reader.managed && self.tracks.batch.is_none();
         let mut last = None;
@@ -6781,7 +6786,7 @@ impl<C: Connect> Worker<C> {
                     };
                     if is_gone {
                         let rev = self.device.as_ref().and_then(Device::front_revision);
-                        self.opened = Some(launch_events.launched(rev.as_ref()).at(replied));
+                        self.opened = Some(launch_events.launched(rev.as_ref()).at(replied, until));
                         if let Some(time) = timing
                             && !self.protected_seen
                         {

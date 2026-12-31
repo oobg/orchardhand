@@ -102,10 +102,10 @@ impl<C: Connect> Worker<C> {
         self.show_keyboard().await;
         self.trust_events = true;
         if after_open {
-            let replied = self
+            let timing = self
                 .opened
                 .as_ref()
-                .and_then(|e| e.replied)
+                .and_then(|e| e.timing)
                 .ok_or(Reason::Interrupted)?;
             if self.reader.state.layouts.checking_version() {
                 Box::pin(self.reconcile_keypad(&expect))
@@ -114,7 +114,7 @@ impl<C: Connect> Worker<C> {
             }
             // Include time already spent confirming the app and arming. An
             // early notification alone does not end the launch animation.
-            self.hold(PICTURE_AFTER.saturating_sub(replied.elapsed()))
+            self.hold(PICTURE_AFTER.saturating_sub(timing.replied.elapsed()))
                 .await?;
             if self.reader.state.layouts.collecting() {
                 // The launch animation can outlast the minimum hold. Let
@@ -123,7 +123,8 @@ impl<C: Connect> Worker<C> {
                 // The stream can settle before the first key frame or the
                 // listener's next heartbeat. Wait before both disk lookup
                 // and AX, without granting another launch interval.
-                let until = (replied + self.limits.settle)
+                let until = timing
+                    .settle_by
                     .min(self.deadline)
                     .min(Instant::now() + Duration::from_millis(500));
                 while Instant::now() < until
@@ -225,8 +226,8 @@ impl<C: Connect> Worker<C> {
         };
         let launch = opening
             .as_ref()
-            .and_then(|events| events.replied)
-            .map(|at| at + self.limits.settle);
+            .and_then(|events| events.timing)
+            .map(|timing| timing.settle_by);
         *stage = TapsStop::RowWatch;
         if let (Some(events), Some(expect)) = (&mut opening, &expect) {
             // A launch may already have armed a monitored view. Keep it

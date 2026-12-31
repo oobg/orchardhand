@@ -560,7 +560,9 @@ an overlay or an unreported switch.
 For the [learned Calculator keypad](../reference/learned-times.md#fixed-keypad), only a monitored
 return through Home and a positive Calculator arrival from that reconciled origin can qualify.
 A direct Home answer can beat the first listener publication. With a saved layout the worker
-allows up to 300 ms before launch for the same listener to reconcile Home. After the animation
+allows up to 300 ms before launch for the same listener to reconcile Home. This wait counts
+toward the five-second limit shared by launch confirmation and keypad reconciliation.
+The minimum animation hold still starts at the actual launch reply. After the animation
 it allows up to 500 ms within the launch deadline for the monitored app and keypad picture
 before looking up the layout or starting the first scan. When the arrival
 invalidates its process list, the worker asks for the replacement during the launch animation.

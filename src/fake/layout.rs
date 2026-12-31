@@ -26,6 +26,95 @@ fn korean_pad(phone: &Fake) {
     state.dated_video = Some(Instant::now());
 }
 
+fn publish_home_after(phone: &Fake, delay: u32) -> impl Future<Output = ()> {
+    {
+        let mut state = phone.state();
+        state.pending_keypad_list = true;
+        state.log = Default::default();
+        state.log.record(&Front::Home);
+    }
+    async move {
+        sleep(delay * MS).await;
+        phone.state().pending_keypad_list = false;
+        phone.tell();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device555_saved_layout_does_not_extend_a_persistent_home() {
+    use crate::control::{Reason, TapsStop};
+
+    for confirmed in [false, true] {
+        for delay in [300, 280, 60] {
+            let store = temporary();
+            {
+                let (phone, control, calls) = setup(store.dir());
+                stationary_pad(&phone);
+                run(&control, &calls, true).await;
+            }
+            assert!(store.dir().join("fixed-layout.json").is_file());
+            let (phone, control, calls) = setup(store.dir());
+            stationary_pad(&phone);
+            assert_eq!(control.front().await.unwrap(), Front::Home);
+            let publish = publish_home_after(&phone, delay);
+            {
+                let mut state = phone.state();
+                state.listener_front = Some(Front::Home);
+                state.list_faults.clear();
+                // Exercise both the launch confirmation loop and the
+                // keypad reconciliation after an early direct answer.
+                if confirmed {
+                    state
+                        .launch_samples
+                        .push_back(Ok(Front::App(CALCULATOR.into())));
+                }
+                state
+                    .launch_samples
+                    .extend(std::iter::repeat_n(Ok(Front::Home), 32));
+            }
+            calls.clear();
+            let began = Instant::now();
+            let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), publish);
+            let trace = calls.since(began);
+            let launch = trace.iter().find(|c| c.call == "launch").unwrap();
+            assert_eq!((launch.at_ms, launch.ms), (u64::from(delay), 62));
+            let reason = report
+                .stopped
+                .as_ref()
+                .and_then(|s| s.report.reason.as_ref());
+            if confirmed {
+                assert_eq!(calls.skips().taps_stop, Some(TapsStop::Reconcile));
+                assert!(
+                    matches!(
+                        reason,
+                        Some(Reason::WrongApp {
+                            actual: Front::Home,
+                            ..
+                        })
+                    ),
+                    "{report:?}"
+                );
+            } else {
+                assert!(
+                    matches!(reason, Some(Reason::NotInFront(Front::Home))),
+                    "{report:?}"
+                );
+            }
+            assert!(
+                !trace
+                    .iter()
+                    .any(|c| matches!(c.call.as_str(), "touch" | "read elements"))
+            );
+            assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+            assert_eq!(
+                began.elapsed(),
+                5062 * MS,
+                "{confirmed} {delay}: {report:?} {trace:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn device555_first_home_publication_precedes_the_disk_launch() {
     let store = temporary();
@@ -37,17 +126,7 @@ async fn device555_first_home_publication_precedes_the_disk_launch() {
     let (phone, control, calls) = setup(store.dir());
     stationary_pad(&phone);
     assert_eq!(control.front().await.unwrap(), Front::Home);
-    {
-        let mut state = phone.state();
-        state.pending_keypad_list = true;
-        state.log = Default::default();
-        state.log.record(&Front::Home);
-    }
-    let publish = async {
-        sleep(60 * MS).await;
-        phone.state().pending_keypad_list = false;
-        phone.tell();
-    };
+    let publish = publish_home_after(&phone, 60);
     let began = Instant::now();
     let (report, ()) = tokio::join!(control.taps_with_result(open_sum()), publish);
     let trace = calls.since(began);
@@ -215,8 +294,40 @@ async fn device555_second_clear_rechecks_the_result() {
                 _ => state.without_changes = true,
             }
         }
-        let done = clear_once(&control, how).await;
+        let done = clear_once(&control, how.clone()).await;
         assert_eq!(done.outcome, Outcome::NotSent, "{case}: {done:?}");
+        // Restore the former signals without publishing a new layout.
+        // Only a new AX scan can see the replacement at the same pixels.
+        {
+            let mut state = phone.state();
+            state.front = Front::App(CALCULATOR.into());
+            state.listener_front = None;
+            state.keypad = Some(0);
+            state.without_changes = false;
+            state.no_surface = !matches!(case, "height" | "bounds");
+            let tree = state.tree.as_mut().unwrap();
+            tree.orientation = Some(Orientation::Portrait);
+            tree.size = Some((428., 926.));
+            if let Some(key) = tree
+                .elements
+                .iter_mut()
+                .find(|e| e.name.as_deref() == Some(CLEAR))
+            {
+                key.name = Some("Send payment".into());
+            }
+        }
+        if case == "lock" {
+            phone.tell();
+        }
+        calls.clear();
+        let began = Instant::now();
+        let retry = clear_once(&control, how).await;
+        let trace = calls.since(began);
+        assert_eq!(retry.outcome, Outcome::NotSent, "{case}: {retry:?}");
+        assert!(
+            trace.iter().any(|c| c.call == "read elements"),
+            "{case}: {retry:?} {trace:?}"
+        );
         assert!(
             !phone.actions().iter().any(|a| a.starts_with("down")),
             "{case}"
