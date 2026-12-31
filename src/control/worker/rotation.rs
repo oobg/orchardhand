@@ -13,6 +13,35 @@ pub(super) struct Picture {
     pub watch: Option<crate::control::PictureWatch>,
 }
 
+pub(super) struct CanvasProof {
+    baseline: Arc<[u8]>,
+    pub required: bool,
+    restarted: bool,
+    // An interrupted sample can veto a restart, never authorize it.
+    pending: Option<Vec<u8>>,
+}
+
+impl CanvasProof {
+    pub fn new(decision: &crate::control::PictureDecision) -> Self {
+        Self {
+            baseline: decision
+                .canvas
+                .as_ref()
+                .unwrap_or(&decision.original)
+                .clone(),
+            required: decision.canvas.is_some(),
+            restarted: false,
+            pending: None,
+        }
+    }
+
+    pub fn restart(&mut self, original: Arc<[u8]>) {
+        self.baseline = original;
+        self.required = true;
+        self.restarted = true;
+    }
+}
+
 impl Touch {
     pub(super) fn on_phone(self, way: Orientation) -> Self {
         match self {
@@ -62,7 +91,7 @@ impl<C: Connect> Worker<C> {
     // A missing root or size requires a separate three-picture proof. Never
     // substitute pixels for a conflicting direction, bounds or system root.
     pub(super) fn check_canvas(
-        &self,
+        &mut self,
         expect: &Expect,
         tree: Option<&RawTree>,
         infer: bool,
@@ -86,8 +115,7 @@ impl<C: Connect> Worker<C> {
                     && rev.last.as_deref() == Some(&expected_front(expect))
                     && Some(rev.picture_watch()) == picture.watch
             });
-        if !watched
-            || !matches!(expect, Expect::App(_))
+        if !matches!(expect, Expect::App(_))
             || tree.is_some_and(|t| {
                 !t.elements.is_empty() || t.has_gaps || !t.has_ended || !t.is_of_an_app()
             })
@@ -101,10 +129,18 @@ impl<C: Connect> Worker<C> {
         {
             return Err(Reason::Landscape);
         }
+        let check_watch = |worker: &mut Self| {
+            if !watched {
+                worker.check_picture_watch()?;
+                return Err(refused.clone());
+            }
+            Ok(())
+        };
         let Some((width, height)) = tree.and_then(|t| t.size) else {
             if way != Orientation::Portrait || !picture.aspect.is_some_and(|a| a > 1.) {
                 return Err(refused);
             }
+            check_watch(self)?;
             return Ok(true);
         };
         if width <= 0.
@@ -121,6 +157,7 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::Landscape);
         }
         way.check_size((width, height))?;
+        check_watch(self)?;
         Ok(false)
     }
 
@@ -131,7 +168,6 @@ impl<C: Connect> Worker<C> {
         self.check_picture_watch()?;
         self.may_show()?;
         let png = ask!(self, self.limits.capture, capture()).map_err(Reason::Phone)?;
-        self.check_picture_watch()?;
         if !is_whole_png(&png) {
             return Err(Reason::Moved);
         }
@@ -144,26 +180,35 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         point: Point,
-        baseline: Arc<[u8]>,
+        proof: &mut CanvasProof,
         infer: bool,
         no_bounds: bool,
     ) -> Result<(), Reason> {
+        self.stage = StopStage::Canvas1;
         let tree = self.point_tree(true).await?;
         let require_three = self.check_canvas(expect, tree.as_ref(), infer)? || no_bounds;
         // A silent edit or half turn can preserve the bounds. Recheck the
         // last verified picture even when the orientation is known.
         let current = self.canvas_sample(expect).await?;
-        if require_three || current != baseline.as_ref() {
+        if require_three || proof.restarted || current != proof.baseline.as_ref() {
+            let pending = proof.pending.replace(current);
+            self.check_picture_watch()?;
+            self.stage = StopStage::Canvas2;
             let next = self.canvas_sample(expect).await?;
-            let stable = tokio::task::spawn_blocking(move || {
-                crate::control::picture::fixed_canvas(&baseline, &current, &next, point)
+            let current = proof.pending.take().unwrap();
+            let baseline = proof.baseline.clone();
+            tokio::task::spawn_blocking(move || {
+                use crate::control::picture::fixed_canvas;
+                fixed_canvas(&baseline, &current, &next, point)?;
+                if let Some(earlier) = pending {
+                    fixed_canvas(&earlier, &current, &next, point)?;
+                }
+                Ok(())
             })
             .await
-            .unwrap_or(false);
-            if !stable {
-                return Err(Reason::Moved);
-            }
+            .map_err(|_| Reason::Moved)??;
         }
+        self.check_picture_watch()?;
         if !infer {
             // The normal direction check still runs before contact.
             return Ok(());

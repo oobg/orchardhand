@@ -1,6 +1,6 @@
 //! PNG pixels in the same coordinates as the interface and its grid.
 
-use super::tree::Orientation;
+use super::{Reason, tree::Orientation};
 use crate::phone::Point;
 use std::io::Cursor;
 
@@ -101,7 +101,7 @@ impl<T: AsRef<[u8]>> Image<T> {
         point: Point,
     ) -> bool {
         middle.png.as_ref() != latest.png.as_ref()
-            && self.fixed_target(middle, latest, point, false)
+            && self.fixed_target(middle, latest, point, false).is_ok()
     }
 
     fn fixed_target(
@@ -110,13 +110,13 @@ impl<T: AsRef<[u8]>> Image<T> {
         latest: &Image<impl AsRef<[u8]>>,
         point: Point,
         allow_still: bool,
-    ) -> bool {
+    ) -> Result<(), Reason> {
         let (Some(a), Some(b)) = (self.pixels(), middle.pixels()) else {
-            return false;
+            return Err(Reason::Moved);
         };
         let shape = |p: &Picture| (p.width, p.height, p.pixel, p.line);
         if shape(a) != shape(b) {
-            return false;
+            return Err(Reason::Moved);
         }
         let x = point.x() * a.width as f64;
         let y = point.y() * a.height as f64;
@@ -134,7 +134,7 @@ impl<T: AsRef<[u8]>> Image<T> {
                     let end = row * a.line + (left + SQUARE).min(a.width) * a.pixel;
                     let original = &a.data[start..end];
                     if original != &b.data[start..end] {
-                        return false;
+                        return Err(Reason::Moved);
                     }
                     if (row as f64 - y).abs() <= NEAR * a.width as f64 / 2. {
                         for (offset, pixel) in original.chunks_exact(a.pixel).enumerate() {
@@ -148,13 +148,13 @@ impl<T: AsRef<[u8]>> Image<T> {
             }
         }
         if high.saturating_sub(low) < 32 {
-            return false;
+            return Err(Reason::Moved);
         }
         let Some(c) = latest.pixels() else {
-            return false;
+            return Err(Reason::Moved);
         };
         if shape(a) != shape(c) {
-            return false;
+            return Err(Reason::Moved);
         }
         for top in (0..a.height).step_by(SQUARE) {
             let bottom = (top + SQUARE).min(a.height);
@@ -179,7 +179,7 @@ impl<T: AsRef<[u8]>> Image<T> {
                     if (!near && original != &b.data[start..end]) || original != &c.data[start..end]
                     {
                         if near {
-                            return false;
+                            return Err(Reason::Moved);
                         }
                         for i in (start..end).step_by(a.pixel) {
                             let range = i..i + a.pixel;
@@ -191,22 +191,28 @@ impl<T: AsRef<[u8]>> Image<T> {
                             if first == second && second == third {
                                 continue;
                             }
-                            // Reject both a settled edit and a change seen only
-                            // in the last frame. Alpha is never motion evidence.
-                            if !keeps_moving(first, second, third) || changed_edge(a, b, c, i) {
-                                return false;
+                            // A change confined to the middle frame is a veto,
+                            // including an opaque stroke that briefly vanished.
+                            if first == third {
+                                return Err(Reason::PictureReverted);
                             }
+                            if !keeps_moving(first, second, third) {
+                                return Err(Reason::Moved);
+                            }
+                            check_edges(a, b, c, i)?;
                             changed = true;
                         }
                     }
                 }
                 moving += usize::from(changed);
                 if moving * 2 >= total {
-                    return false;
+                    return Err(Reason::Moved);
                 }
             }
         }
-        allow_still || moving > 0
+        (allow_still || moving > 0)
+            .then_some(())
+            .ok_or(Reason::Moved)
     }
 }
 
@@ -215,7 +221,12 @@ pub(crate) fn same_pixels(before: &[u8], now: &[u8]) -> bool {
     Image::new(before).same(&Image::new(now))
 }
 
-pub(crate) fn fixed_canvas(before: &[u8], middle: &[u8], latest: &[u8], point: Point) -> bool {
+pub(crate) fn fixed_canvas(
+    before: &[u8],
+    middle: &[u8],
+    latest: &[u8],
+    point: Point,
+) -> Result<(), Reason> {
     Image::new(before).fixed_target(&Image::new(middle), &Image::new(latest), point, true)
 }
 
@@ -229,22 +240,33 @@ pub(crate) fn animated_background(
     Image::new(before).animated(&Image::new(middle), &Image::new(latest), point)
 }
 
-// A stroke disappearing into a moving background can change on both
-// transitions. So can text blended into that background. If two moving
-// neighbors merge or split and stay that way, the edit has settled even
-// though neither absolute color has. Fixed lettering is checked separately.
-fn changed_edge(a: &Picture, b: &Picture, c: &Picture, i: usize) -> bool {
+// A translucent stroke can disappear and return with three different
+// colors as the background moves. Check whether neighboring pixels merge
+// or split, even when that change lasts for only the middle frame.
+fn check_edges(a: &Picture, b: &Picture, c: &Picture, i: usize) -> Result<(), Reason> {
     let n = a.pixel;
     let same = |p: &Picture, j: usize| p.data[i..i + n] == p.data[j..j + n];
-    let edited = |j: usize| {
+    let check = |j: usize| {
         let middle = same(b, j);
-        same(a, j) != middle
-            && same(c, j) == middle
+        if same(a, j) != middle
             && keeps_moving(&a.data[j..j + n], &b.data[j..j + n], &c.data[j..j + n])
+        {
+            return Err(if same(c, j) == middle {
+                Reason::Moved
+            } else {
+                Reason::PictureReverted
+            });
+        }
+        Ok(())
     };
     // Visit each pair once, including edges across tile boundaries.
-    (i % a.line + n < a.line && edited(i + n))
-        || (i + a.line < a.height * a.line && edited(i + a.line))
+    if i % a.line + n < a.line {
+        check(i + n)?;
+    }
+    if i + a.line < a.height * a.line {
+        check(i + a.line)?;
+    }
+    Ok(())
 }
 
 fn keeps_moving(first: &[u8], second: &[u8], third: &[u8]) -> bool {
@@ -439,7 +461,16 @@ mod tests {
             let middle = price(100, 9, opacity);
             let latest = price(210, 9, opacity);
             assert!(animated_background(&unchanged, &middle, &latest, target));
-            assert!(!fixed_canvas(&before, &middle, &latest, target));
+            assert_eq!(
+                fixed_canvas(&before, &middle, &latest, target),
+                Err(Reason::Moved)
+            );
+            let restored = price(210, 8, opacity);
+            assert_eq!(
+                fixed_canvas(&before, &middle, &restored, target),
+                Err(Reason::PictureReverted)
+            );
+            assert!(!animated_background(&before, &middle, &restored, target));
             assert!(!animated_background(
                 &price(24, 1, opacity),
                 &middle,

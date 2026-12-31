@@ -3609,6 +3609,8 @@ fn device27_diagnostics_are_only_visible_with_timing() {
     use crate::control::UnclearKind;
     let mut answer = Answer::new(answer::Ending::Failed, None);
     answer.skips.video_skip = Some(crate::control::VideoSkip::RtcpOctets);
+    answer.skips.stop_kind = Some(crate::control::StopKind::DispatchEpoch);
+    answer.skips.stop_stage = Some(crate::control::StopStage::PreDown);
     for (kind, code) in [
         (UnclearKind::NoMarker, "no_marker"),
         (UnclearKind::MultiApp, "multi_app"),
@@ -3620,7 +3622,9 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         let without = answer_json(&answer, false).unwrap();
         assert_eq!(with["video_skip"], "rtcp_octets");
         assert_eq!(with["unclear_kind"], code);
-        for name in ["video_skip", "unclear_kind"] {
+        assert_eq!(with["stop_kind"], "dispatch_epoch");
+        assert_eq!(with["stop_stage"], "pre_down");
+        for name in ["video_skip", "unclear_kind", "stop_kind", "stop_stage"] {
             assert!(without.get(name).is_none());
         }
     }

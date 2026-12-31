@@ -369,6 +369,48 @@ pub enum TapsStop {
     Deadline,
 }
 
+/// Closed timing vocabulary. Never carry a process name, text or coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopKind {
+    FrontEpochDeadline,
+    PointSource,
+    PointApp,
+    PointLayout,
+    PictureWatch,
+    CanvasChanged,
+    Direction,
+    DispatchEpoch,
+    Gap,
+    Doubt,
+    Different,
+    FirstList,
+    Unclear,
+    WrongFront,
+    ArmSource,
+    PreparedView,
+    Stop,
+    Closing,
+    Takeover,
+    Halt,
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopStage {
+    Request,
+    FrontBefore,
+    FrontAfter,
+    Compare2,
+    Compare3,
+    Arm,
+    Canvas1,
+    Canvas2,
+    PreDown,
+    Down,
+}
+
 /// What a phone must be able to do. Every call may be dropped halfway when it
 /// takes too long, and the next call must still work.
 pub trait Device: Send + 'static {
@@ -508,6 +550,7 @@ pub trait Device: Send + 'static {
         VideoSkip::NoKeyframe
     }
     fn unclear(&self, _kind: UnclearKind) {}
+    fn stopped(&self, _kind: StopKind, _stage: StopStage) {}
     /// Optional local timing diagnostics. This never contacts the phone.
     fn calculator_skip(&self, _skip: CalculatorSkip) {}
     /// The decoder is caught up to this complete, marked picture on a
@@ -716,6 +759,10 @@ pub(crate) struct PictureWatch {
 }
 
 impl PictureWatch {
+    fn single_repeat(self, old: Self) -> bool {
+        self.repeats_only(old) && self.changes - old.changes == 1
+    }
+
     pub(crate) fn repeats_only(self, old: Self) -> bool {
         self.source == old.source
             && self.changes > old.changes
@@ -1419,6 +1466,8 @@ pub enum Reason {
     OtherFieldText,
     #[error("the element is no longer where it was")]
     Moved,
+    #[error("the screen changed and changed back while the tap was being checked")]
+    PictureReverted,
     /// For [`Control::tap_row`].
     #[error(
         "the keys were not in the same places afterwards, so it is not clear which ones were pressed"
@@ -1793,6 +1842,8 @@ pub enum Press {
 /// What the caller saw. A private comparison can replace the shot ID but
 /// cannot change the original pixels or restart the decision interval.
 pub(crate) struct PictureDecision {
+    /// Only a first use can restart verification, even if compare replaced the shot.
+    pub unused_watch: Option<PictureWatch>,
     pub delivered_at: Instant,
     pub original: Arc<[u8]>,
     /// Third sample of a verified animation. Never renew the original deadline.
@@ -2635,7 +2686,11 @@ enum Ask {
         Duration,
         oneshot::Sender<Result<Look, Reason>>,
     ),
-    Capture(Option<Front>, oneshot::Sender<Result<Shot, Reason>>),
+    Capture(
+        Option<Front>,
+        Option<(PictureWatch, StopStage)>,
+        oneshot::Sender<Result<Shot, Reason>>,
+    ),
     Tree(Read, TreeUse, oneshot::Sender<TreeReply>),
     Open(Launch, Option<Instant>, oneshot::Sender<Report>),
     Tap(
@@ -3169,7 +3224,14 @@ impl Control {
 
     /// The screen as a complete PNG.
     pub async fn capture(&self) -> Result<Shot, Reason> {
-        self.ask(|tx| Ask::Capture(None, tx))
+        self.compare_capture(None).await
+    }
+
+    pub(crate) async fn compare_capture(
+        &self,
+        compare: Option<(PictureWatch, StopStage)>,
+    ) -> Result<Shot, Reason> {
+        self.ask(|tx| Ask::Capture(None, compare, tx))
             .await
             .unwrap_or_else(|(_, e)| Err(e))
     }
@@ -3177,7 +3239,7 @@ impl Control {
     /// The same, but only if `front` is still in front after it. The caller has just
     /// asked for that.
     pub async fn capture_of(&self, front: Front) -> Result<Shot, Reason> {
-        self.ask(|tx| Ask::Capture(Some(front), tx))
+        self.ask(|tx| Ask::Capture(Some(front), None, tx))
             .await
             .unwrap_or_else(|(_, e)| Err(e))
     }

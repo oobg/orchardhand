@@ -113,12 +113,22 @@ impl TapEvents {
     /// A listener that appears mid-contact can join only with a clean log.
     /// Pin its identity as soon as it appears, even before reconciliation.
     pub(super) fn update(&mut self, revision: Option<&FrontRevision>) -> Result<(), Reason> {
+        self.update_point(revision).map_err(|_| Reason::Interrupted)
+    }
+
+    pub(super) fn update_point(
+        &mut self,
+        revision: Option<&FrontRevision>,
+    ) -> Result<(), StopKind> {
         let now = Self::new(revision, self.layout.is_some());
-        if self.app_changes != now.app_changes
-            || self.layout != now.layout
-            || (self.source.is_some() && self.source != now.source)
-        {
-            return Err(Reason::Interrupted);
+        if self.source.is_some() && self.source != now.source {
+            return Err(StopKind::PointSource);
+        }
+        if self.app_changes != now.app_changes {
+            return Err(StopKind::PointApp);
+        }
+        if self.layout != now.layout {
+            return Err(StopKind::PointLayout);
         }
         *self = now;
         Ok(())

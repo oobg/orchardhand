@@ -539,6 +539,29 @@ impl Session {
             answer.calls.clear();
         } else {
             answer.skips = *self.calls.skips();
+            match answer.reason.as_ref().map(|why| why.code.as_str()) {
+                Some("stopped") => {
+                    answer
+                        .skips
+                        .stop_kind
+                        .get_or_insert(control::StopKind::Interrupted);
+                    answer
+                        .skips
+                        .stop_stage
+                        .get_or_insert(control::StopStage::Request);
+                }
+                Some("taken_over") => {
+                    answer.skips.stop_kind = Some(control::StopKind::Takeover);
+                    answer
+                        .skips
+                        .stop_stage
+                        .get_or_insert(control::StopStage::Request);
+                }
+                _ => {
+                    answer.skips.stop_kind = None;
+                    answer.skips.stop_stage = None;
+                }
+            }
         }
         answer
     }
@@ -1714,6 +1737,7 @@ impl Session {
                 };
                 let control = control.keeping_out(self.still_permitted()?.protected());
                 let decision = control::PictureDecision {
+                    unused_watch: seen.watch.filter(|_| !seen.is_used && single),
                     delivered_at: seen.delivered_at,
                     original: seen.png.clone(),
                     canvas,
@@ -2285,22 +2309,22 @@ impl Session {
             self.still_permitted()?;
             let current = self.control.picture_watch(shot.id);
             if watch.is_none() || current == watch {
-                return Ok(false);
-            }
-            if single
-                && !seen.is_used
-                && current
-                    .zip(watch)
-                    .is_some_and(|(new, old)| new.repeats_only(old))
-            {
-                return Ok(true);
+                return Ok(());
             }
             Err(Why::from(&Reason::MayBeCovered))
         };
         let target = points.first().copied();
+        let original =
+            watch.filter(|_| single && !seen.is_used && matches!(seen.front, Front::App(_)));
+        let sample = |stage| {
+            self.control
+                .compare_capture(original.map(|watch| (watch, stage)))
+        };
         let compared = async {
-            let mut shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
-            let repeated = check(&shot)?;
+            let mut shot = sample(control::StopStage::Compare2)
+                .await
+                .map_err(|r| Why::from(&r))?;
+            check(&shot)?;
             tokio::task::spawn_blocking(move || {
                 let mut pair = None;
                 let alike = (orientation == shot.orientation).then(|| {
@@ -2317,7 +2341,7 @@ impl Session {
                         picture::is_alike(&before, &shot.png, &points)
                     }
                 });
-                (alike, shot, pair, repeated)
+                (alike, shot, pair)
             })
             .await
             .map_err(|e| {
@@ -2327,7 +2351,7 @@ impl Session {
                 )
             })
         };
-        let (alike, mut shot, pair, repeated) = timer.time("compare screen", compared).await?;
+        let (alike, mut shot, pair) = timer.time("compare screen", compared).await?;
         let Some(alike) = alike else {
             let reason = control::tree::Orientation::for_input(shot.orientation)
                 .err()
@@ -2338,7 +2362,9 @@ impl Session {
         if let (Some(pair), Some(point)) = (pair, target) {
             // A page replacement can leave a button in exactly the same
             // place. Require the changed background to keep moving.
-            let next = self.control.capture().await.map_err(|r| Why::from(&r))?;
+            let next = sample(control::StopStage::Compare3)
+                .await
+                .map_err(|r| Why::from(&r))?;
             check(&next)?;
             let (latest, animated) = tokio::task::spawn_blocking(move || {
                 let animated = next.orientation == orientation
@@ -2361,9 +2387,6 @@ impl Session {
         self.is_fresh(seen)?;
         seen.shot = shot.id;
         self.still_permitted()?;
-        if alike && repeated {
-            return Ok(Some(seen.png.clone()));
-        }
         Ok(canvas_only.then(|| shot.png.into()))
     }
 

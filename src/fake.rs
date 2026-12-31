@@ -1264,6 +1264,61 @@ mod touch_boundaries {
         (count("down "), count("up "))
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn device550_stop_or_close_during_reconciliation_prevents_contact() {
+        for close in [false, true] {
+            let phone = Fake::default();
+            let control = connected(&phone)
+                .await
+                .synchronizing("test", || Some(vec![]));
+            phone.state().heard = Some(watch::Sender::new(None));
+            phone.tell();
+            let log = phone.state().log.clone();
+            log.reconciled();
+            phone.shows(RawTree {
+                app_name: Some("Canvas".into()),
+                size: Some((1., 1.)),
+                orientation: Some(Orientation::Portrait),
+                has_ended: true,
+                ..Default::default()
+            });
+            let shot = control.capture().await.unwrap();
+            control.accept_image(&shot);
+            let decision = crate::control::PictureDecision {
+                unused_watch: Some(control.picture_watch(shot.id).unwrap()),
+                delivered_at: Instant::now(),
+                original: shot.png.into(),
+                canvas: None,
+            };
+            let (arrived, pending) = tokio::sync::oneshot::channel();
+            phone.before_input(move || {
+                log.app_state(Front::App(TARGET.into()), true, false);
+                arrived.send(()).unwrap();
+            });
+            let tap = Tap {
+                expect: Some(Expect::App(TARGET.into())),
+                seen: Some(shot.id),
+                target: Target::Point(Point::new(0.89, 0.265).unwrap()),
+                press: Press::Once,
+                wait: Wait::Sent,
+            };
+            let stop = async {
+                pending.await.unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if close {
+                    control.close().await
+                } else {
+                    control.stop().await
+                }
+            };
+            let (report, released) = tokio::join!(control.tap_checked(tap, Some(decision)), stop);
+            assert!(released);
+            assert_eq!(report.outcome, Outcome::NotSent);
+            assert_eq!(report.reason, Some(Reason::Interrupted));
+            assert_eq!(touches(&phone), (0, 0));
+        }
+    }
+
     async fn confirm_during_permit(index: usize, change: Front) {
         let phone = Fake::default();
         let control = connected(&phone).await;
