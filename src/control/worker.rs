@@ -2427,6 +2427,7 @@ impl<C: Connect> Worker<C> {
             } else {
                 None
             };
+        let confirmed_launch = launching && (verified_arrival || direct.is_some());
         let (mut before, mut began) = match direct.or(current).or(arrival).or(known).or(just_seen) {
             Some(seen) => seen,
             None => {
@@ -2495,6 +2496,22 @@ impl<C: Connect> Worker<C> {
         let starting = (self.trust_events && monitor.is_none())
             .then(|| self.device.as_ref()?.front_revision())
             .flatten();
+        // A launch can already have published Calculator while its
+        // process list or motion flag is still settling. Pin that exact
+        // publication before submitting AX. It cannot authorize input.
+        let pending_pad = confirmed_launch
+            && self.tracks.read_result
+            && self.reader.managed
+            && how.quick
+            && matches!(&before, Front::App(id) if id == crate::elements::CALCULATOR)
+            && starting.as_ref().is_some_and(|start| {
+                start.tracks_app
+                    && !start.unclear
+                    && !start.provisional
+                    && start.last.as_deref() == Some(&before)
+                    && start.arrival() == Some(&before)
+            })
+            && self.news().is_some_and(|heard| heard.front == before);
         let reading = self.start_reading(how.quick).map_err(Unread::Refused)?;
         let result = tokio::select! {
             biased;
@@ -2646,7 +2663,20 @@ impl<C: Connect> Worker<C> {
             && before == after
             && let Some(start) = &starting
         {
-            monitor = self.first_view_after_read(start, &before).await;
+            if pending_pad && raw.has_ended {
+                monitor = Box::pin(self.settled_pad(start, &before)).await?;
+                // A late publication still needs an independent foreground
+                // and direction check after permission, before first down.
+                self.verify_launch = true;
+                if let Some(view) = &monitor
+                    && self.trusted_root(view).is_some_and(|old| old != label)
+                {
+                    self.block_screen();
+                    return Err(moved());
+                }
+            } else {
+                monitor = self.first_view_after_read(start, &before).await;
+            }
             self.check_news()?;
         }
         if let Some(old) = monitor {
@@ -3310,7 +3340,14 @@ impl<C: Connect> Worker<C> {
                         self.wait_for_transition(None, until, None).await?;
                     }
                     if asked.elapsed() < NOTICE {
-                        self.hold(NOTICE).await?;
+                        if matches!(check, ForegroundCheck::Direct)
+                            && self.opened.is_some()
+                            && self.reader.state.layouts.checking_version()
+                        {
+                            self.keypad_beat(until).await?;
+                        } else {
+                            self.hold(NOTICE).await?;
+                        }
                     }
                     if Instant::now() >= until {
                         if self.tracks.batch.is_some()

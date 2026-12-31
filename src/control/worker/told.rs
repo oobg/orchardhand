@@ -97,6 +97,50 @@ impl<C: Connect> Worker<C> {
         })
     }
 
+    // Wake on the next publication instead of sleeping past it. The
+    // caller rechecks the original launch history before using the news.
+    pub(super) async fn keypad_beat(&mut self, until: Instant) -> Result<(), Reason> {
+        let wait = NOTICE.min(until.saturating_duration_since(Instant::now()));
+        if let Some(mut fronts) = self.device.as_mut().and_then(Device::fronts) {
+            fronts.borrow_and_update();
+            if matches!(timeout(wait, fronts.changed()).await, Ok(Err(_))) {
+                return Err(Reason::Interrupted);
+            }
+            self.still_wanted()
+        } else {
+            self.hold(wait).await
+        }
+    }
+
+    // A direct closing answer can only corroborate the original
+    // publication. Require the listener itself to have reconciled the
+    // same epoch, including the layout and all foreground events.
+    pub(super) async fn settled_pad(
+        &mut self,
+        start: &crate::control::FrontRevision,
+        before: &Front,
+    ) -> Result<Option<snapshot::View>, Unread> {
+        let until = self.deadline.min(Instant::now() + PICTURE_AFTER);
+        loop {
+            self.check_news()?;
+            let now = self.device.as_ref().and_then(Device::front_revision);
+            if now.is_none_or(|rev| rev.epoch() != start.epoch() || rev.gaps != start.gaps) {
+                return Ok(None);
+            }
+            if let Some(view) = self.monitored() {
+                return Ok((view.source == start.source
+                    && view.app_changes == start.app_changes
+                    && view.layout == start.changes
+                    && view.front == *before)
+                    .then_some(view));
+            }
+            if Instant::now() >= until {
+                return Ok(None);
+            }
+            self.keypad_beat(until).await.map_err(Unread::Refused)?;
+        }
+    }
+
     /// Hear about other apps while an input goes out. Only for right after the
     /// right one was in front.
     pub(super) fn stay_in(&mut self, expect: &Expect) {

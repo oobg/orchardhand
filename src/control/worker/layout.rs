@@ -310,7 +310,7 @@ impl<C: Connect> Worker<C> {
     // notification. A change while waiting spends this attempt.
     pub(super) async fn await_layout_origin(&mut self) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
-        if !cache.enabled() || cache.tried_disk || !self.reader.managed {
+        if !cache.enabled() || cache.tried_disk && cache.known.is_none() || !self.reader.managed {
             return Ok(());
         }
         let Some(start) = self.device.as_ref().and_then(Device::front_revision) else {
@@ -327,9 +327,13 @@ impl<C: Connect> Worker<C> {
         {
             return Ok(());
         }
+        // A direct Home reply may precede a full heartbeat interval and
+        // its lock reply. Overlap this launch's version lookup with that
+        // wait. Neither an old listing nor a previous launch can supply it.
+        self.start_layout_version();
         let until = self
             .deadline
-            .min(Instant::now() + PICTURE_AFTER.min(self.limits.settle));
+            .min(Instant::now() + APP_KNOWN.min(self.limits.settle));
         while Instant::now() < until {
             self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                 .await?;
@@ -490,8 +494,7 @@ impl<C: Connect> Worker<C> {
             result?;
             let until = until.min(Instant::now() + PICTURE_AFTER);
             while Instant::now() < until && self.monitored().is_none() {
-                self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
-                    .await?;
+                self.keypad_beat(until).await?;
             }
         }
         Ok(())
@@ -740,9 +743,11 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) async fn verify_launch_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
-        // Without video a silent half-turn during permission can leave
-        // the app and the dimensions unchanged. Keep the AX direction pinned.
-        if matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad)) {
+        // A late listener or missing video cannot rule out a silent
+        // half-turn during permission. Keep the AX direction pinned.
+        if self.reader.managed
+            || matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad))
+        {
             let way = self.orientation_now().await;
             self.pin_direction(way)?;
         }

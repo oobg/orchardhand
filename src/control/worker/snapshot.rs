@@ -283,6 +283,12 @@ impl<C: Connect> Worker<C> {
         })
     }
 
+    pub(super) fn same_keypad(&mut self, clear: &Clear) -> bool {
+        self.watched_still()
+            .is_some_and(|(_, live)| live.same_channel(&clear.stream))
+            && self.pad_pixels(clear.top) == Some(clear.pixels)
+    }
+
     pub(super) fn offer_clear(
         &mut self,
         mut clear: Clear,
@@ -300,11 +306,7 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Ac(SkipReason::Frame));
             return;
         };
-        if self.pad_pixels(clear.top) != Some(clear.pixels)
-            || self
-                .watched_still()
-                .is_none_or(|(_, live)| !live.same_channel(&clear.stream))
-        {
+        if !self.same_keypad(&clear) {
             self.skip(CalculatorSkip::Ac(SkipReason::Pixels));
             return;
         }
