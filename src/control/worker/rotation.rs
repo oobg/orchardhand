@@ -197,16 +197,16 @@ impl<C: Connect> Worker<C> {
             let next = self.canvas_sample(expect).await?;
             let current = proof.pending.take().unwrap();
             let baseline = proof.baseline.clone();
-            let stable = tokio::task::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 use crate::control::picture::fixed_canvas;
-                pending.is_none_or(|earlier| fixed_canvas(&earlier, &current, &next, point))
-                    && fixed_canvas(&baseline, &current, &next, point)
+                fixed_canvas(&baseline, &current, &next, point)?;
+                if let Some(earlier) = pending {
+                    fixed_canvas(&earlier, &current, &next, point)?;
+                }
+                Ok(())
             })
             .await
-            .unwrap_or(false);
-            if !stable {
-                return Err(Reason::Moved);
-            }
+            .map_err(|_| Reason::Moved)??;
         }
         self.check_picture_watch()?;
         if !infer {

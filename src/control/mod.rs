@@ -1466,6 +1466,8 @@ pub enum Reason {
     OtherFieldText,
     #[error("the element is no longer where it was")]
     Moved,
+    #[error("the screen changed and changed back while the tap was being checked")]
+    PictureReverted,
     /// For [`Control::tap_row`].
     #[error(
         "the keys were not in the same places afterwards, so it is not clear which ones were pressed"

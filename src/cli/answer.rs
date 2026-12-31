@@ -733,7 +733,7 @@ impl From<&Reason> for Why {
             Reason::TopEdge => Code::TopEdge,
             Reason::BottomEdge => Code::BottomEdge,
             Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
-            Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
+            Reason::Moved | Reason::PictureReverted | Reason::KeptChanging => Code::ScreenChanged,
             Reason::OldMark | Reason::UsedScreen => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,

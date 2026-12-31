@@ -510,6 +510,37 @@ async fn device550_repeat_during_comparison_arm_or_canvas() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn device550_transient_edits_during_the_restarted_proof_block_contact() {
+    for opacity in [3, 4] {
+        for (middle, last) in [(100, 210), (24, 24)] {
+            for label in ["Pay $90", "SEND", "DELETE", "Pay $80"] {
+                let (phone, folder, log) = on_canvas();
+                let mut session = start(&phone, &folder);
+                phone.at().picture = blended_canvas(24, "Pay $80", opacity);
+                assert!(ask(&mut session, Request::Screen).await.capture.is_some());
+                phone.at().during_arm = Some(Box::new(move |p| {
+                    repeat_front(&log);
+                    p.picture = blended_canvas(middle, label, opacity);
+                    p.next_picture = Some(blended_canvas(last, "Pay $80", opacity));
+                }));
+                let answer = ask(&mut session, image_dismiss()).await;
+                if label == "Pay $80" {
+                    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+                    assert_eq!(phone.taps(), 1);
+                } else {
+                    assert!(
+                        phone.at().touches.is_empty(),
+                        "{label}, opacity {opacity}/4, background {middle}"
+                    );
+                    assert_refused(&answer, "screen_changed");
+                    assert_eq!(phone.at().captures, 3);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn device550_repeat_never_clears_a_veto() {
     for case in [
         "other",

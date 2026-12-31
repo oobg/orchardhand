@@ -77,8 +77,9 @@ the point the top 6% is ignored and up to 20% of the remaining squares may chang
 On a canvas with complete accessibility readings but no controls before and after preparation, a single tap can
 also reach a fixed button over an animated background. The original and two private pictures must show
 that each pixel either stays fixed or changes in both comparisons. Fixed letters can share a square with
-moving pixels. A change that settles or first appears in the third picture stops the tap. Fewer than half
-the squares may move. The button must be visible and the area around it must stay fixed.
+moving pixels. A change that settles or first appears in the third picture stops the tap. A pixel or
+letter edge that changes and then returns to its original state also stops the tap (`screen_changed`).
+Fewer than half the squares may move. The button must be visible and the area around it must stay fixed.
 This requires an uninterrupted app watch. After preparation, even with a known orientation, the phone
 checks the canvas against the last verified picture and asks again which app is in front. If the pixels
 differ, the same three-picture rule applies again.
