@@ -8,6 +8,14 @@ use crate::control::{
     Unpicked, Unsure, batch_begun, event::Evidence, tree::Tapped,
 };
 
+// Animation starts at the actual reply. The deadline also accounts for
+// any time already spent waiting for the launch origin.
+#[derive(Clone, Copy)]
+pub(super) struct LaunchTiming {
+    pub(super) replied: Instant,
+    pub(super) settle_by: Instant,
+}
+
 /// The listener may not even have a channel when the first finger goes down.
 #[derive(Clone)]
 pub(super) struct TapEvents {
@@ -24,8 +32,7 @@ pub(super) struct TapEvents {
     // Only the launch preflight may account for a lagging direct Home
     // list, and only through the sample it explicitly replaces.
     retry_home_through: u64,
-    // Time since the launch acknowledgement includes preparation.
-    pub(super) replied: Option<Instant>,
+    pub(super) timing: Option<LaunchTiming>,
     arrived: bool,
     // A normal run selects the next target anew. A row keeps its points.
     layout: Option<u64>,
@@ -39,7 +46,7 @@ impl TapEvents {
             foreground_events: revision.map_or(0, |r| r.foreground_events),
             origin: None,
             confirmed: false,
-            replied: None,
+            timing: None,
             watched_origin: false,
             retry_home_through: 0,
             arrived: false,
@@ -64,8 +71,8 @@ impl TapEvents {
         events
     }
 
-    pub(super) fn at(mut self, replied: Instant) -> Self {
-        self.replied = Some(replied);
+    pub(super) fn at(mut self, replied: Instant, settle_by: Instant) -> Self {
+        self.timing = Some(LaunchTiming { replied, settle_by });
         self
     }
 

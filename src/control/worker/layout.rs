@@ -305,6 +305,54 @@ impl Cache {
 }
 
 impl<C: Connect> Worker<C> {
+    // A direct Home answer can beat the first reconciled heartbeat.
+    // Establish the origin before launch, never retroactively from an app
+    // notification. A change while waiting spends this attempt.
+    pub(super) async fn await_layout_origin(&mut self) -> Result<(), Reason> {
+        let cache = &self.reader.state.layouts;
+        if !cache.enabled() || cache.tried_disk || !self.reader.managed {
+            return Ok(());
+        }
+        let Some(start) = self.device.as_ref().and_then(Device::front_revision) else {
+            return Ok(());
+        };
+        if start.screen.is_some() && !start.provisional && start.last.is_some()
+            || start.unclear
+            || start.last.as_deref().is_some_and(|f| f != &Front::Home)
+            || cache
+                .file
+                .as_ref()
+                .and_then(LayoutFile::load::<Layout>)
+                .is_none()
+        {
+            return Ok(());
+        }
+        let until = self
+            .deadline
+            .min(Instant::now() + PICTURE_AFTER.min(self.limits.settle));
+        while Instant::now() < until {
+            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                .await?;
+            let rev = self
+                .device
+                .as_ref()
+                .and_then(Device::front_revision)
+                .ok_or(Reason::Interrupted)?;
+            if rev.source != start.source
+                || rev.changes != start.changes
+                || rev.unclear
+                || rev.last.as_deref().is_some_and(|f| f != &Front::Home)
+            {
+                return Err(Reason::Interrupted);
+            }
+            if !rev.provisional && rev.screen.is_some() && rev.last.as_deref() == Some(&Front::Home)
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     // Ask for the current build during the animation. A slow listing stays
     // with the usual list owner and disables reuse for this launch.
     pub(super) fn start_layout_version(&mut self) {
@@ -407,9 +455,9 @@ impl<C: Connect> Worker<C> {
             let until = self
                 .opened
                 .as_ref()
-                .and_then(|e| e.replied)
-                .unwrap_or_else(Instant::now)
-                + self.limits.settle;
+                .and_then(|e| e.timing)
+                .ok_or(Reason::Interrupted)?
+                .settle_by;
             // The process call has its own, potentially longer timeout.
             // Expiry cannot replace an observed Home with a service fault.
             let mut result = Err(Reason::Interrupted);
@@ -535,6 +583,16 @@ impl<C: Connect> Worker<C> {
             }
             return Ok(None);
         };
+        // Losing the disk record or version can force an AX scan. On a
+        // native stream that scan is also our only live bounds check.
+        if self
+            .device
+            .as_ref()
+            .and_then(Device::input_surface)
+            .is_none()
+        {
+            cache.recheck = Some(Recheck::Compare(old.layout.screen()));
+        }
         if cache.version.as_ref() != Some(&old.version)
             || candidate.as_ref() != Some(&old.layout)
             || !matches!(expect, Expect::App(id) if id == CALCULATOR)

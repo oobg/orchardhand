@@ -9,12 +9,14 @@ pub(super) struct Clear {
     pad: Tree,
     top: f64,
     pixels: seen::FrameMark,
+    stream: Changes,
     reported: bool,
 }
 
 pub(super) struct Button {
     pub screen: Snapshot,
     pub(super) clear_only: bool,
+    pub(super) renewed: bool,
     pub(super) stationary: bool,
     /// None before the first tap on a screen delivered to this reader.
     pub id: Option<String>,
@@ -117,6 +119,14 @@ pub(super) fn copy_without_handles(tree: &mut Tree, quick: bool) -> Tree {
 }
 
 impl Button {
+    pub(super) fn lost_result_view(&self, how: &Read, view: Option<&View>) -> bool {
+        self.id.is_none()
+            && self.screen.result_bounds.is_some()
+            && self.screen.delivered()
+            && self.screen.matches(how)
+            && view != Some(&self.screen.view)
+    }
+
     /// Only a delivered result can attest to AC after the last digit.
     /// Both the moving and stationary paths check the same picture,
     /// stream and listener through dispatch.
@@ -241,12 +251,22 @@ impl<C: Connect> Worker<C> {
         self.reader.state.ax = self.reader.state.ax.take().filter(valid);
     }
 
-    pub(super) fn clear_evidence(&mut self, tree: &mut Tree) -> Option<Clear> {
+    pub(super) fn clear_evidence(
+        &mut self,
+        tree: &mut Tree,
+        picture: Option<(crate::control::TapFrame, Changes)>,
+    ) -> Option<Clear> {
         if !self.reader.managed || tree.screen.direction() != Ok(Orientation::Portrait) {
             return None;
         }
         let (pad, top) = clear_pad(tree)?;
-        let pixels = self.pad_pixels(top)?;
+        if !(crate::control::TOP_EDGE..1.).contains(&top) {
+            return None;
+        }
+        let (pixels, stream) = match picture {
+            Some((frame, stream)) => (seen::mark_from(frame, top)?, stream),
+            None => (self.pad_pixels(top)?, self.watched_still()?.1),
+        };
         let reported = match self.device.as_ref()?.input_surface() {
             Some((front, size)) if Some(&front) == tree.front.as_ref() && size == tree.screen => {
                 true
@@ -258,6 +278,7 @@ impl<C: Connect> Worker<C> {
             pad,
             top,
             pixels,
+            stream,
             reported,
         })
     }
@@ -279,7 +300,11 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Ac(SkipReason::Frame));
             return;
         };
-        if self.pad_pixels(clear.top) != Some(clear.pixels) {
+        if self.pad_pixels(clear.top) != Some(clear.pixels)
+            || self
+                .watched_still()
+                .is_none_or(|(_, live)| !live.same_channel(&clear.stream))
+        {
             self.skip(CalculatorSkip::Ac(SkipReason::Pixels));
             return;
         }
@@ -303,10 +328,42 @@ impl<C: Connect> Worker<C> {
         self.button = Some(Button {
             screen,
             clear_only: true,
+            renewed: false,
             stationary: false,
             id: None,
             selected_at: None,
         });
+    }
+
+    // Only an explicit All Clear can earn one further selection. A new
+    // post-lift picture must independently match the entire key region.
+    // Never renew C, a sent-only tap, or a previous renewal.
+    pub(super) fn renew_clear(&mut self, clear: Clear, how: &Read) {
+        let Some(old) = self.button.take() else {
+            return;
+        };
+        if old.renewed
+            || !old.screen.delivered()
+            || self.monitored().as_ref() != Some(&old.screen.view)
+            || self.last_up.is_none()
+            || self.stationary_mark().is_none()
+            || self
+                .watched_still()
+                .is_none_or(|(scene, _)| scene.changed < self.last_up)
+            || old.screen.result_bounds == Some(ResultBounds::Reported) && !clear.reported
+        {
+            return;
+        }
+        self.offer_clear(
+            clear,
+            &old.screen.tree,
+            how,
+            old.screen.view,
+            Instant::now(),
+        );
+        if let Some(button) = &mut self.button {
+            button.renewed = true;
+        }
     }
 
     pub(super) fn remember_result(
@@ -586,6 +643,7 @@ impl<C: Connect> Worker<C> {
             .map(|screen| Button {
                 screen,
                 clear_only: false,
+                renewed: false,
                 stationary: false,
                 id: None,
                 selected_at: None,

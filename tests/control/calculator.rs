@@ -2426,6 +2426,74 @@ async fn display_row(protected: bool) -> (Shared, Control, Read) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn device555_display_settles_after_the_lift_hold() {
+    let (phone, control, how) = display_row(true).await;
+    let stream = Arc::new(watch::Sender::new(STILL));
+    {
+        let mut p = at(&phone);
+        p.stream = Some(stream.clone());
+        tree_of(&mut p).elements.last_mut().unwrap().traits = Some((1 << 33) | (1 << 42));
+    }
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    let up = *at(&phone).times.last().unwrap();
+    let draw = async {
+        tokio::time::sleep_until(up + Duration::from_millis(270)).await;
+        stream.send_modify(|scene| {
+            scene.changed = Some(Instant::now());
+            scene.is_still = false;
+        });
+        sleep(Duration::from_millis(150)).await;
+        stream.send_modify(|scene| scene.is_still = true);
+    };
+    let (result, ()) = tokio::join!(control.read_tree(how), draw);
+    let tree = result.unwrap();
+    let p = at(&phone);
+    assert_eq!((p.identifiers.len(), p.tree_requests), (1, 1));
+    assert_eq!(tree.elements[0].identifier.as_deref(), Some(RESULT));
+    assert!(up.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn device555_display_wait_preserves_vetoes_and_falls_back_once() {
+    for case in ["touch", "locked", "layout", "turn", "namesake", "moving"] {
+        let (phone, control, how) = display_row(true).await;
+        let stream = Arc::new(watch::Sender::new(STILL));
+        at(&phone).stream = Some(stream.clone());
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len());
+        let up = *at(&phone).times.last().unwrap();
+        stream.send_replace(Scene {
+            changed: Some(up),
+            ..Scene::default()
+        });
+        let intervene = async {
+            tokio::time::sleep_until(up + Duration::from_millis(360)).await;
+            let mut p = at(&phone);
+            match case {
+                "touch" => p.heard.as_ref().unwrap().log.changed(true),
+                "locked" => tell(p.heard.as_ref().unwrap(), Front::Locked),
+                "layout" => p.heard.as_ref().unwrap().log.changed(false),
+                "turn" => tree_of(&mut p).orientation = Some(Orientation::UpsideDown),
+                "namesake" => p.front = Front::App(APP.into()),
+                _ => return,
+            }
+            stream.send_modify(|scene| scene.is_still = true);
+        };
+        let (result, ()) = tokio::join!(control.read_tree(how), intervene);
+        let p = at(&phone);
+        assert_eq!(p.downs.len(), SUM.len());
+        if case == "moving" {
+            assert!(result.unwrap().complete);
+            assert_eq!((p.identifiers.len(), p.tree_requests), (0, 2));
+            assert!(up.elapsed() < Duration::from_secs(2));
+        } else {
+            assert!(result.is_err(), "{case}: {result:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn one_display_question_replaces_the_result_dump() {
     for protected in [true, false] {
         let (phone, control, how) = display_row(protected).await;

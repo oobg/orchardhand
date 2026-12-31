@@ -480,8 +480,11 @@ video can also qualify when it precedes the dump and there has been no motion.
 
 After a complete Calculator result, the reader can keep a separately redacted quick map built without
 identifiers. It compares the public labels and kinds, requires the same reader and policy, and waits for
-acknowledgement of the full result. Clear can consume this map once. The location cannot be carried over
-from a previous tap because Clear can turn into All Clear.
+acknowledgement of the full result. Clear can consume this map once. A tap on C cannot establish
+All Clear. For an explicit AC tapped with `--wait seen`, a changed display can supply a second
+one-use AC candidate. It requires a new stationary picture after lift on the same stream, the
+original listener generation and identical pixels from the top of AC down. The second selection
+repeats the bounds, direction and post-permission foreground checks and cannot renew itself.
 
 When a Calculator row has to read its keys, a cold decoder can request its first key frame
 on the existing stream during that scan. For a single named Calculator tap that needs feedback,
@@ -556,7 +559,12 @@ an overlay or an unreported switch.
 
 For the [learned Calculator keypad](../reference/learned-times.md#fixed-keypad), only a monitored
 return through Home and a positive Calculator arrival from that reconciled origin can qualify.
-The listener must have reconciled the foreground and stopped reporting motion. When the arrival
+A direct Home answer can beat the first listener publication. With a saved layout the worker
+allows up to 300 ms before launch for the same listener to reconcile Home. This wait counts
+toward the five-second limit shared by launch confirmation and keypad reconciliation.
+The minimum animation hold still starts at the actual launch reply. After the animation
+it allows up to 500 ms within the launch deadline for the monitored app and keypad picture
+before looking up the layout or starting the first scan. When the arrival
 invalidates its process list, the worker asks for the replacement during the launch animation.
 Only the listener can reconcile it on a later lock heartbeat. A matching app version, file and
 portrait picture are also required. On the first launch after reconnecting, the worker checks a
@@ -608,6 +616,8 @@ the worker asks for the foreground in parallel with orientation. Matching pixels
 heartbeat alone can miss an unannounced switch to another bundle with the same name.
 A learned row with `--read` starts a quick handle scan after the first contact and joins it
 before returning the row. Its app root, orientation, layout, fixed keys and listener must agree.
+The scan may end during a highlight. The worker holds the verified launch picture only until
+the scan identifies the AC region, then compares its fingerprint with the settled result.
 No handle is ever written to disk or used on a later launch. An app change, lock, local touch, layout event or
 gap invalidates the evidence. A failed dispatch never triggers automatic replay.
 
@@ -679,7 +689,9 @@ opening app check. Every result scan closes with an independent process list and
 even when no display handle was available and the exclusion list is empty. The direction at the
 start and end of the scan must match the row. With that listener the worker allows 300 ms from
 the last lift for feedback, including time spent confirming delivery.
-Overlapping highlights may still be moving then. The worker can use the complete result if the same
+Overlapping highlights may still be moving then. With a candidate display handle the worker waits
+up to another 500 ms for the same stream to settle, checking the listener throughout. If motion
+persists it skips the identifier query. The worker can use the complete result if the same
 monitor and foreground cover the row and scan, the AX root matches and the layout stays fixed during
 the scan. Missing identifiers or elements rule out a moving result even when the protected-app
 list is empty. Without that evidence, motion still prevents handing out the text. Unconfirmed cleanup

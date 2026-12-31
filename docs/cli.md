@@ -435,11 +435,14 @@ Only a complete, unambiguous Calculator keypad can reuse different arithmetic ke
 Clear or All Clear in Apple Calculator can use one fresh reading. The Korean and English clear keys
 can qualify even when an operator has an unfamiliar name, provided all ten digits are unambiguous and
 there is no field or dangerous prompt. The clear key can change its name from C to AC without a
-layout event, so each tap needs a fresh reading even when the app has another display name.
-The result just delivered by `taps --read` can supply that reading once. For example, if the result
+layout event, so a previous tap alone cannot identify the key.
+The result just delivered by `taps --read` can supply the first reading. For example, if the result
 shows `모두 지우기`, an immediate `ohand tap --name "모두 지우기"` can avoid another accessibility
 reading, including with `--wait seen`. A numeric result alone cannot identify AC. The worker must
-also have seen AC on the same keypad and verified its pixels. On a stationary result with no new
+also have seen AC on the same keypad and verified its pixels. If that AC tap reports a change
+with `--wait seen`, one more AC can qualify when a new stationary picture shows identical
+keypad pixels on the same monitored screen. C never qualifies for this repeat.
+On a stationary result with no new
 picture in 60 ms, continuous dated video, a fresh lock heartbeat and a new orientation check
 can confirm the same screen after permission. After a single-element result, the worker
 also verifies the bundle independently after permission. Without a local display report,

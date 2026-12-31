@@ -20,6 +20,9 @@ pub(super) struct Baseline {
 
 enum Pixels {
     Png(u64),
+    // Dispatch verifies this exact mark again before down. Compare only
+    // a new decoded frame on the same stream for stationary AC feedback.
+    Verified(FrameMark),
     Video(TapFrame),
 }
 
@@ -142,6 +145,16 @@ impl<C: Connect> Worker<C> {
 
     pub(super) fn result_frame(&mut self) -> Option<FrameMark> {
         mark(self.result_picture()?)
+    }
+
+    // The overlapping AX scan can finish during a key highlight. Hold
+    // one reference to the verified launch picture only until the scan
+    // supplies the cut for the keypad fingerprint.
+    pub(super) fn launch_picture(&mut self) -> Option<(TapFrame, Changes)> {
+        let expected = self.keypad_contact.as_ref()?.frame;
+        let (_, stream) = self.watched_still()?;
+        let frame = self.result_picture()?;
+        (mark(frame.clone())? == expected).then_some((frame, stream))
     }
 
     fn result_picture(&mut self) -> Option<TapFrame> {
@@ -297,7 +310,7 @@ fn mark(frame: TapFrame) -> Option<FrameMark> {
     mark_from(frame, crate::control::TOP_EDGE)
 }
 
-fn mark_from(frame: TapFrame, from: f64) -> Option<FrameMark> {
+pub(super) fn mark_from(frame: TapFrame, from: f64) -> Option<FrameMark> {
     let TapFrame::Current {
         generation,
         picture,
@@ -726,10 +739,19 @@ impl<C: Connect> Worker<C> {
         let listener = self.monitored().map(|v| (v.source, v.app_changes));
         self.same_app(app, listener).then_some(())?;
         let mut waiting_for_key = false;
-        let pixels = match self.device.as_ref()?.tap_frame() {
-            TapFrame::Unsupported if sent => return None,
-            TapFrame::Unsupported => Pixels::Png(self.captured_pixels(app, listener).await?),
-            frame => {
+        let verified = self
+            .keypad_contact
+            .as_ref()
+            .filter(|c| !sent && c.stationary_since.is_some())
+            .map(|c| c.frame)
+            .filter(|mark| self.stationary_mark() == Some(*mark));
+        let pixels = match (verified, self.device.as_ref()?.tap_frame()) {
+            (Some(mark), _) => Pixels::Verified(mark),
+            (None, TapFrame::Unsupported) if sent => return None,
+            (None, TapFrame::Unsupported) => {
+                Pixels::Png(self.captured_pixels(app, listener).await?)
+            }
+            (None, frame) => {
                 // Only the comparison starts anew. The AX reading and
                 // permission checks still cover every intervening change.
                 if !sent
@@ -764,6 +786,29 @@ impl<C: Connect> Worker<C> {
             if delivered.ok()? != before.app {
                 return None;
             }
+            if let Pixels::Verified(old) = before.pixels {
+                let until = until.min(Instant::now() + DRAWN);
+                loop {
+                    self.same_app(&before.app, before.listener).then_some(())?;
+                    if let Some((scene, live)) = self.watched_still()
+                        && live.same_channel(&before.stream)
+                        && scene.changed >= Some(changed)
+                        && let Some(now) = self.stationary_mark()
+                    {
+                        return Some(
+                            now == old
+                                && !live.has_changed().ok()?
+                                && self.same_app(&before.app, before.listener),
+                        );
+                    }
+                    if Instant::now() >= until {
+                        return None;
+                    }
+                    self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                        .await
+                        .ok()?;
+                }
+            }
             // Compare from the observed spike, even when it was too early
             // to attribute. Only a return to the same pixels can explain it.
             self.until_drawn_since(Some(changed), until).await.ok()?;
@@ -797,7 +842,7 @@ impl<C: Connect> Worker<C> {
                         .await
                         .ok()?
                 }
-                Pixels::Video(_) => return None,
+                Pixels::Video(_) | Pixels::Verified(_) => return None,
             };
             let (_, live) = self.watched_still()?;
             Some(

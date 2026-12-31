@@ -26,6 +26,335 @@ fn korean_pad(phone: &Fake) {
     state.dated_video = Some(Instant::now());
 }
 
+fn publish_home_after(phone: &Fake, delay: u32) -> impl Future<Output = ()> {
+    {
+        let mut state = phone.state();
+        state.pending_keypad_list = true;
+        state.log = Default::default();
+        state.log.record(&Front::Home);
+    }
+    async move {
+        sleep(delay * MS).await;
+        phone.state().pending_keypad_list = false;
+        phone.tell();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device555_saved_layout_does_not_extend_a_persistent_home() {
+    use crate::control::{Reason, TapsStop};
+
+    for confirmed in [false, true] {
+        for delay in [300, 280, 60] {
+            let store = temporary();
+            {
+                let (phone, control, calls) = setup(store.dir());
+                stationary_pad(&phone);
+                run(&control, &calls, true).await;
+            }
+            assert!(store.dir().join("fixed-layout.json").is_file());
+            let (phone, control, calls) = setup(store.dir());
+            stationary_pad(&phone);
+            assert_eq!(control.front().await.unwrap(), Front::Home);
+            let publish = publish_home_after(&phone, delay);
+            {
+                let mut state = phone.state();
+                state.listener_front = Some(Front::Home);
+                state.list_faults.clear();
+                // Exercise both the launch confirmation loop and the
+                // keypad reconciliation after an early direct answer.
+                if confirmed {
+                    state
+                        .launch_samples
+                        .push_back(Ok(Front::App(CALCULATOR.into())));
+                }
+                state
+                    .launch_samples
+                    .extend(std::iter::repeat_n(Ok(Front::Home), 32));
+            }
+            calls.clear();
+            let began = Instant::now();
+            let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), publish);
+            let trace = calls.since(began);
+            let launch = trace.iter().find(|c| c.call == "launch").unwrap();
+            assert_eq!((launch.at_ms, launch.ms), (u64::from(delay), 62));
+            let reason = report
+                .stopped
+                .as_ref()
+                .and_then(|s| s.report.reason.as_ref());
+            if confirmed {
+                assert_eq!(calls.skips().taps_stop, Some(TapsStop::Reconcile));
+                assert!(
+                    matches!(
+                        reason,
+                        Some(Reason::WrongApp {
+                            actual: Front::Home,
+                            ..
+                        })
+                    ),
+                    "{report:?}"
+                );
+            } else {
+                assert!(
+                    matches!(reason, Some(Reason::NotInFront(Front::Home))),
+                    "{report:?}"
+                );
+            }
+            assert!(
+                !trace
+                    .iter()
+                    .any(|c| matches!(c.call.as_str(), "touch" | "read elements"))
+            );
+            assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+            assert_eq!(
+                began.elapsed(),
+                5062 * MS,
+                "{confirmed} {delay}: {report:?} {trace:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device555_first_home_publication_precedes_the_disk_launch() {
+    let store = temporary();
+    {
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        run(&control, &calls, true).await;
+    }
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    assert_eq!(control.front().await.unwrap(), Front::Home);
+    let publish = publish_home_after(&phone, 60);
+    let began = Instant::now();
+    let (report, ()) = tokio::join!(control.taps_with_result(open_sum()), publish);
+    let trace = calls.since(began);
+    assert_eq!(report.done.len(), 11, "{report:?} {trace:?}");
+    let first = trace.iter().find(|c| c.call == "touch").unwrap();
+    let scans = trace
+        .iter()
+        .filter(|c| c.call == "read elements" && c.at_ms < first.at_ms)
+        .count();
+    eprintln!(
+        "preTouchAX={scans}, first={} ms, {:?}",
+        first.at_ms,
+        *calls.skips()
+    );
+    assert_eq!(scans, 0);
+    assert!(first.at_ms < 1000);
+    assert_eq!(calls.skips().front_changed, Some(1));
+    assert_eq!(calls.skips().layout_skip, None);
+    read_result(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn device555_late_monitor_before_the_first_scan() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    phone.state().moving_keypad = true;
+    let publish = async {
+        sleep(1080 * MS).await;
+        phone.state().moving_keypad = false;
+        phone.tell();
+    };
+    let began = Instant::now();
+    let (report, ()) = tokio::join!(control.taps_with_result(open_sum()), publish);
+    assert_eq!(report.done.len(), 11, "{report:?}");
+    let trace = calls.since(began);
+    assert_eq!(calls.skips().display_skip, None);
+    assert!(
+        trace
+            .iter()
+            .find(|c| c.call == "read elements")
+            .unwrap()
+            .at_ms
+            >= 1080
+    );
+    assert!(store.dir().join("fixed-layout.json").is_file());
+    read_result(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn device555_two_seen_clears_after_a_delivered_result() {
+    for (single, cold) in [(true, true), (true, false), (false, true), (false, false)] {
+        let store = temporary();
+        if !cold {
+            let (phone, control, calls) = setup(store.dir());
+            stationary_pad(&phone);
+            run(&control, &calls, true).await;
+        }
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        if !single {
+            let mut state = phone.state();
+            let tree = state.tree.as_mut().unwrap();
+            tree.has_ids = true;
+            tree.elements.last_mut().unwrap().handle = None;
+        }
+        let began = Instant::now();
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11, "{report:?}");
+        let trace = calls.since(began);
+        let first = trace.iter().find(|c| c.call == "touch").unwrap();
+        assert_eq!(
+            trace
+                .iter()
+                .any(|c| c.call == "read elements" && c.at_ms < first.at_ms),
+            cold
+        );
+        let how = read_result(&phone, &control, &calls, single).await;
+        for i in 1..=2 {
+            calls.clear();
+            let start = Instant::now();
+            let device = phone.clone();
+            phone.during_input(move || device.state().display_pixel = 255);
+            let done = clear_once(&control, how.clone()).await;
+            let trace = calls.since(start);
+            eprintln!(
+                "cold={cold} single={single} clear {i} {:?} {:?} {:?}",
+                start.elapsed(),
+                done.change,
+                *calls.skips()
+            );
+            assert_eq!(done.outcome, Outcome::Sent, "{done:?} {trace:?}");
+            assert!(
+                !trace.iter().any(|c| c.call == "read elements"),
+                "{trace:?}"
+            );
+            assert!(start.elapsed() < 1000 * MS);
+            assert_eq!(calls.skips().ac_skip, None);
+            assert_eq!(
+                done.change,
+                if i == 1 {
+                    crate::control::Change::Changed
+                } else {
+                    crate::control::Change::Same
+                }
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device555_second_clear_rechecks_the_result() {
+    for case in [
+        "touch", "lock", "rotation", "height", "payment", "namesake", "lost", "bounds",
+    ] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        if matches!(case, "height" | "bounds") {
+            phone.state().no_surface = false;
+            phone.state().list_faults.clear();
+        }
+        run(&control, &calls, true).await;
+        let how = read_result(&phone, &control, &calls, true).await;
+        let device = phone.clone();
+        phone.during_input(move || device.state().display_pixel = 255);
+        let first = clear_once(&control, how.clone()).await;
+        assert_eq!(
+            first.change,
+            crate::control::Change::Changed,
+            "{case}: {first:?}"
+        );
+        {
+            let mut state = phone.state();
+            state.actions.clear();
+            match case {
+                "touch" => {
+                    state.log.changed(true);
+                    state.log.reconciled();
+                }
+                "lock" => state.front = Front::Locked,
+                "rotation" => {
+                    state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                }
+                "height" | "bounds" => {
+                    state.no_surface = case == "bounds";
+                    state.tree.as_mut().unwrap().size = Some((428., 866.));
+                }
+                "payment" => {
+                    state.keypad = Some(200);
+                    let key = state
+                        .tree
+                        .as_mut()
+                        .unwrap()
+                        .elements
+                        .iter_mut()
+                        .find(|key| key.name.as_deref() == Some(CLEAR))
+                        .unwrap();
+                    key.name = Some("Send payment".into());
+                }
+                "namesake" => {
+                    state.listener_front = Some(state.front.clone());
+                    state.front = Front::App("other.calculator".into());
+                }
+                _ => state.without_changes = true,
+            }
+        }
+        let done = clear_once(&control, how.clone()).await;
+        assert_eq!(done.outcome, Outcome::NotSent, "{case}: {done:?}");
+        // Restore the former signals without publishing a new layout.
+        // Only a new AX scan can see the replacement at the same pixels.
+        {
+            let mut state = phone.state();
+            state.front = Front::App(CALCULATOR.into());
+            state.listener_front = None;
+            state.keypad = Some(0);
+            state.without_changes = false;
+            state.no_surface = !matches!(case, "height" | "bounds");
+            let tree = state.tree.as_mut().unwrap();
+            tree.orientation = Some(Orientation::Portrait);
+            tree.size = Some((428., 926.));
+            if let Some(key) = tree
+                .elements
+                .iter_mut()
+                .find(|e| e.name.as_deref() == Some(CLEAR))
+            {
+                key.name = Some("Send payment".into());
+            }
+        }
+        if case == "lock" {
+            phone.tell();
+        }
+        calls.clear();
+        let began = Instant::now();
+        let retry = clear_once(&control, how).await;
+        let trace = calls.since(began);
+        assert_eq!(retry.outcome, Outcome::NotSent, "{case}: {retry:?}");
+        assert!(
+            trace.iter().any(|c| c.call == "read elements"),
+            "{case}: {retry:?} {trace:?}"
+        );
+        assert!(
+            !phone.actions().iter().any(|a| a.starts_with("down")),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device555_handles_finishing_during_the_last_highlight_keep_clear_evidence() {
+    let store = temporary();
+    {
+        let (phone, control, calls) = setup(store.dir());
+        stationary_pad(&phone);
+        run(&control, &calls, true).await;
+    }
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    let device = phone.clone();
+    phone.after_reading(move || {
+        device.state().decoding_until = Some(Instant::now() + 120 * MS);
+    });
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    assert_eq!(calls.skips().ac_skip, None);
+    result_and_seen_clear(&phone, &control, &calls, true).await;
+}
+
 #[test]
 fn device553_slow_decoder_keeps_the_pad_display_and_clear() {
     let burst = crate::control::iphone::Reel::slow_burst();
@@ -2068,7 +2397,10 @@ async fn interrupted_launch(case: &'static str) {
     if case == "height without feed" {
         phone.state().no_surface = true;
     }
-    if case == "native resize" {
+    if case == "native resize without file" {
+        std::fs::remove_file(store.dir().join("fixed-layout.json")).unwrap();
+    }
+    if case.starts_with("native resize") {
         phone.state().tree.as_mut().unwrap().size = Some((480., 926.));
     }
     if matches!(case, "height" | "height without feed") {
@@ -2144,6 +2476,7 @@ async fn reopening_requires_the_same_logical_height_even_with_identical_video() 
     interrupted_launch("height").await;
     interrupted_launch("height without feed").await;
     interrupted_launch("native resize").await;
+    interrupted_launch("native resize without file").await;
 }
 
 #[tokio::test(start_paused = true)]
