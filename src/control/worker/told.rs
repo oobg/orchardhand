@@ -581,6 +581,7 @@ async fn a_foreground_notification_cannot_hide_a_lost_tunnel_on_retry() {
         "{report:?}"
     );
     assert_eq!(began.elapsed(), ms(2254));
+    assert_eq!(phone.counts().input, 0);
     assert_eq!(phone.counts().asks, 2);
     assert!(worker.device.is_none());
 }

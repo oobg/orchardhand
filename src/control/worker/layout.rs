@@ -399,11 +399,10 @@ impl<C: Connect> Worker<C> {
     pub(super) async fn reconcile_keypad(&mut self, expect: &Expect) -> Result<(), Reason> {
         self.prime_keypad();
         if let Some(rev) = self.device.as_ref().and_then(Device::front_revision)
-            && rev.screen.is_none()
-            && self
-                .opened
-                .as_ref()
-                .is_some_and(|e| e.saw_arrival(&rev, expect))
+            && self.opened.as_ref().is_some_and(|events| {
+                events.waiting_at_home(&rev, expect)
+                    || rev.screen.is_none() && events.saw_arrival(&rev, expect)
+            })
         {
             let until = self
                 .opened

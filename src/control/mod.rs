@@ -713,6 +713,9 @@ pub struct FrontRevision {
 #[derive(Clone, PartialEq)]
 enum AppState {
     Foreground(Front),
+    // A direct confirmation ahead of the Home listener is still a
+    // contradiction for every check except launch reconciliation.
+    DirectFromHome(Front),
     Background(Front),
     // A direct Home answer can race the listener's independent list.
     // Invalidate the view even if that list has already settled.
@@ -794,14 +797,31 @@ impl FrontRevision {
         self.arrival().is_some_and(|last| last != front)
     }
 
-    fn arrival(&self) -> Option<&Front> {
+    fn last_foreground(&self) -> Option<&AppState> {
         self.transitions
             .iter()
             .rev()
             .find_map(|(_, state)| match state {
-                AppState::Foreground(front) => Some(front),
+                AppState::Foreground(_) | AppState::DirectFromHome(_) => Some(state),
                 AppState::Background(_) | AppState::PendingHome { .. } => None,
             })
+    }
+
+    // A raw foreground notification supersedes any earlier direct answer,
+    // even before the next heartbeat publishes it.
+    fn listener_at_home(&self) -> bool {
+        self.last.as_deref() == Some(&Front::Home)
+            && matches!(
+                self.last_foreground(),
+                Some(AppState::Foreground(Front::Home) | AppState::DirectFromHome(_))
+            )
+    }
+
+    fn arrival(&self) -> Option<&Front> {
+        match self.last_foreground()? {
+            AppState::Foreground(front) | AppState::DirectFromHome(front) => Some(front),
+            _ => None,
+        }
     }
 
     fn note(&mut self, state: Option<AppState>) {
@@ -1069,6 +1089,24 @@ impl FrontLog {
             _ => None,
         };
         match (rev.last.as_deref(), answer) {
+            (_, Some(front @ Front::App(_))) if rev.listener_at_home() => {
+                rev.note(Some(AppState::DirectFromHome(front.clone())));
+                rev.interrupt(Interruption::App);
+            }
+            (Some(last), Some(Front::Home))
+                if !rev.provisional
+                    && !rev.unclear
+                    && (matches!(last, Front::App(_)) && rev.arrival() == Some(last)
+                        || *last == Front::Home
+                            && matches!(
+                                rev.last_foreground(),
+                                Some(AppState::DirectFromHome(_))
+                            )) =>
+            {
+                let settled = rev.screen.is_some();
+                rev.note(Some(AppState::PendingHome { settled }));
+                rev.interrupt(Interruption::List);
+            }
             (Some(last), Some(front)) if last == front && rev.contradicts_arrival(front) => {
                 rev.invalidate(None)
             }
@@ -1080,13 +1118,6 @@ impl FrontLog {
                 rev.note_arrival(Some(front))
             }
             (None, Some(front @ Front::Home)) => rev.invalidate(Some(front)),
-            (Some(last @ Front::App(_)), Some(Front::Home))
-                if !rev.provisional && !rev.unclear && rev.arrival() == Some(last) =>
-            {
-                let settled = rev.screen.is_some();
-                rev.note(Some(AppState::PendingHome { settled }));
-                rev.interrupt(Interruption::List);
-            }
             (None | Some(Front::Home | Front::App(_)), Some(front @ Front::App(_))) => {
                 rev.invalidate(Some(front))
             }
