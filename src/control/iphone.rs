@@ -1829,6 +1829,7 @@ impl LiveStream {
                 } else {
                     reel.tick(now, may_ask)
                 };
+                let request = request.or_else(|| reel.recover_queue(now, &quiet.borrow()));
                 if let (Some(request), Some(port)) = (request, video_port) {
                     if let Some(scene) = motion.asks_for_key(now) {
                         changed.send_replace(scene);

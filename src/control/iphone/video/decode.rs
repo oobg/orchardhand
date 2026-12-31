@@ -4,11 +4,11 @@
 use super::{VideoFrame, VideoSkip};
 use crate::control::TapFrame;
 use rusty_h265::Decoder;
-use std::sync::Arc;
-use tokio::{
-    sync::{mpsc, watch},
-    time::Instant,
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
 };
+use tokio::{sync::watch, time::Instant};
 
 struct Sample {
     data: Arc<[u8]>,
@@ -17,13 +17,56 @@ struct Sample {
     marked: bool,
 }
 
+// Allow the entire five-second launch burst even if decoding stalls.
+pub(super) const MAX_FRAMES: usize = 320;
+const MAX_BYTES: usize = 16 << 20;
+
+// One consumer per chain. The watch version wakes it and cancels a still
+// replay. Neither side holds the queue lock while decoding or waiting.
+#[derive(Default)]
+struct Pending {
+    frames: VecDeque<Sample>,
+    bytes: usize,
+    restart: bool,
+}
+
+impl Pending {
+    fn offer(&mut self, frame: Sample, idr: bool) -> bool {
+        // Timestamp-only streams need the following picture to release
+        // the previous one. Only a marked IDR can stand alone on a still.
+        if idr && frame.marked && !self.frames.is_empty() {
+            self.frames.clear();
+            self.bytes = 0;
+            self.restart = true;
+        }
+        if self.frames.len() == MAX_FRAMES || frame.data.len() > MAX_BYTES - self.bytes {
+            return false;
+        }
+        self.bytes += frame.data.len();
+        self.frames.push_back(frame);
+        true
+    }
+
+    fn pop(&mut self) -> Option<(Sample, bool, bool)> {
+        let frame = self.frames.pop_front()?;
+        self.bytes -= frame.data.len();
+        Some((
+            frame,
+            std::mem::take(&mut self.restart),
+            self.frames.is_empty(),
+        ))
+    }
+}
+
+type Frames = watch::Receiver<Mutex<Pending>>;
+
 /// A new receiver on each restart prevents a late decode from filling a gap.
 pub(in crate::control::iphone) type Current = watch::Receiver<Option<watch::Receiver<TapFrame>>>;
 
 #[derive(Default)]
 pub(super) struct Decode {
     current: watch::Sender<Option<watch::Receiver<TapFrame>>>,
-    queue: Option<mpsc::Sender<Sample>>,
+    queue: Option<watch::Sender<Mutex<Pending>>>,
     suspended: Option<watch::Receiver<TapFrame>>,
 }
 
@@ -54,7 +97,7 @@ impl Decode {
     }
 
     pub(super) fn failed(&self) -> bool {
-        self.queue.as_ref().is_some_and(mpsc::Sender::is_closed)
+        self.queue.as_ref().is_some_and(watch::Sender::is_closed)
     }
 
     pub(super) fn offer(
@@ -62,13 +105,14 @@ impl Decode {
         frame: &VideoFrame,
         began: Instant,
         marked: bool,
+        idr: bool,
     ) -> Result<(), VideoSkip> {
         let failed = self.failed();
         if failed {
             self.reset();
         }
-        if self.queue.is_none() && frame.is_key {
-            let (send, receive) = mpsc::channel(8);
+        if self.queue.is_none() && idr {
+            let (send, receive) = watch::channel(Mutex::new(Pending::default()));
             let (publish, latest) = watch::channel(TapFrame::Missing);
             self.current.send_replace(Some(latest));
             self.queue = Some(send);
@@ -79,18 +123,21 @@ impl Decode {
             tokio::task::spawn_blocking(move || decode(receive, publish, generation));
         }
         if let Some(queue) = &self.queue
-            && queue
-                .try_send(Sample {
-                    data: frame.data.clone(),
-                    key: frame.is_key,
-                    marked,
-                    began,
-                })
-                .is_ok()
+            && queue.send_if_modified(|pending| {
+                pending.get_mut().unwrap().offer(
+                    Sample {
+                        data: frame.data.clone(),
+                        key: frame.is_key,
+                        marked,
+                        began,
+                    },
+                    idr,
+                )
+            })
         {
             return Ok(());
         }
-        let reason = if failed || self.queue.as_ref().is_some_and(mpsc::Sender::is_closed) {
+        let reason = if failed || self.failed() {
             VideoSkip::DecodeError
         } else if self.queue.is_some() {
             VideoSkip::QueueReset
@@ -111,25 +158,59 @@ fn device27_decoder_loss_and_backpressure_have_distinct_reasons() {
         made: None,
         came: now,
     };
-    let (send, receive) = mpsc::channel(1);
+    let (send, receive) = watch::channel(Mutex::new(Pending::default()));
     let mut decoder = Decode::default();
     assert_eq!(
-        decoder.offer(&frame, now, false),
+        decoder.offer(&frame, now, false, false),
         Err(VideoSkip::NoKeyframe)
     );
     decoder.queue = Some(send.clone());
-    assert!(decoder.offer(&frame, now, false).is_ok());
+    for _ in 0..MAX_FRAMES {
+        assert!(decoder.offer(&frame, now, false, false).is_ok());
+    }
     assert_eq!(
-        decoder.offer(&frame, now, false),
+        decoder.offer(&frame, now, false, false),
         Err(VideoSkip::QueueReset)
     );
     assert!(decoder.queue.is_none());
     drop(receive);
     decoder.queue = Some(send);
     assert_eq!(
-        decoder.offer(&frame, now, false),
+        decoder.offer(&frame, now, false, false),
         Err(VideoSkip::DecodeError)
     );
+}
+
+#[test]
+fn device553_limit_bytes_and_drop_only_before_a_complete_idr() {
+    let mut queue = Pending::default();
+    let data: Arc<[u8]> = vec![0; MAX_BYTES / 4].into();
+    let sample = |key| Sample {
+        data: data.clone(),
+        key,
+        marked: true,
+        began: Instant::now(),
+    };
+    for _ in 0..4 {
+        assert!(queue.offer(sample(false), false));
+    }
+    // A random access picture that is not an IDR cannot reclaim space.
+    assert!(!queue.offer(sample(true), false));
+    assert_eq!(queue.bytes, MAX_BYTES);
+    assert!(queue.pop().is_some());
+    assert!(queue.offer(sample(false), false));
+    assert!(queue.offer(sample(true), true));
+    assert!(queue.offer(sample(false), false));
+    assert_eq!(queue.bytes, MAX_BYTES / 2);
+    assert!(matches!(
+        queue.pop(),
+        Some((Sample { key: true, .. }, true, false))
+    ));
+    assert!(matches!(
+        queue.pop(),
+        Some((Sample { key: false, .. }, false, true))
+    ));
+    assert_eq!(queue.bytes, 0);
 }
 
 // One completed slice per finished picture rules out a picture still in
@@ -159,7 +240,7 @@ impl Output {
     }
 }
 
-fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, generation: u64) {
+fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) {
     let mut decoder = Decoder::new();
     let mut output = Output::default();
     let mut max_pts = None;
@@ -167,10 +248,25 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
     let mut start = None;
     let mut group = Vec::new();
     let mut bytes = 0;
-    let mut next = frames.blocking_recv();
-    while let Some(frame) = next {
-        if latest.is_closed() {
+    let handle = tokio::runtime::Handle::current();
+    loop {
+        if latest.is_closed() || frames.has_changed().is_err() {
             return;
+        }
+        let next = frames.borrow_and_update().lock().unwrap().pop();
+        let Some((frame, restart, last_queued)) = next else {
+            if handle.block_on(frames.changed()).is_err() {
+                return;
+            }
+            continue;
+        };
+        if restart {
+            // A whole IDR with parameter sets is independent of every
+            // pending picture. Never flush the old reference buffer.
+            decoder = Decoder::new();
+            decoder.max_luma_samples = 4096 * 2160;
+            output = Output::default();
+            // The stream clock and generation continue across a clean IDR.
         }
         // Presentation order need not be packet order. Carry the receipt
         // of the earliest packet through the decoder. Fail closed if
@@ -189,14 +285,21 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
         {
             return;
         }
+        // Keep native shared planes. Count every PTS, but coalesce
+        // outputs released together before notifying the tap observer.
+        let mut newest = None;
         while let Ok(decoded) = decoder.next_frame() {
             let Some(pts) = decoded.pts else { return };
             output.record(pts);
-            latest.send_replace(TapFrame::Current {
+            newest = Some(TapFrame::Current {
                 came: origin + std::time::Duration::from_nanos(pts as u64),
                 generation,
                 picture: decoded.picture,
             });
+        }
+
+        if let Some(picture) = newest {
+            latest.send_replace(picture);
         }
 
         // flush() would discard the live decoder's references. Keep only
@@ -206,16 +309,18 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
             group.clear();
             bytes = 0;
         }
-        if !frame.marked || bytes + frame.data.len() > super::MOST_BYTES || group.len() >= 240 {
+        if !frame.marked
+            || bytes + frame.data.len() > super::MOST_BYTES
+            || group.len() >= MAX_FRAMES
+        {
             group.clear();
         } else if frame.key || !group.is_empty() {
             bytes += frame.data.len();
             group.push(frame);
         }
-        if !group.is_empty() {
-            let idle = tokio::time::timeout(super::OVERTAKEN, frames.recv());
-            if let Ok(received) = tokio::runtime::Handle::current().block_on(idle) {
-                next = received;
+        if last_queued && !group.is_empty() {
+            let idle = tokio::time::timeout(super::OVERTAKEN, frames.changed());
+            if handle.block_on(idle).is_ok() {
                 continue;
             }
             if let Some(picture) = drain_stationary(
@@ -223,8 +328,7 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
                 &frames,
                 unique && output.count > prior && output.complete(&decoder, pts),
             ) && let Some(last) = group.last()
-                && frames.is_empty()
-                && !frames.is_closed()
+                && matches!(frames.has_changed(), Ok(false))
             {
                 latest.send_replace(TapFrame::Current {
                     came: last.began,
@@ -233,7 +337,6 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
                 });
             }
         }
-        next = frames.blocking_recv();
     }
 }
 
@@ -241,7 +344,7 @@ fn decode(mut frames: mpsc::Receiver<Sample>, latest: watch::Sender<TapFrame>, g
 // packet. The main decoder stays intact for the next inter-coded picture.
 fn drain_stationary(
     group: &[Sample],
-    frames: &mpsc::Receiver<Sample>,
+    frames: &Frames,
     complete: bool,
 ) -> Option<Arc<rusty_h265::Picture>> {
     if complete {
@@ -250,7 +353,7 @@ fn drain_stationary(
     let mut tail = Decoder::new();
     tail.max_luma_samples = 4096 * 2160;
     for (i, sample) in group.iter().enumerate() {
-        if !frames.is_empty() || frames.is_closed() {
+        if !matches!(frames.has_changed(), Ok(false)) {
             return None;
         }
         tail.push_annexb(&sample.data, Some(i as i64)).ok()?;
@@ -274,7 +377,7 @@ fn perf_t2_suite_decode_still_gop() {
         89, 110, 174, 76, 175, 1, 104, 8, 0, 0, 3, 0, 8, 0, 0, 3, 0, 240, 64, 0, 0, 0, 1, 68, 1,
         193, 115, 208, 137, 0, 0, 0, 1, 40, 1, 175, 8, 96, 241, 36, 205, 242, 248,
     ];
-    let (_send, queue) = mpsc::channel(8);
+    let (_send, queue) = watch::channel(Mutex::new(Pending::default()));
     for (length, closed) in [(1, true), (30, true), (240, true), (30, false)] {
         let mut group = Vec::new();
         let mut live = Decoder::new();
@@ -380,7 +483,7 @@ fn b_pictures_replay_only_when_the_last_packet_is_last_in_display_order() {
             222, 182, 224,
         ],
     ];
-    let (_send, queue) = mpsc::channel(8);
+    let (_send, queue) = watch::channel(Mutex::new(Pending::default()));
     let mut group = Vec::new();
     let mut live = Decoder::new();
     let mut output = Output::default();

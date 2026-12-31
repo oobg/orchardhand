@@ -60,10 +60,16 @@ impl Quiet {
         self.reference_until = Some(until);
     }
 
+    // A lost decoder chain cannot provide a launch reference. Recovery
+    // may run during preparation, never over a down or its feedback.
+    pub fn may_recover(&self, now: Instant) -> bool {
+        now >= self.told
+    }
+
     pub fn may_ask(&self, now: Instant) -> bool {
         let rests = self.rests.is_some_and(|at| now >= at);
         let preparing = self.reference_until.is_some_and(|until| now < until);
-        now >= self.told && (preparing || rests || now >= self.began + LONGEST)
+        self.may_recover(now) && (preparing || rests || now >= self.began + LONGEST)
     }
 }
 

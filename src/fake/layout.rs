@@ -26,6 +26,66 @@ fn korean_pad(phone: &Fake) {
     state.dated_video = Some(Instant::now());
 }
 
+#[test]
+fn device553_slow_decoder_keeps_the_pad_display_and_clear() {
+    let burst = crate::control::iphone::Reel::slow_burst();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(learn_from_video(burst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn device553_home_list_after_listener_settled_during_launch() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    stationary_pad(&phone);
+    {
+        let mut state = phone.state();
+        state.list_faults.clear();
+        state.pace.as_mut().unwrap().front = 632 * MS;
+        state.pace.as_mut().unwrap().ready = 104 * MS;
+        state.launch_samples.extend([
+            Err(Fault::ForegroundChanged),
+            Err(Fault::ForegroundChanged),
+            Ok(Front::Home),
+        ]);
+    }
+    let began = Instant::now();
+    let settle = async {
+        sleep(1900 * MS).await;
+        let state = phone.state();
+        assert!(state.pending_keypad_list);
+        state.log.reconciled();
+    };
+    let (report, ()) = tokio::join!(control.taps_with_result(open_sum()), settle);
+    let trace = calls.since(began);
+    assert_eq!(calls.skips().front_changed, Some(2));
+    assert_eq!(calls.skips().front_home, Some(1));
+    let third = trace
+        .iter()
+        .filter(|c| c.call == "app in front")
+        .nth(2)
+        .unwrap();
+    assert_eq!(third.at_ms + third.ms, 2080);
+    assert_eq!(
+        report.done.len(),
+        11,
+        "{:?} {:?} {report:?} {trace:?}",
+        began.elapsed(),
+        *calls.skips()
+    );
+    assert!(
+        trace
+            .iter()
+            .find(|c| c.call == "read elements")
+            .unwrap()
+            .at_ms
+            > 2080
+    );
+}
+
 #[tokio::test]
 async fn burst_recovery_learns_the_pad_reads_one_display_and_clears_without_ax() {
     let burst = crate::control::iphone::Reel::recovered_burst().await;
@@ -789,8 +849,14 @@ async fn burst_incomplete_idr_cannot_clear_a_replaced_key() {
     replaced_key(VideoLoss::Incomplete, 0).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn device553_queue_reset_cannot_clear_a_replaced_key() {
+    replaced_key(VideoLoss::Overflow, 0).await;
+}
+
 #[derive(Clone, Copy)]
 enum VideoLoss {
+    Overflow,
     Switch,
     Incomplete,
     DelayedPacket,
@@ -819,7 +885,13 @@ async fn replaced_key(loss: VideoLoss, header: u32) {
     let crate::control::TapFrame::Current { came, .. } = phone.tap_frame() else {
         panic!("missing result picture");
     };
-    let reel = if matches!(loss, VideoLoss::Incomplete) {
+    let reel = if matches!(loss, VideoLoss::Overflow) {
+        let reel = tokio::task::spawn_blocking(move || Reel::overloaded(came))
+            .await
+            .unwrap();
+        tokio::time::sleep_until(came + 2330 * MS).await;
+        reel
+    } else if matches!(loss, VideoLoss::Incomplete) {
         let reel = Reel::incomplete_key(came);
         tokio::time::sleep_until(came + 2330 * MS).await;
         reel
