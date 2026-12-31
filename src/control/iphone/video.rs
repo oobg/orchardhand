@@ -281,7 +281,11 @@ impl Reel {
     fn check_viewers(&mut self) {
         let begun = self.film.begun();
         if begun != self.begun {
-            (self.begun, self.wants_key, self.asked) = (begun, true, None);
+            self.begun = begun;
+            self.wants_key = true;
+            if self.skip != Some(VideoSkip::QueueReset) {
+                self.asked = None;
+            }
         }
     }
 
@@ -455,17 +459,28 @@ impl Reel {
             came: frame.came,
         };
         if let Some(decoder) = &mut self.decoder {
-            match decoder.offer(&video, frame.began, marked) {
+            match decoder.offer(&video, frame.began, marked, frame.idr) {
                 Ok(()) => self.skip = None,
                 Err(reason) => {
-                    if reason != VideoSkip::NoKeyframe || self.skip.is_none() {
-                        self.skip = Some(reason);
-                    }
-                    self.wants_key = true;
+                    // Lost references invalidate stationary evidence and require
+                    // an IDR. A CRA must neither resume decoding nor cancel FIR.
+                    self.breaks();
+                    self.skip = Some(reason);
                 }
             }
         }
         self.film.show(video);
+    }
+
+    pub(super) fn recover_queue(&mut self, now: Instant, quiet: &super::Quiet) -> Option<Vec<u8>> {
+        if self.skip != Some(VideoSkip::QueueReset)
+            || !quiet.may_recover(now)
+            || self.film.is_paused()
+            || now.duration_since(self.last_rtp?) >= super::STREAM_TIMEOUT
+        {
+            return None;
+        }
+        self.request(self.sender?, now)
     }
 
     fn request(&mut self, sender: u32, now: Instant) -> Option<Vec<u8>> {
@@ -1107,6 +1122,115 @@ mod tests {
         }
     }
 
+    // Hold the runtime's only blocking thread until the whole burst has arrived.
+    fn with_stalled_decoder<T>(run: impl AsyncFnOnce(std::sync::mpsc::Sender<()>) -> T) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (release, stall) = std::sync::mpsc::channel();
+                tokio::task::spawn_blocking(move || stall.recv());
+                run(release).await
+            })
+    }
+
+    impl Phone {
+        fn animation(&mut self, frames: usize) {
+            // Portrait gray IDR followed by low-delay P pictures with consecutive POC.
+            for unit in [
+                &[
+                    64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 30, 186,
+                    2, 64,
+                ][..],
+                &[
+                    66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 30, 160, 66, 4, 22, 91,
+                    164, 164, 194, 240, 22, 128, 128, 0, 0, 3, 0, 128, 0, 0, 30, 4,
+                ],
+                &[68, 1, 192, 113, 129, 18],
+            ] {
+                self.sends(unit);
+            }
+            for i in 0..frames {
+                if i != 0 {
+                    self.next_frame();
+                }
+                let mut packet = match i {
+                    0 => self.packet(&[40, 1, 173, 96, 5, 58, 138, 183]),
+                    1 => self.packet(&[2, 1, 208, 9, 120, 130, 48, 176, 208]),
+                    _ => self.packet(&[
+                        2,
+                        1,
+                        208 + ((i >> 5) & 7) as u8,
+                        ((i << 3) | 1) as u8,
+                        254,
+                        32,
+                        132,
+                        176,
+                        208,
+                    ]),
+                };
+                packet[1] |= 128;
+                self.arrives(&packet);
+            }
+        }
+
+        async fn decoded(&self, current: &Current) -> crate::control::TapFrame {
+            use crate::control::TapFrame;
+            let mut frames = current.borrow().clone().unwrap();
+            let next = frames
+                .wait_for(|v| matches!(v, TapFrame::Current { came, .. } if *came == self.now));
+            tokio::time::timeout(Duration::from_secs(5), next)
+                .await
+                .unwrap()
+                .unwrap()
+                .clone()
+        }
+    }
+
+    #[test]
+    fn device553_a_new_idr_replaces_even_a_full_queue_without_a_gap() {
+        with_stalled_decoder(|release| async move {
+            let (mut phone, _) = Phone::new();
+            let current = phone.reel.for_taps();
+            phone.animation(decode::MAX_FRAMES);
+            phone.next_frame();
+            phone.animation(4);
+            drop(release);
+            assert_eq!(phone.asked, 0);
+            let result = phone.decoded(&current).await;
+            assert!(
+                matches!(result, crate::control::TapFrame::Current { picture, .. } if picture.poc == 3)
+            );
+        });
+    }
+
+    #[test]
+    fn device553_overflow_requests_an_idr_and_never_recovers_from_a_cra() {
+        with_stalled_decoder(|release| async move {
+            let (mut phone, _) = Phone::new();
+            let current = phone.reel.for_taps();
+            phone.animation(decode::MAX_FRAMES + 1);
+            assert_eq!(phone.reel.skip, Some(VideoSkip::QueueReset));
+            assert!(current.borrow().is_none());
+            assert_eq!(phone.asked, 1);
+            assert!(phone.reel.stationary().is_none());
+            phone.next_frame();
+            let mut cra = phone.packet(&[21 << 1, 1, 128]);
+            cra[1] |= 128;
+            phone.arrives(&cra);
+            assert!(current.borrow().is_none());
+            assert!(phone.reel.tick(phone.now, true).is_none());
+            phone.next_frame();
+            phone.marked_key();
+            drop(release);
+            phone.decoded(&current).await;
+            assert_eq!(phone.reel.skip, None);
+            assert_eq!(phone.reel.stationary(), Some(phone.now));
+        });
+    }
+
     impl Reel {
         pub(crate) fn incomplete_key(came: Instant) -> Self {
             let (mut phone, _) = Phone::new();
@@ -1134,6 +1258,47 @@ mod tests {
             assert!(current.borrow().is_none());
             assert!(phone.reel.stationary().is_none());
             phone.reel
+        }
+
+        pub(crate) fn overloaded(came: Instant) -> Self {
+            with_stalled_decoder(|release| async move {
+                let (mut phone, film) = Phone::new();
+                phone.now = came - Duration::from_micros(16_667 * decode::MAX_FRAMES as u64);
+                phone.is_busy = true;
+                let current = phone.reel.for_taps();
+                phone.animation(decode::MAX_FRAMES + 1);
+                assert_eq!(phone.now, came);
+                assert_eq!(phone.asked, 0);
+                assert_eq!(phone.reel.skip, Some(VideoSkip::QueueReset));
+                let mut quiet = super::super::Quiet::new(came);
+                quiet.works(true, came);
+                assert!(!quiet.may_ask(came));
+                assert!(phone.reel.recover_queue(came, &quiet).is_some());
+                film.wants_key();
+                assert!(phone.reel.tick(came, true).is_none());
+                quiet.acts(true, came);
+                assert!(phone.reel.recover_queue(came + ASK_FIRST, &quiet).is_none());
+                drop(release);
+                assert!(current.borrow().is_none());
+                assert!(phone.reel.stationary().is_none());
+                phone.reel
+            })
+        }
+
+        pub(crate) fn slow_burst() -> Result<crate::control::TapFrame, VideoSkip> {
+            with_stalled_decoder(|release| async move {
+                let (mut phone, _) = Phone::new();
+                let current = phone.reel.for_taps();
+                phone.animation(293);
+                drop(release);
+                if let Some(reason) = phone.reel.skip {
+                    return Err(reason);
+                }
+                assert_eq!(phone.asked, 0);
+                let frame = phone.decoded(&current).await;
+                assert_eq!(phone.reel.stationary(), Some(phone.now));
+                Ok(frame)
+            })
         }
 
         pub(crate) async fn recovered_burst() -> Result<crate::control::TapFrame, VideoSkip> {

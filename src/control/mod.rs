@@ -714,9 +714,9 @@ pub struct FrontRevision {
 enum AppState {
     Foreground(Front),
     Background(Front),
-    // A direct list sampled while an arrival still awaits reconciliation.
-    // Invalidate the view, but distinguish it from an actual Home event.
-    PendingHome,
+    // A direct Home answer can race the listener's independent list.
+    // Invalidate the view even if that list has already settled.
+    PendingHome { settled: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -800,7 +800,7 @@ impl FrontRevision {
             .rev()
             .find_map(|(_, state)| match state {
                 AppState::Foreground(front) => Some(front),
-                AppState::Background(_) | AppState::PendingHome => None,
+                AppState::Background(_) | AppState::PendingHome { .. } => None,
             })
     }
 
@@ -1081,12 +1081,10 @@ impl FrontLog {
             }
             (None, Some(front @ Front::Home)) => rev.invalidate(Some(front)),
             (Some(last @ Front::App(_)), Some(Front::Home))
-                if rev.screen.is_none()
-                    && !rev.provisional
-                    && !rev.unclear
-                    && rev.arrival() == Some(last) =>
+                if !rev.provisional && !rev.unclear && rev.arrival() == Some(last) =>
             {
-                rev.note(Some(AppState::PendingHome));
+                let settled = rev.screen.is_some();
+                rev.note(Some(AppState::PendingHome { settled }));
                 rev.interrupt(Interruption::List);
             }
             (None | Some(Front::Home | Front::App(_)), Some(front @ Front::App(_))) => {

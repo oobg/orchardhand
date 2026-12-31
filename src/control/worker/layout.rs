@@ -428,17 +428,17 @@ impl<C: Connect> Worker<C> {
                         actual: Front::Home,
                         ..
                     })
-                ) || Instant::now() + POLL >= until
-                    || !self
-                        .device
-                        .as_ref()
-                        .and_then(Device::front_revision)
-                        .zip(self.opened.as_mut())
-                        .is_some_and(|(rev, events)| events.retry_home(&rev, expect))
+                ) || !self
+                    .device
+                    .as_ref()
+                    .and_then(Device::front_revision)
+                    .zip(self.opened.as_mut())
+                    .is_some_and(|(rev, events)| events.retry_home(&rev, expect))
                 {
                     break;
                 }
-                self.hold(POLL).await?;
+                self.hold(POLL.min(until.saturating_duration_since(Instant::now())))
+                    .await?;
             }
             result?;
             let until = until.min(Instant::now() + PICTURE_AFTER);

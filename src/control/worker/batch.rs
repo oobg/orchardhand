@@ -76,13 +76,12 @@ impl TapEvents {
     pub(super) fn retry_home(&mut self, rev: &FrontRevision, expect: &Expect) -> bool {
         // A direct list can lag an arrival from either Home or a watched
         // app. No actual Home notification after arrival is covered here.
+        let pending = matches!(
+            rev.transitions.back(),
+            Some((_, crate::control::AppState::PendingHome { .. }))
+        );
         if self.confirmed
-            || rev.screen.is_some()
-            || self.origin != Some(Front::Home)
-                && !matches!(
-                    rev.transitions.back(),
-                    Some((_, crate::control::AppState::PendingHome))
-                )
+            || (!pending && (rev.screen.is_some() || self.origin != Some(Front::Home)))
         {
             return false;
         }
@@ -161,7 +160,12 @@ impl TapEvents {
         for (at, state) in runs.range(start..) {
             match state {
                 AppState::Foreground(front) if is_expected(front, expect) => arrived = true,
-                AppState::PendingHome if arrived && *at < self.retry_home_through => {}
+                // Only a Home launch can retry a direct list contradicting
+                // an already settled listener. A real return still vetoes it.
+                AppState::PendingHome { settled }
+                    if arrived
+                        && *at < self.retry_home_through
+                        && (!settled || self.origin == Some(Front::Home)) => {}
                 AppState::Foreground(front) if !arrived && self.origin.as_ref() == Some(front) => {}
                 AppState::Background(front)
                     if !is_expected(front, expect) && self.origin.as_ref() == Some(front) => {}
