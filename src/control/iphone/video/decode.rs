@@ -8,13 +8,29 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::{oneshot, watch},
+    time::Instant,
+};
 
+#[derive(Clone)]
 struct Sample {
     data: Arc<[u8]>,
     began: Instant,
     key: bool,
     marked: bool,
+    #[cfg(test)]
+    cost: std::time::Duration,
+}
+
+impl Sample {
+    fn data(&self) -> &[u8] {
+        #[cfg(test)]
+        if !self.cost.is_zero() {
+            std::thread::sleep(self.cost);
+        }
+        &self.data
+    }
 }
 
 // Allow the entire five-second launch burst even if decoding stalls.
@@ -68,6 +84,8 @@ pub(super) struct Decode {
     current: watch::Sender<Option<watch::Receiver<TapFrame>>>,
     queue: Option<watch::Sender<Mutex<Pending>>>,
     suspended: Option<watch::Receiver<TapFrame>>,
+    #[cfg(test)]
+    pub(super) cost: std::time::Duration,
 }
 
 impl Decode {
@@ -130,6 +148,8 @@ impl Decode {
                         key: frame.is_key,
                         marked,
                         began,
+                        #[cfg(test)]
+                        cost: self.cost,
                     },
                     idr,
                 )
@@ -189,6 +209,7 @@ fn device553_limit_bytes_and_drop_only_before_a_complete_idr() {
         data: data.clone(),
         key,
         marked: true,
+        cost: Default::default(),
         began: Instant::now(),
     };
     for _ in 0..4 {
@@ -246,9 +267,7 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
     let mut max_pts = None;
     decoder.max_luma_samples = 4096 * 2160;
     let mut start = None;
-    let mut group = Vec::new();
-    let mut replay = None;
-    let mut bytes = 0;
+    let replay = Group::start();
     let handle = tokio::runtime::Handle::current();
     loop {
         if latest.is_closed() || frames.has_changed().is_err() {
@@ -280,7 +299,7 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
         let unique = max_pts.is_none_or(|last| pts > last);
         max_pts = Some(max_pts.map_or(pts, |last: i64| last.max(pts)));
         let prior = output.count;
-        if decoder.push_annexb(&frame.data, Some(pts)).is_err()
+        if decoder.push_annexb(frame.data(), Some(pts)).is_err()
             || decoder.stats.errors != 0
             || decoder.stats.generated_refs != 0
         {
@@ -303,58 +322,107 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
             latest.send_replace(picture);
         }
 
-        // flush() would discard the live decoder's references. Keep a
-        // separate decoder warm between packets so silence does not put
-        // the entire group on the critical path of a permission check.
-        if frame.key {
-            group.clear();
-            bytes = 0;
-            replay = None;
-        }
-        // Bound the replay index and compressed data by bytes. A long
-        // group of small P pictures can far outlast the input queue.
-        let cost = frame.data.len() + size_of::<Sample>();
-        if !frame.marked || bytes + cost > super::MOST_BYTES {
-            group.clear();
-            replay = None;
-        } else if frame.key || !group.is_empty() {
-            bytes += cost;
-            group.push(frame);
-        }
-        if !last_queued
-            || group.is_empty()
-            || unique && output.count > prior && output.complete(&decoder, pts)
-        {
+        // Only the live decoder publishes. A new arrival cancels both
+        // the quiet interval and any outstanding request for the tail.
+        let began = frame.began;
+        let complete = unique && output.count > prior && output.complete(&decoder, pts);
+        let Some(replay) = &replay else { continue };
+        let mut retained = false;
+        replay.send_if_modified(|group| {
+            let group = group.get_mut().unwrap();
+            retained = group.append(frame);
+            !complete || group.restart
+        });
+        if !retained || !last_queued || complete {
             continue;
         }
-        let until = Instant::now() + super::OVERTAKEN;
-        let tail = replay.get_or_insert_with(Replay::new);
-        match tail.catch_up(&group, &frames) {
-            Ok(true) => {}
-            // A packet interrupts work between pictures. Keep the prefix.
-            Ok(false) => continue,
-            Err(()) => {
-                group.clear();
-                replay = None;
-                continue;
+        let tail = handle.block_on(async {
+            tokio::select! {
+                _ = frames.changed() => None,
+                picture = async {
+                    tokio::time::sleep(super::OVERTAKEN).await;
+                    let (reply, result) = oneshot::channel();
+                    replay.send_modify(|group| group.get_mut().unwrap().finish = Some(reply));
+                    result.await.ok()
+                } => picture,
             }
-        }
-        if handle
-            .block_on(tokio::time::timeout_at(until, frames.changed()))
-            .is_ok()
-        {
-            continue;
-        }
-        if let Some(picture) = replay.take().and_then(Replay::finish)
-            && let Some(last) = group.last()
+        });
+        if let Some(picture) = tail
             && matches!(frames.has_changed(), Ok(false))
         {
             latest.send_replace(TapFrame::Current {
-                came: last.began,
+                came: began,
                 generation,
                 picture,
             });
         }
+    }
+}
+
+// Both decoders share one bounded compressed group. Release its lock
+// before decoding, flushing or dropping the old reference pictures.
+#[derive(Default)]
+struct Group {
+    frames: Vec<Sample>,
+    bytes: usize,
+    restart: bool,
+    finish: Option<oneshot::Sender<Arc<rusty_h265::Picture>>>,
+}
+
+enum Work {
+    Restart,
+    Push(Sample),
+    Finish(oneshot::Sender<Arc<rusty_h265::Picture>>),
+}
+
+impl Group {
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.bytes = 0;
+        self.restart = true;
+        self.finish = None;
+    }
+
+    fn append(&mut self, frame: Sample) -> bool {
+        self.finish = None;
+        if frame.key {
+            self.clear();
+        }
+        let cost = frame.data.len() + size_of::<Sample>();
+        if !frame.marked || cost > super::MOST_BYTES - self.bytes {
+            self.clear();
+            return false;
+        }
+        if !frame.key && self.frames.is_empty() {
+            return false;
+        }
+        self.bytes += cost;
+        self.frames.push(frame);
+        true
+    }
+
+    // At 60 Hz two serial 11.6 ms decodes cannot keep up. Waiting for
+    // spare time on the live thread leaves most of the GOP to replay
+    // after the final marker. Never flush the live reference pictures.
+    fn start() -> Option<watch::Sender<Mutex<Self>>> {
+        let (send, receive) = watch::channel(Mutex::new(Self::default()));
+        let handle = tokio::runtime::Handle::current();
+        std::thread::Builder::new()
+            .spawn(move || {
+                handle.block_on(Replay::run(receive));
+            })
+            .ok()?;
+        Some(send)
+    }
+
+    fn work(&mut self, next: usize) -> Option<Work> {
+        if std::mem::take(&mut self.restart) {
+            return Some(Work::Restart);
+        }
+        if let Some(frame) = self.frames.get(next) {
+            return Some(Work::Push(frame.clone()));
+        }
+        self.finish.take().map(Work::Finish)
     }
 }
 
@@ -370,24 +438,54 @@ impl Replay {
         Self { decoder, next: 0 }
     }
 
-    fn catch_up(&mut self, group: &[Sample], frames: &Frames) -> Result<bool, ()> {
-        for sample in &group[self.next..] {
-            if !matches!(frames.has_changed(), Ok(false)) {
-                return Ok(false);
+    async fn run(mut receive: watch::Receiver<Mutex<Group>>) {
+        let mut replay = Self::new();
+        while receive.changed().await.is_ok() {
+            while receive.has_changed().is_ok() {
+                let work = receive
+                    .borrow_and_update()
+                    .lock()
+                    .unwrap()
+                    .work(replay.next);
+                match work {
+                    Some(Work::Restart) => replay = Self::new(),
+                    Some(Work::Push(sample)) => {
+                        if replay.push(sample.data()).is_err() {
+                            let shared = receive.borrow();
+                            let mut group = shared.lock().unwrap();
+                            // A new key may already have replaced this group.
+                            if !group.restart {
+                                group.clear();
+                            }
+                        }
+                    }
+                    Some(Work::Finish(reply)) => {
+                        if !reply.is_closed()
+                            && let Some(picture) =
+                                std::mem::replace(&mut replay, Self::new()).finish()
+                        {
+                            let _ = reply.send(picture);
+                        }
+                        // Resume from the key only when another picture arrives.
+                        break;
+                    }
+                    None => break,
+                }
             }
-            let tail = &mut self.decoder;
-            if tail
-                .push_annexb(&sample.data, Some(self.next as i64))
-                .is_err()
-                || tail.stats.errors != 0
-                || tail.stats.generated_refs != 0
-            {
-                return Err(());
-            }
-            while tail.next_frame().is_ok() {}
-            self.next += 1;
         }
-        Ok(true)
+    }
+
+    fn push(&mut self, data: &[u8]) -> Result<(), ()> {
+        let tail = &mut self.decoder;
+        if tail.push_annexb(data, Some(self.next as i64)).is_err()
+            || tail.stats.errors != 0
+            || tail.stats.generated_refs != 0
+        {
+            return Err(());
+        }
+        while tail.next_frame().is_ok() {}
+        self.next += 1;
+        Ok(())
     }
 
     // A trailing B picture can precede an earlier packet in display order.
@@ -408,11 +506,13 @@ fn drain_stationary(
         return None;
     }
     let mut replay = Replay::new();
-    replay
-        .catch_up(group, frames)
-        .ok()?
-        .then(|| replay.finish())
-        .flatten()
+    for frame in group {
+        if !matches!(frames.has_changed(), Ok(false)) {
+            return None;
+        }
+        replay.push(frame.data()).ok()?;
+    }
+    replay.finish()
 }
 
 #[test]
@@ -467,6 +567,7 @@ fn perf_t2_suite_decode_still_gop() {
                 began: Instant::now(),
                 key: i == 0,
                 marked: true,
+                cost: Default::default(),
             });
         }
         assert_eq!(emitted, length - i64::from(!closed));
@@ -543,6 +644,7 @@ fn b_pictures_replay_only_when_the_last_packet_is_last_in_display_order() {
             began: Instant::now(),
             key: i == 0,
             marked: true,
+            cost: Default::default(),
         });
         live.push_annexb(unit, Some(pts)).unwrap();
         while let Ok(frame) = live.next_frame() {
