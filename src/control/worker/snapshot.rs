@@ -816,6 +816,38 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// Which part of a comparison failed, in the order in which it is made.
+    pub(super) fn why_not_repeated(&mut self, cached: &Snapshot) -> crate::control::RepeatWhy {
+        use crate::control::{RepeatWhy, TapFrame};
+        if self.look_after.is_some() {
+            return RepeatWhy::Unsure;
+        }
+        if self.monitored_screen().as_ref() != Some(&cached.view) {
+            return RepeatWhy::View;
+        }
+        if cached.began.elapsed() > self.limits.seen {
+            return RepeatWhy::Age;
+        }
+        if let Some((scene, old)) = &cached.video {
+            let live = self.device.as_mut().and_then(Device::changes);
+            let Some(live) =
+                live.filter(|live| old.same_channel(live) && live.has_changed().is_ok())
+            else {
+                return RepeatWhy::Channel;
+            };
+            if *live.borrow() != *scene {
+                return RepeatWhy::Scene;
+            }
+        }
+        match self.device.as_ref().map(Device::tap_frame) {
+            Some(frame @ TapFrame::Current { .. }) if seen::mark(frame.clone()) != cached.frame => {
+                RepeatWhy::Picture
+            }
+            Some(TapFrame::Current { .. }) => RepeatWhy::Bounds,
+            _ => RepeatWhy::NoPicture,
+        }
+    }
+
     pub(super) fn can_repeat(&mut self, button: &Button) -> bool {
         if button.stationary {
             return button.result_clear().is_some()

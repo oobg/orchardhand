@@ -350,6 +350,29 @@ pub enum CalculatorSkip {
     Ac(SkipReason),
     Taps(TapsStop),
     Launch(LaunchTrace),
+    /// What came in between, and whether everything was read and checked anew.
+    Again(Option<Break>, bool),
+    Repeat(RepeatWhy),
+}
+
+/// Why a result on the screen no longer vouched for its Clear key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatWhy {
+    /// An earlier input was never looked at.
+    Unsure,
+    /// The listener reported something, or lost a beat.
+    View,
+    Age,
+    /// Another video stream.
+    Channel,
+    /// The detector saw something move.
+    Scene,
+    /// Single pixels differ.
+    Picture,
+    NoPicture,
+    /// The size, or the controls above the keys.
+    Bounds,
 }
 
 /// How a cold Calculator launch got to its first tap. Milliseconds count
@@ -508,6 +531,49 @@ pub enum TapsStop {
     Permit,
     Dispatch,
     Deadline,
+}
+
+/// What came between a launch and the reading that depends on it. Closed
+/// timing vocabulary, which never tells which app it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Break {
+    OtherApp,
+    Home,
+    /// Calculator itself went to the background.
+    Left,
+    Lock,
+    Touch,
+    /// A prompt, several apps at once or something else over the app.
+    Covered,
+    /// A process that did not say which app it belongs to.
+    Unnamed,
+    /// Another listener, or more news than is kept.
+    Lost,
+    Layout,
+    /// A sign of life came late, so something may have been missed.
+    Gap,
+    /// A list that says too little about the app in front.
+    Unclear,
+    /// A list that still had Home after Calculator had come.
+    ListedHome,
+}
+
+impl Break {
+    /// Something happened. The others only say that nobody knows.
+    fn is_clear(self) -> bool {
+        !matches!(self, Self::Gap | Self::Unclear | Self::ListedHome)
+    }
+
+    fn by(front: &Front) -> Self {
+        match front {
+            Front::Locked => Self::Lock,
+            Front::Home => Self::Home,
+            Front::App(_) => Self::OtherApp,
+            front if front.retry_observation() => Self::Unclear,
+            _ => Self::Covered,
+        }
+    }
 }
 
 /// Closed timing vocabulary. Never carry a process name, text or coordinates.
@@ -844,6 +910,9 @@ pub struct FrontRevision {
     // Runs of process notifications, including states that do not put an
     // app in front. A lost prefix makes a launch unprovable.
     transitions: Arc<VecDeque<(u64, AppState)>>,
+    // The same, and what cleared them. Nothing is proven by this. It only
+    // tells a lost beat from a switch.
+    past: Arc<VecDeque<(u64, Past)>>,
     // The first definite value may already be covered by unclear news.
     last: Option<std::sync::Arc<Front>>,
     source: u64,
@@ -879,6 +948,15 @@ enum AppState {
     CachedHome,
 }
 
+#[derive(Clone, PartialEq)]
+enum Past {
+    State(AppState),
+    Broken(Break),
+}
+
+/// Older ones are forgotten, and then nobody can say what they were.
+const PAST: usize = 32;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Publication {
     Provisional,
@@ -896,6 +974,19 @@ enum Interruption {
     Lock,
     Listener,
     Focus,
+}
+
+impl From<Interruption> for Break {
+    fn from(why: Interruption) -> Self {
+        match why {
+            Interruption::App => Self::OtherApp,
+            Interruption::List => Self::Unclear,
+            Interruption::Touch => Self::Touch,
+            Interruption::Lock => Self::Lock,
+            Interruption::Listener => Self::Gap,
+            Interruption::Focus => Self::Layout,
+        }
+    }
 }
 
 impl Interruption {
@@ -990,10 +1081,21 @@ impl FrontRevision {
         }
     }
 
-    fn note(&mut self, state: Option<AppState>) {
+    fn note(&mut self, state: Result<AppState, Break>) {
         let since = self.foreground_events;
         self.foreground_events += 1;
-        let Some(state) = state else {
+        let past = Arc::make_mut(&mut self.past);
+        if past.len() == PAST {
+            past.pop_front();
+        }
+        past.push_back((
+            since,
+            match &state {
+                Ok(state) => Past::State(state.clone()),
+                Err(why) => Past::Broken(*why),
+            },
+        ));
+        let Ok(state) = state else {
             Arc::make_mut(&mut self.transitions).clear();
             return;
         };
@@ -1013,10 +1115,9 @@ impl FrontRevision {
 
     fn note_arrival(&mut self, arrival: Option<&Front>) {
         self.note(match arrival {
-            Some(front @ (Front::App(_) | Front::Home)) => {
-                Some(AppState::Foreground(front.clone()))
-            }
-            _ => None,
+            Some(front @ (Front::App(_) | Front::Home)) => Ok(AppState::Foreground(front.clone())),
+            Some(front) => Err(Break::by(front)),
+            None => Err(Break::Unnamed),
         });
     }
 
@@ -1072,6 +1173,7 @@ impl Default for FrontLog {
             interruption: Interruption::App,
             foreground_events: 0,
             transitions: Arc::default(),
+            past: Arc::default(),
             last: None,
             source: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             observed: 0,
@@ -1126,7 +1228,7 @@ impl FrontLog {
 
     fn interrupted(&self, why: Interruption) {
         let mut rev = self.0.lock().unwrap();
-        rev.note(None);
+        rev.note(Err(why.into()));
         rev.interrupt(why);
     }
 
@@ -1134,7 +1236,7 @@ impl FrontLog {
     // keyboard changes. Keep that invalidation for every point check.
     fn overlay(&self) {
         let mut rev = self.0.lock().unwrap();
-        rev.note(None);
+        rev.note(Err(Break::Covered));
         rev.invalidate_screen();
     }
 
@@ -1155,7 +1257,7 @@ impl FrontLog {
             if rev.keep_out.iter().any(|app| app.eq_ignore_ascii_case(id)) {
                 // An arrival may have been lost. Never let a launch or a
                 // matching direct answer account for a protected departure.
-                rev.note(None);
+                rev.note(Err(Break::OtherApp));
                 rev.interrupt(Interruption::App);
                 rev.gaps += 1;
                 return true;
@@ -1226,7 +1328,7 @@ impl FrontLog {
     // can account for the process, and it cannot use this as an arrival.
     fn background(&self, front: Front, before_list: bool) {
         let mut rev = self.0.lock().unwrap();
-        rev.note(Some(AppState::Background(front)));
+        rev.note(Ok(AppState::Background(front)));
         rev.interrupt(Interruption::App);
         if before_list {
             rev.gaps += 1;
@@ -1258,7 +1360,7 @@ impl FrontLog {
         };
         match (rev.last.as_deref(), answer) {
             (_, Some(front @ Front::App(_))) if rev.listener_at_home() => {
-                rev.note(Some(AppState::DirectFromHome(front.clone())));
+                rev.note(Ok(AppState::DirectFromHome(front.clone())));
                 rev.interrupt(Interruption::App);
             }
             (Some(last), Some(Front::Home))
@@ -1272,7 +1374,7 @@ impl FrontLog {
                             )) =>
             {
                 let settled = rev.screen.is_some();
-                rev.note(Some(AppState::PendingHome { settled }));
+                rev.note(Ok(AppState::PendingHome { settled }));
                 rev.interrupt(Interruption::List);
             }
             (Some(last), Some(front)) if last == front && rev.contradicts_arrival(front) => {
@@ -1290,11 +1392,14 @@ impl FrontLog {
                 rev.invalidate(Some(front))
             }
             (_, Some(Front::Locked)) => {
-                rev.note(None);
+                rev.note(Err(Break::Lock));
                 rev.interrupt(Interruption::Lock);
             }
             _ => {
-                rev.note(None);
+                rev.note(Err(match answer {
+                    Some(front @ Front::Unclear(_)) => Break::by(front),
+                    _ => Break::Covered,
+                }));
                 rev.interrupt(Interruption::List);
             }
         }
@@ -1326,7 +1431,7 @@ impl FrontLog {
             }
             // Only a cached aggregate has already accounted for each raw
             // event. An unclear full list can hide an unannounced second app.
-            revision.note(None);
+            revision.note(Err(Break::by(front)));
             revision.invalidate_screen();
         } else if source == Publication::Cached
             && *front == Front::Home
@@ -1335,7 +1440,7 @@ impl FrontLog {
             && matches!(revision.transitions.back(), Some((_, AppState::Background(app)))
                 if Some(app) == revision.last.as_deref() && Some(app) == revision.arrival())
         {
-            revision.note(Some(AppState::CachedHome));
+            revision.note(Ok(AppState::CachedHome));
             revision.interrupt(Interruption::App);
         } else if source == Publication::List
             && *front == Front::Home
@@ -1343,7 +1448,7 @@ impl FrontLog {
             && revision.screen.is_none()
             && revision.arrival() == revision.last.as_deref()
         {
-            revision.note(Some(AppState::ListedHome));
+            revision.note(Ok(AppState::ListedHome));
             revision.interrupt(Interruption::List);
         } else if unclear || revision.last.as_deref().is_some_and(|last| last != front) {
             let from_screen = matches!(revision.last.as_deref(), Some(Front::Home | Front::App(_)));
@@ -1373,11 +1478,30 @@ impl FrontLog {
         }
     }
 
+    /// A sign of life came late, so something may have been missed.
+    fn gap(&self) {
+        self.lost(Break::Gap);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn misses_a_beat(&self) {
+        self.gap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_touched(&self) {
+        self.interrupted(Interruption::Touch);
+    }
+
     // A departure without a baseline cannot be attributed to a specific app.
     // It invalidates this span without publishing a fabricated foreground.
-    fn gap(&self) {
+    fn unnamed(&self) {
+        self.lost(Break::Unnamed);
+    }
+
+    fn lost(&self, why: Break) {
         let mut rev = self.0.lock().unwrap();
-        rev.note(None);
+        rev.note(Err(why));
         rev.interrupt(Interruption::Listener);
         rev.gaps += 1;
     }

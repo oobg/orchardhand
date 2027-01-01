@@ -14,6 +14,9 @@ struct Row {
     display: Option<Box<display::Display>>,
 }
 
+/// The reading, the points on it, and what shows the result.
+type Chosen = (Ground, Vec<Point>, Option<Box<display::Display>>);
+
 enum Use {
     Preset,
     Sequence,
@@ -98,9 +101,29 @@ impl<C: Connect> Worker<C> {
         steps: &[Step],
         expect: Expect,
         after_open: bool,
-    ) -> Result<(Ground, Vec<Point>, Option<Box<display::Display>>), Reason> {
+    ) -> Result<Chosen, Reason> {
         self.show_keyboard().await;
         self.trust_events = true;
+        let since = self.opened.clone().filter(|_| after_open);
+        let chosen = Box::pin(self.choose_sequence(steps, &expect, after_open, false)).await;
+        if matches!(chosen, Err(Reason::Interrupted))
+            && let Some(since) = since
+            && let Some(events) = self.may_start_over(&since, &expect)
+        {
+            self.start_over(events, &expect).await?;
+            return Box::pin(self.choose_sequence(steps, &expect, after_open, true)).await;
+        }
+        chosen
+    }
+
+    /// `again` goes by nothing but a new reading.
+    async fn choose_sequence(
+        &mut self,
+        steps: &[Step],
+        expect: &Expect,
+        after_open: bool,
+        again: bool,
+    ) -> Result<Chosen, Reason> {
         if after_open {
             let timing = self
                 .opened
@@ -108,9 +131,9 @@ impl<C: Connect> Worker<C> {
                 .and_then(|e| e.timing)
                 .ok_or(Reason::Interrupted)?;
             let overlaps = self.cold.is_some();
-            let has_pad = overlaps && self.reader.state.layouts.saved_pad();
+            let has_pad = overlaps && !again && self.reader.state.layouts.saved_pad();
             if self.reader.state.layouts.enabled() && !overlaps {
-                Box::pin(self.reconcile_keypad(&expect))
+                Box::pin(self.reconcile_keypad(expect))
                     .await
                     .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Reconcile)))?;
             }
@@ -121,11 +144,11 @@ impl<C: Connect> Worker<C> {
             if overlaps && let Some(mut events) = self.opened.take() {
                 // Everything that is still missing comes during the reading
                 // or after it, and is checked before the first tap.
-                let settled = Box::pin(self.launch_settles(&mut events, &expect)).await;
+                let settled = Box::pin(self.launch_settles(&mut events, expect)).await;
                 self.opened = Some(events);
                 settled.inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Reconcile)))?;
                 if has_pad {
-                    let saved = Box::pin(self.saved_row(steps, &expect)).await;
+                    let saved = Box::pin(self.saved_row(steps, expect)).await;
                     if let Some((ground, points)) = saved.inspect_err(|_| {
                         self.skip(CalculatorSkip::Taps(TapsStop::Layout));
                         self.tell_launch();
@@ -157,11 +180,12 @@ impl<C: Connect> Worker<C> {
                 // a layout change before this does not speak against it.
                 let rev = self.device.as_ref().and_then(Device::front_revision);
                 if let Some(events) = &mut self.opened {
-                    events.poll_opening(rev.as_ref(), &expect)?;
+                    events.poll_opening(rev.as_ref(), expect)?;
                 }
             }
             if !has_pad
-                && let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect))
+                && !again
+                && let Some((ground, points)) = Box::pin(self.try_layout(steps, expect))
                     .await
                     .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Layout)))?
             {
@@ -190,7 +214,7 @@ impl<C: Connect> Worker<C> {
                 quick: true,
                 ..Read::default()
             },
-            expect: Some(expect),
+            expect: Some(expect.clone()),
             retry_after: false,
             halt: self.halt.clone(),
         };

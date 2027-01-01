@@ -1013,6 +1013,9 @@ impl<C: Connect> Worker<C> {
         if self.cold.is_some() {
             return self.verify_cold(expect).await;
         }
+        if self.again.is_some() {
+            return self.verify_again(expect).await;
+        }
         // A late listener or missing video cannot rule out a silent
         // half-turn during permission. Keep the AX direction pinned.
         if self.reader.managed

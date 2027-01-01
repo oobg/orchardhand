@@ -752,7 +752,7 @@ impl<A: Ask> Session<'_, A> {
                     // or web process known only by name and PID.
                     self.log.overlay();
                 } else if pending {
-                    self.log.gap();
+                    self.log.unnamed();
                 } else {
                     self.log.changed(true);
                 }
@@ -781,7 +781,7 @@ impl<A: Ask> Session<'_, A> {
             None => {
                 self.moving();
                 if self.shown.is_none() {
-                    self.log.gap();
+                    self.log.unnamed();
                 } else {
                     self.log.changed(true);
                 }

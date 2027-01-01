@@ -84,6 +84,16 @@ impl Cold {
         self.trace.text_ms = self.since();
     }
 
+    /// Only what was measured stays.
+    pub(super) fn start_over(&mut self) {
+        *self = Self {
+            replied: self.replied,
+            settle_by: self.settle_by,
+            trace: self.trace,
+            ..Self::default()
+        };
+    }
+
     pub(super) fn chosen(&mut self, tree: &Tree, settle_by: Option<Instant>) {
         self.screen = Some(tree.screen.clone());
         self.pad = layout::Pad::read(tree);

@@ -232,6 +232,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 }
 
 // After the macros, because they are used there too.
+mod again;
 mod batch;
 mod by_reading;
 mod checking;
@@ -590,6 +591,8 @@ pub(super) struct Worker<C: Connect> {
     pending_tap: Option<batch::TapEvents>,
     // Survives the row's preflight updates until the first actual down.
     verify_launch: bool,
+    again: Option<again::Again>,
+    repeat_why: Option<super::RepeatWhy>,
     // From a Calculator launch to the first finger down after it.
     cold: Option<Box<launch::Cold>>,
     // A picture tap needs a new foreground reply after arming, before permission.
@@ -764,6 +767,8 @@ impl<C: Connect> Worker<C> {
             prepared_view: None,
             pending_tap: None,
             verify_launch: false,
+            again: None,
+            repeat_why: None,
             cold: None,
             verify_point: false,
             keypad_contact: None,
@@ -1416,6 +1421,8 @@ impl<C: Connect> Worker<C> {
         self.prepared_view = None;
         self.pending_tap = None;
         self.verify_launch = false;
+        self.again = None;
+        self.repeat_why = None;
         self.cold = None;
         self.verify_point = false;
         self.choice_watch = None;
@@ -1798,6 +1805,7 @@ impl<C: Connect> Worker<C> {
         }
         self.reader.state.ax = None;
         self.keypad_contact = None;
+        self.again = None;
         if let Some(button) = &mut self.button {
             // From here on, a repeat needs coverage across our own input.
             button.selected_at = None;
@@ -4185,6 +4193,7 @@ impl<C: Connect> Worker<C> {
             },
             _ => StopKind::PointSource,
         };
+        self.repeat_why.get_or_insert(super::RepeatWhy::View);
         Err(self.interrupted(kind))
     }
 
@@ -4206,6 +4215,7 @@ impl<C: Connect> Worker<C> {
         self.check_prepared_view()?;
         self.check_layout()?;
         self.check_cold()?;
+        self.check_again()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
         if let Some(events) = &mut self.point_watch {
             events
@@ -4773,10 +4783,11 @@ impl<C: Connect> Worker<C> {
         let mut check_map = None;
         // Do not replace the previous down's generation if an event arrived
         // between the batch continuity check and this step.
-        let view = self
+        let mut view = self
             .trust_events
             .then(|| self.prepared_view.clone().or_else(|| self.monitored()))
             .flatten();
+        let mut again = None;
         if self.trust_events
             && matches!(&expect, Some(Expect::App(app)) if app == crate::elements::CALCULATOR)
             && (std::mem::take(&mut self.reader.state.layouts.changed_result)
@@ -4810,6 +4821,7 @@ impl<C: Connect> Worker<C> {
                     && button.map_clear(Instant::now()).is_some();
                 let expected = expect.clone().unwrap_or_else(|| Expect::App(app.clone()));
                 let target = button.id.clone();
+                let start = allow_clear.then(|| self.clear_start()).flatten();
                 for retry in [false, true] {
                     let button = previous.as_mut().ok_or(Reason::Interrupted)?;
                     if retry {
@@ -4890,6 +4902,13 @@ impl<C: Connect> Worker<C> {
                         self.keypad_contact = None;
                         continue;
                     }
+                    if matches!(report, Err(Reason::Interrupted))
+                        && let Some(start) = &start
+                        && self.may_look_again(start, &expected)
+                    {
+                        again = Some(expected);
+                        break;
+                    }
                     let report = report?;
                     if report.change == Change::Changed
                         && let Some(clear) = renew
@@ -4905,6 +4924,9 @@ impl<C: Connect> Worker<C> {
             if from_map {
                 check_map = previous;
             }
+        }
+        if let Some(expected) = &again {
+            view = Some(Box::pin(self.look_again(expected)).await?);
         }
         if pick.layout.is_some() {
             let device = self.device.as_mut().ok_or(Reason::Interrupted)?;
@@ -5468,10 +5490,14 @@ impl<C: Connect> Worker<C> {
 
     fn check_prepared_view(&mut self) -> Result<(), Reason> {
         if self.prepared_view.is_some() && self.monitored() != self.prepared_view {
+            self.repeat_why.get_or_insert(super::RepeatWhy::View);
             return Err(self.interrupted(StopKind::PreparedView));
         }
         if let Some(button) = self.button.take() {
             if !self.can_repeat(&button) {
+                let why = self.why_not_repeated(&button.screen);
+                self.repeat_why.get_or_insert(why);
+                self.skip(CalculatorSkip::Repeat(why));
                 return Err(Reason::Interrupted);
             }
             self.button = Some(button);

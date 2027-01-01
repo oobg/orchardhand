@@ -4,7 +4,7 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, CheckReport, Condition, FrontRevision, Next, Picker, Step, Stopped,
+    Batch, BatchReport, Break, CheckReport, Condition, FrontRevision, Next, Picker, Step, Stopped,
     Unpicked, Unsure, batch_begun, event::Evidence, tree::Tapped,
 };
 
@@ -276,6 +276,75 @@ impl TapEvents {
             }
         }
         true
+    }
+
+    /// What this launch cannot account for, and whether any of it clearly
+    /// speaks against a tap. `None` when the events do not explain it.
+    pub(super) fn broken_by(&self, rev: &FrontRevision, expect: &Expect) -> Option<(Break, bool)> {
+        use crate::control::{AppState, Past};
+        let mut found = vec![];
+        let is_cut = rev.past.len() == crate::control::PAST
+            && (rev.past.front()).is_some_and(|(at, _)| *at > self.foreground_events);
+        if self.source.is_some_and(|source| source != rev.source) || is_cut {
+            found.push(Break::Lost);
+        }
+        let mut arrived = self.confirmed || self.arrived;
+        for (at, past) in rev
+            .past
+            .iter()
+            .filter(|(at, _)| *at >= self.foreground_events)
+        {
+            let state = match past {
+                Past::State(state) => state,
+                Past::Broken(why) => {
+                    found.push(*why);
+                    continue;
+                }
+            };
+            let was_there = |front: &Front| !arrived && self.origin.as_ref() == Some(front);
+            match state {
+                AppState::Foreground(front) | AppState::DirectFromHome(front)
+                    if is_expected(front, expect) =>
+                {
+                    arrived = true;
+                }
+                AppState::Foreground(front) | AppState::DirectFromHome(front)
+                    if was_there(front) => {}
+                AppState::Foreground(front) | AppState::DirectFromHome(front) => {
+                    found.push(Break::by(front));
+                }
+                AppState::Background(front) if is_expected(front, expect) => {
+                    if arrived {
+                        found.push(Break::Left);
+                    }
+                }
+                AppState::Background(front) if self.origin.as_ref() == Some(front) => {}
+                AppState::Background(front) => found.push(Break::by(front)),
+                AppState::PendingHome { settled: true } | AppState::CachedHome => {
+                    found.push(Break::Home);
+                }
+                AppState::PendingHome { settled: false } | AppState::ListedHome => {
+                    if !self.excuses(*at) {
+                        found.push(Break::ListedHome);
+                    }
+                }
+            }
+        }
+        if rev.unclear && found.is_empty() {
+            found.push(Break::Unclear);
+        }
+        let first = *found.first()?;
+        Some((first, found.into_iter().any(Break::is_clear)))
+    }
+
+    /// The same launch, read once more after nobody knew what had happened
+    /// meanwhile. From here on, only Calculator may come again.
+    pub(super) fn from_now(&self, rev: Option<&FrontRevision>) -> Self {
+        Self {
+            timing: self.timing,
+            confirmed: true,
+            ..Self::new(rev, true)
+        }
     }
 
     /// Only before selecting the first row after an explicit launch. A matching

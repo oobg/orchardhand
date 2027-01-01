@@ -8,7 +8,7 @@
 //! video never stops, so that no picture is ever confirmed as the last one.
 use super::*;
 use crate::control::{
-    Changes, FrontRevision, OpenedBy, PadKept, TapFrame, TapObserver,
+    Break, Changes, FrontRevision, OpenedBy, PadKept, TapFrame, TapObserver,
     iphone::{
         IPhone,
         synthetic::{CALC, OTHER, Phone, SECRET},
@@ -765,5 +765,153 @@ async fn every_launch_looks_for_the_saved_pad() {
             reads.push(phone.world().reads.len() - before);
         }
         assert_eq!(reads, [1, 0, 0], "{home}");
+    }
+}
+
+/// Nobody knows what happened while a sign of life was missing. That costs
+/// one more reading and every check again, and never a second row of taps.
+#[tokio::test(start_paused = true)]
+async fn a_launch_is_read_once_more_if_nothing_speaks_against_it() {
+    let late = |phone: &Lifelike| phone.phone.delay_sign(900 * MS);
+    for home in [None, Some(900)] {
+        for keep_out in [&[][..], &[SECRET]] {
+            for ms in [1700, 2000, 2400, 2500] {
+                let ran = cold(DEVICE, home, keep_out, |phone| phone.then(ms, late)).await;
+                ran.tell(&format!("late at {ms}, {home:?}"));
+                assert_eq!((ran.downs(), ran.wrong()), (10, 0), "{home:?} {ms}");
+                assert_eq!(ran.skips.broken_by, Some(Break::Gap), "{ms}");
+                assert_eq!(ran.skips.read_again, Some(true), "{ms}");
+                let world = ran.phone.world();
+                assert_eq!(world.reads.len(), 2);
+                // The app was asked for in between, and again after it.
+                let asked = ran.calls.iter().filter(|c| c.call == "app in front");
+                let launched = world.launched.unwrap();
+                let second = (world.reads[1] - launched).as_millis() as u64;
+                let at = ran.calls.iter().find(|c| c.call == "launch").unwrap().at_ms;
+                let read = at + second;
+                let asked: Vec<_> = asked.map(|c| (c.at_ms, c.at_ms + c.ms)).collect();
+                assert!(
+                    asked
+                        .iter()
+                        .any(|(from, to)| *from > at + 150 + u64::from(ms) && *to <= read)
+                );
+                assert!(
+                    asked
+                        .iter()
+                        .filter(|(from, _)| *from >= read + 1280)
+                        .count()
+                        >= 2
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_is_not_read_again_after_anything_else() {
+    type What = (&'static str, fn(&Lifelike));
+    let all: [What; 6] = [
+        ("other app", |phone| phone.switches(OTHER, true)),
+        ("protected app", |phone| phone.switches(SECRET, true)),
+        ("home", Lifelike::goes_home),
+        ("touch", |phone| phone.phone.touched()),
+        ("lock", Lifelike::locks),
+        // Gone again at once, but it was there.
+        ("visit", |phone| {
+            phone.phone.change(5, OTHER, 8);
+            phone.phone.change(3, CALC, 8);
+        }),
+    ];
+    for (name, what) in all {
+        for ms in [1500, 2000, 2400] {
+            // With and without a lost beat around it.
+            for is_late in [false, true] {
+                let ran = cold(DEVICE, None, &[SECRET], |phone| {
+                    phone.then(ms, what);
+                    if is_late {
+                        phone.then(ms, |phone| phone.phone.delay_sign(900 * MS));
+                    }
+                })
+                .await;
+                let trace = format!("{name} at {ms}, late {is_late}: {:?}", ran.skips);
+                assert_eq!(ran.downs(), 0, "{trace}");
+                assert!(ran.phone.world().reads.len() <= 1, "{trace}");
+                assert_ne!(ran.skips.read_again, Some(true), "{trace}");
+            }
+        }
+    }
+}
+
+/// Whatever comes after the second try began is a reason to stop, too.
+#[tokio::test(start_paused = true)]
+async fn a_second_try_is_checked_like_the_first() {
+    let late = |phone: &Lifelike| phone.phone.delay_sign(900 * MS);
+    let plain = cold(DEVICE, None, &[SECRET], |phone| phone.then(2000, late)).await;
+    assert_eq!((plain.downs(), plain.skips.read_again), (10, Some(true)));
+    let down = plain.first().unwrap() as u32 - DEVICE.launch;
+    let world = plain.phone.world();
+    let read = (world.reads[1] - world.launched.unwrap()).as_millis() as u32;
+    drop(world);
+    // Another beat that is lost before the second reading stops nothing, but
+    // the app was asked for after it, and once more right before the tap.
+    let mut taps = 0;
+    for ms in (2900..read).step_by(100) {
+        let ran = cold(DEVICE, None, &[SECRET], |phone| {
+            phone.then(2000, late);
+            phone.then(ms, late);
+        })
+        .await;
+        assert_eq!(ran.wrong(), 0, "{ms}");
+        if ran.downs() == 0 {
+            // It showed during the reading, or later.
+            continue;
+        }
+        taps += 1;
+        let world = ran.phone.world();
+        assert_eq!(world.reads.len(), 2, "{ms}");
+        let launched = world.launched.unwrap();
+        let at = ran.calls.iter().find(|c| c.call == "launch").unwrap().at_ms;
+        let begun = at + (world.reads[1] - launched).as_millis() as u64;
+        let over = at + u64::from(DEVICE.launch + ms + 900);
+        let asked = ran.calls.iter().filter(|c| c.call == "app in front");
+        let asked: Vec<_> = asked.map(|c| (c.at_ms, c.at_ms + c.ms)).collect();
+        let is_new = |(from, to): &(u64, u64)| *from >= over && *to <= begun;
+        assert!(asked.iter().any(is_new), "{ms} {asked:?}");
+        let after = asked.iter().filter(|(from, _)| *from >= begun + 1280);
+        assert!(after.count() >= 2, "{ms} {asked:?}");
+    }
+    assert!(taps > 0);
+    type What = (&'static str, fn(&Lifelike));
+    let all: [What; 7] = [
+        ("other app", |phone| phone.switches(OTHER, true)),
+        ("silent app", |phone| phone.switches(OTHER, false)),
+        ("protected app", |phone| phone.switches(SECRET, false)),
+        ("touch", |phone| phone.phone.touched()),
+        ("lock", Lifelike::locks),
+        ("turn", |phone| {
+            phone.world().way = Orientation::LandscapeLeft;
+            redraws(phone);
+        }),
+        ("another gap", |phone| phone.phone.delay_sign(900 * MS)),
+    ];
+    for (name, what) in all {
+        // A beat lost before the second reading only comes before the answer
+        // that it waits for. It shows when it is over.
+        let (from, end) = match name {
+            "another gap" => (read, down - 1200),
+            _ => (3100, down - 6),
+        };
+        for ms in (from..end).step_by(170).chain([end]) {
+            let ran = cold(DEVICE, None, &[SECRET], |phone| {
+                phone.then(2000, late);
+                phone.then(ms, what);
+            })
+            .await;
+            let trace = format!("{name} at {ms} of {down}: {:?}", ran.skips);
+            assert_eq!(ran.wrong(), 0, "{trace}");
+            assert_eq!(ran.downs(), 0, "{trace}");
+            // A silent change costs the usual comparison with one more.
+            assert!(ran.phone.world().reads.len() <= 3, "{trace}");
+        }
     }
 }

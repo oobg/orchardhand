@@ -1,0 +1,203 @@
+//! One more try from the start, when nothing clearly spoke against a tap that
+//! had not begun: a sign of life came late, or the picture was restless.
+//! Nothing from before counts then. The app is asked for, the screen is read
+//! and the permission is asked for anew, and every check comes once more.
+//! Another app, Home, a lock or a touch always ends the request instead.
+use super::{batch::TapEvents, *};
+use crate::control::{Break, FrontRevision, RepeatWhy, TapFrame};
+
+/// What a delivered result still was when its Clear was chosen.
+pub(super) struct ClearStart {
+    revision: FrontRevision,
+    picture: TapFrame,
+    stream: Changes,
+}
+
+/// The still screen that the new reading began on.
+pub(super) struct Again {
+    picture: TapFrame,
+    scene: Scene,
+    stream: Changes,
+    surface: Option<(Front, tree::Size)>,
+}
+
+impl<C: Connect> Worker<C> {
+    /// The launch to go on with, if it may be read once more.
+    pub(super) fn may_start_over(
+        &mut self,
+        since: &TapEvents,
+        expect: &Expect,
+    ) -> Option<TapEvents> {
+        let revision = self.device.as_ref().and_then(Device::front_revision);
+        let broken = revision
+            .as_ref()
+            .and_then(|rev| since.broken_by(rev, expect));
+        let may = self.nothing_sent()
+            && revision.is_some()
+            && self.cold.as_ref().is_some_and(|cold| cold.pad.is_none())
+            && broken.is_none_or(|(_, is_clear)| !is_clear);
+        self.skip(CalculatorSkip::Again(broken.map(|(why, _)| why), may));
+        may.then(|| since.from_now(revision.as_ref()))
+    }
+
+    fn nothing_sent(&self) -> bool {
+        !self.touched
+            && self.held.is_empty()
+            && !self.protected_seen
+            && self.switcher.is_none()
+            && self.reached.is_none()
+            && self.go_on().is_ok()
+    }
+
+    // Permission, the direction and every picture or reading from before.
+    fn forget_evidence(&mut self) {
+        self.interruption = None;
+        self.discard_view();
+        self.reader.state.layouts.forget();
+        self.prepared_view = None;
+        self.prepared_direction = None;
+        self.reading_view = None;
+        self.pending_tap = None;
+        self.keypad_contact = None;
+        self.just_seen = None;
+        self.answered = None;
+        self.checking = None;
+        self.told = None;
+    }
+
+    /// Ask for the app again before anything is read. Afterwards the launch
+    /// is where it was when its animation ended.
+    pub(super) async fn start_over(
+        &mut self,
+        mut events: TapEvents,
+        expect: &Expect,
+    ) -> Result<(), Reason> {
+        self.forget_evidence();
+        if let Some(cold) = &mut self.cold {
+            cold.start_over();
+        }
+        Box::pin(self.close_launch(&mut events, expect, Instant::now())).await?;
+        // One lost beat shows twice, late itself and as a hole before the next
+        // one. Nothing was read yet, so this answer is the new beginning.
+        let revision = self.device.as_ref().and_then(Device::front_revision);
+        let rev = revision.as_ref().ok_or(Reason::Interrupted)?;
+        match events.broken_by(rev, expect) {
+            Some((_, true)) => return Err(Reason::Interrupted),
+            Some(_) => events = events.from_now(Some(rev)),
+            None => {}
+        }
+        self.opened = Some(events);
+        Ok(())
+    }
+
+    pub(super) fn clear_start(&mut self) -> Option<ClearStart> {
+        let (_, stream) = self.watched_still()?;
+        let device = self.device.as_ref()?;
+        Some(ClearStart {
+            revision: device.front_revision()?,
+            picture: device.tap_frame(),
+            stream,
+        })
+    }
+
+    /// Only for a comparison that failed without news: the detector saw
+    /// something, or single pixels differ, but the result still looks the same.
+    pub(super) fn may_look_again(&mut self, start: &ClearStart, expect: &Expect) -> bool {
+        let Some(why) = self.repeat_why.take() else {
+            return false;
+        };
+        let Some(device) = &mut self.device else {
+            return false;
+        };
+        let (old, now) = (&start.revision, device.front_revision());
+        let broken = now.as_ref().and_then(|now| {
+            let events = TapEvents::new(Some(old), true).from_now(Some(old));
+            let keys = |rev: &FrontRevision| rev.changes - rev.app_changes;
+            match events.broken_by(now, expect) {
+                None if keys(now) != keys(old) => Some((Break::Layout, true)),
+                broken => broken,
+            }
+        });
+        let is_live = device
+            .changes()
+            .is_some_and(|live| start.stream.same_channel(&live) && live.has_changed().is_ok());
+        let looks_same = seen::looks_same(&start.picture, &device.tap_frame());
+        let may = self.nothing_sent()
+            && now.is_some()
+            && matches!(
+                why,
+                RepeatWhy::View | RepeatWhy::Picture | RepeatWhy::Scene | RepeatWhy::Age
+            )
+            && is_live
+            && looks_same
+            && broken.is_none_or(|(_, is_clear)| !is_clear);
+        self.skip(CalculatorSkip::Again(broken.map(|(why, _)| why), may));
+        may
+    }
+
+    /// Like for a Clear without any result before it, but with the same
+    /// checks after permission as for a launch. The reading comes after this.
+    pub(super) async fn look_again(&mut self, expect: &Expect) -> Result<snapshot::View, Reason> {
+        self.forget_evidence();
+        let until = self.deadline.min(Instant::now() + self.limits.fresh);
+        self.ask_for(expect).await?;
+        loop {
+            if let Some(view) = self.monitored()
+                && let Some((scene, stream)) = self.watched_still()
+                && scene
+                    .last_moved()
+                    .is_none_or(|at| at.elapsed() >= seen::PAD_QUIET)
+                && let Some(picture) = self.picture_now()
+            {
+                self.judge(view.front.clone(), expect)?;
+                self.prepare(Input::Touch).await?;
+                self.prepared_view = Some(view.clone());
+                self.check_prepared_view()?;
+                self.again = Some(Again {
+                    picture,
+                    scene,
+                    stream,
+                    surface: self.device.as_ref().and_then(Device::input_surface),
+                });
+                self.verify_launch = true;
+                return Ok(view);
+            }
+            if Instant::now() >= until {
+                return Err(Reason::Interrupted);
+            }
+            self.keypad_beat(until).await?;
+        }
+    }
+
+    /// After permission: the direction, the app and the lock. The picture
+    /// comes last, and once more right before the finger goes down.
+    pub(super) async fn verify_again(&mut self, expect: &Expect) -> Result<(), Reason> {
+        let way = self.orientation_now().await;
+        self.pin_direction(way)?;
+        self.ask_for(expect).await?;
+        let until = Instant::now() + PICTURE_AFTER;
+        while self.picture_now().is_none() && Instant::now() < until {
+            self.check_prepared_view()?;
+            self.hold(NOTICE).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_again(&mut self) -> Result<(), Reason> {
+        if self.again.is_none() {
+            return Ok(());
+        }
+        let now = self.picture_now();
+        let live = self.device.as_mut().and_then(Device::changes);
+        let surface = self.device.as_ref().and_then(Device::input_surface);
+        let is_same = self.again.as_ref().is_some_and(|again| {
+            live.is_some_and(|live| {
+                again.stream.same_channel(&live)
+                    && live.has_changed().is_ok()
+                    && *live.borrow() == again.scene
+            }) && now.is_some_and(|now| seen::looks_same(&again.picture, &now))
+                && surface == again.surface
+        });
+        is_same.then_some(()).ok_or(Reason::ScreenMoved)
+    }
+}

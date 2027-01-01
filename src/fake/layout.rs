@@ -3587,6 +3587,161 @@ async fn device560_clear_waits_for_an_in_flight_picture_at_lock_check() {
     }
 }
 
+/// A comparison that fails without any news costs one reading and another
+/// permission. Everything that says more than that still ends the request.
+#[tokio::test(start_paused = true)]
+async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
+    for (case, sent) in [
+        ("refined", true),
+        ("restless", true),
+        ("gap", true),
+        ("refined twice", false),
+        ("visible", false),
+        ("touch", false),
+        ("layout", false),
+        ("unnamed", false),
+        ("switch", false),
+        ("protected", false),
+        ("lock", false),
+        ("silent switch", false),
+        ("silent lock", false),
+        ("silent turn", false),
+        ("other key", false),
+        ("changed after", false),
+        ("switched after", false),
+        ("turned after", false),
+        ("revoked", false),
+    ] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        phone.state().no_surface = true;
+        phone.state().list_faults.clear();
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        let mut how = read_result(&phone, &control, &calls, true).await;
+        how.keep_out.clear();
+        let path = store.dir().join("fixed-layout.json");
+        let saved = fs::read(&path).unwrap();
+        calls.clear();
+        phone.state().actions.clear();
+        let began = Instant::now();
+        let device = phone.clone();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let control = control.asking_first(move || {
+            let turn = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut state = device.state();
+            if turn == 0 {
+                let app = Front::App("com.example.bank".into());
+                match case {
+                    "gap" => state.log.misses_a_beat(),
+                    "touch" => state.log.is_touched(),
+                    "layout" => state.log.changed(false),
+                    "unnamed" => state.log.changed(true),
+                    "switch" => state.log.record(&app),
+                    "lock" => state.log.record(&Front::Locked),
+                    "protected" => {
+                        state
+                            .log
+                            .protect_apps(Arc::new(["com.example.bank".into()]));
+                        state.log.app_state(app, false, false);
+                    }
+                    _ => {}
+                }
+                if matches!(case, "switch" | "lock" | "gap") {
+                    state.log.record(&Front::App(CALCULATOR.into()));
+                    state.log.reconciled();
+                }
+                if case == "restless" {
+                    let now = Instant::now();
+                    state.screen.send_replace(Scene {
+                        is_still: true,
+                        changed: Some(now),
+                        settled: Some(now),
+                        ..Scene::default()
+                    });
+                } else {
+                    state.keypad = Some(if case == "visible" { 222 } else { 1 });
+                }
+                if case.starts_with("silent ") {
+                    state.listener_front = Some(state.front.clone());
+                }
+                match case {
+                    "silent switch" => state.front = Front::App("com.example.bank".into()),
+                    "silent lock" => state.front = Front::Locked,
+                    "silent turn" => {
+                        state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+                    }
+                    "other key" => {
+                        let tree = state.tree.as_mut().unwrap();
+                        let key = tree.elements.iter_mut().find(|e| {
+                            e.name.as_deref() == Some("All Clear")
+                                || e.name.as_deref() == Some(CLEAR)
+                        });
+                        key.unwrap().name = Some("Send payment".into());
+                    }
+                    _ => {}
+                }
+            } else {
+                match case {
+                    "refined twice" => {
+                        let now = Instant::now();
+                        state.screen.send_replace(Scene {
+                            is_still: true,
+                            changed: Some(now),
+                            settled: Some(now),
+                            ..Scene::default()
+                        });
+                    }
+                    "changed after" => state.keypad = Some(222),
+                    "switched after" => {
+                        state.listener_front = Some(state.front.clone());
+                        state.front = Front::App("com.example.bank".into());
+                    }
+                    "turned after" => {
+                        state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+                    }
+                    "revoked" => return Err("revoked".into()),
+                    _ => {}
+                }
+            }
+            Ok(())
+        });
+        let done = clear_once(&control, how).await;
+        let trace = calls.since(began);
+        eprintln!("{case}: {done:?} {:?}", *calls.skips());
+        let reads = trace.iter().filter(|c| c.call == "read elements").count();
+        let asked = asked.load(std::sync::atomic::Ordering::Relaxed);
+        let downs = phone
+            .actions()
+            .iter()
+            .filter(|a| a.starts_with("down"))
+            .count();
+        assert_eq!(downs, usize::from(sent), "{case} {trace:?}");
+        assert!(reads <= 1 && asked <= 2, "{case} {trace:?}");
+        let again = Some(!matches!(
+            case,
+            "visible" | "touch" | "layout" | "unnamed" | "switch" | "protected" | "lock"
+        ));
+        assert_eq!(calls.skips().read_again, again, "{case} {trace:?}");
+        if sent {
+            assert_eq!(done.outcome, Outcome::Sent, "{case} {done:?}");
+            assert_eq!((reads, asked), (1, 2), "{case} {trace:?}");
+            // Permission, then the app once more, and only then the finger.
+            let at = |name| trace.iter().rfind(|c| c.call == name).unwrap();
+            let front = at("app in front");
+            assert!(front.at_ms >= at("read elements").at_ms + at("read elements").ms);
+            assert!(at("touch").at_ms >= front.at_ms + front.ms);
+        } else {
+            assert_eq!(done.outcome, Outcome::NotSent, "{case} {done:?}");
+        }
+        if !matches!(case, "silent switch" | "silent lock") {
+            assert_eq!(fs::read(path).ok(), Some(saved), "{case}");
+        }
+    }
+}
+
 async fn dynamic_result(
     dir: &Path,
     native: bool,
@@ -3650,7 +3805,7 @@ async fn a_late_dynamic_clear_reselects_once_with_new_permission_and_direct_chec
                             Front::App("com.example.bank".into())
                         };
                     }
-                    "changed" => state.keypad = Some(1),
+                    "changed" => state.keypad = Some(222),
                     _ => {}
                 }
             }
@@ -4300,7 +4455,7 @@ async fn device561_a_pending_clear_cannot_spend_an_old_or_changed_picture() {
             let mut state = phone.state();
             match case {
                 "stalled" => return,
-                "pixel" => state.keypad = Some(1),
+                "pixel" => state.keypad = Some(222),
                 "disconnect" => state.without_changes = true,
                 "rotation" => {
                     state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)

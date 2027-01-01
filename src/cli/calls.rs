@@ -66,6 +66,12 @@ pub struct Skips {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_home: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_by: Option<crate::control::Break>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_why: Option<crate::control::RepeatWhy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_again: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<crate::control::LaunchTrace>,
 }
 
@@ -424,6 +430,13 @@ impl<D: Device> Device for Measured<D> {
             }
             CalculatorSkip::Taps(stage) => {
                 skips.taps_stop.get_or_insert(stage);
+            }
+            CalculatorSkip::Again(why, again) => {
+                skips.broken_by = skips.broken_by.or(why);
+                skips.read_again.get_or_insert(again);
+            }
+            CalculatorSkip::Repeat(why) => {
+                skips.repeat_why.get_or_insert(why);
             }
             CalculatorSkip::Launch(trace) => skips.launch = Some(trace),
         };
