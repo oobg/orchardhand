@@ -2,8 +2,12 @@
 //!
 //! The command changes the state. Whoever uses the iPhone notices that, which is
 //! the server or the background process of the command line, and never both. It then
-//! answers in a file of its own, once nothing from before is running any more. A server
-//! with a pretend iPhone answers only while no background process runs.
+//! answers in a file of its own, once nothing from before is running any more.
+//!
+//! A server with a pretend iPhone can run next to the background process. It answers in
+//! another file, which counts only while no background process runs. So each file has
+//! one writer at a time, and a late answer never replaces one of somebody else. That
+//! needs no lock, which a suspended process could keep from the owner.
 //!
 //! Whoever may have left a finger or key down leaves a mark, because nobody else
 //! knows. It goes away once the same process hears from the iPhone that it was
@@ -32,6 +36,8 @@ use crate::{
 };
 
 const FILE: &str = "handover.json";
+/// The same of a server with a pretend iPhone.
+const PRETEND_FILE: &str = "handover-pretend.json";
 /// The mark. It holds the random ID of who left it.
 const HELD: &str = "may-be-held";
 /// Held by the background process of the command line while it runs.
@@ -65,8 +71,8 @@ pub struct Take {
     /// Returns only this take. `None` when the owner had control already, or when the
     /// settings could not be changed.
     pub returns: Option<Returns>,
-    /// The answer that was there before.
-    earlier: Option<Uuid>,
+    /// The answers that were there before.
+    earlier: Vec<Uuid>,
 }
 
 /// What became of the input that was running.
@@ -117,7 +123,11 @@ pub fn serve(store: &Store) -> Result<Running> {
         let state = store.lock(true)?;
         match file.try_lock() {
             Ok(()) => {
-                for old in [FILE, invite::FILE, view::FILE] {
+                // The background process may have answered in the other one just now.
+                if !store.pretends {
+                    forget(store, FILE)?;
+                }
+                for old in [PRETEND_FILE, invite::FILE, view::FILE] {
                     forget(store, old)?;
                 }
                 return Ok(Running(file));
@@ -244,25 +254,25 @@ pub fn checked(dir: &Path) -> Result<()> {
 
 /// `released`: nothing from this process is held down.
 pub fn answer(store: &Store, take: u64, released: bool) {
-    if !store.pretends {
+    let (file, released) = if store.pretends {
+        // Whoever reads it looks whether something may be held down on the real one.
+        (PRETEND_FILE, released)
+    } else {
         note_released(store.dir(), store.holder, released);
-    } else if is_used_by_commands(store) {
-        // Only the background process knows when the real iPhone has stopped.
-        return;
-    }
-    let released = released && !may_be_held(store.dir());
+        (FILE, released && !may_be_held(store.dir()))
+    };
     let answer = Answer {
         take,
         released,
         id: Uuid::new_v4(),
     };
     // Without the lock, which somebody may keep. Only a whole file ever gets its place.
-    let new = store.dir().join(format!("{FILE}.{}.new", answer.id));
+    let new = store.dir().join(format!("{file}.{}.new", answer.id));
     let save = || {
-        let mut file = private::options().write(true).create_new(true).open(&new)?;
-        file.write_all(&serde_json::to_vec(&answer)?)?;
-        drop(file);
-        fs::rename(&new, store.dir().join(FILE)).inspect_err(|_| {
+        let mut whole = private::options().write(true).create_new(true).open(&new)?;
+        whole.write_all(&serde_json::to_vec(&answer)?)?;
+        drop(whole);
+        fs::rename(&new, store.dir().join(file)).inspect_err(|_| {
             let _ = fs::remove_file(&new);
         })
     };
@@ -273,16 +283,41 @@ pub fn answer(store: &Store, take: u64, released: bool) {
     }
 }
 
-fn read(store: &Store) -> Option<Answer> {
-    serde_json::from_slice(&store.whole(FILE).ok()?).ok()
+fn read(store: &Store, file: &str) -> Option<Answer> {
+    serde_json::from_slice(&store.whole(file).ok()?).ok()
+}
+
+/// What is there before a take.
+fn earlier(store: &Store) -> Vec<Uuid> {
+    let files = [FILE, PRETEND_FILE].into_iter();
+    files.filter_map(|f| Some(read(store, f)?.id)).collect()
+}
+
+/// The answer that `fits`. The one about the real iPhone goes first.
+fn find(store: &Store, fits: impl Fn(&Answer) -> bool) -> Option<Answer> {
+    let of = |file| read(store, file).filter(&fits);
+    if let Some(answer) = of(FILE) {
+        return Some(answer);
+    }
+    let pretend = of(PRETEND_FILE)?;
+    // Only the background process knows when the real iPhone has stopped.
+    if is_used_by_commands(store) {
+        return None;
+    }
+    // It may have answered right before it ended.
+    of(FILE).or_else(|| {
+        let released = pretend.released && !may_be_held(store.dir());
+        Some(Answer {
+            released,
+            ..pretend
+        })
+    })
 }
 
 /// Whether the iPhone confirmed that nothing is held down after this take, which
 /// is the latest one. `None` until everything has stopped.
 pub fn released(store: &Store, take: u64) -> Option<bool> {
-    read(store)
-        .filter(|answer| answer.take == take)
-        .map(|answer| answer.released)
+    find(store, |answer| answer.take == take).map(|answer| answer.released)
 }
 
 /// Gives control to the owner, who asks for it on this computer.
@@ -292,7 +327,7 @@ pub fn take(store: &Store) -> Result<Take> {
 
 /// The same. The activity log shows what it came `from`.
 pub fn take_from(store: &Store, from: &str) -> Result<Take> {
-    let earlier = read(store).map(|answer| answer.id);
+    let earlier = earlier(store);
     let taken = store.take().map_err(|why| not_taken(store.dir(), &why))?;
     Ok(note(store, from, earlier, taken))
 }
@@ -303,7 +338,7 @@ pub fn take_in(dir: &Path) -> Result<(Store, Take)> {
         Ok(store) => take(&store).map(|take| (store, take)),
         Err(why) => {
             let store = Store::unchecked(dir);
-            let earlier = read(&store).map(|answer| answer.id);
+            let earlier = earlier(&store);
             let taken = store.take_by_mark(why);
             let taken = taken.map_err(|why| not_taken(dir, &why))?;
             let take = note(&store, "owner", earlier, taken);
@@ -349,7 +384,7 @@ pub(super) fn take_to_invite(
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
         }
     }
-    let earlier = read(store).map(|answer| answer.id);
+    let earlier = earlier(store);
     let (count, is_new, keys) = store.welcome(iphone, name, rights, starts)?;
     let taken = Taken {
         count: Some(count),
@@ -383,7 +418,7 @@ pub(super) fn is_inviting(store: &Store) -> bool {
     !open_named(store, INVITING_LOCK).is_ok_and(|file| file.try_lock().is_ok())
 }
 
-fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take {
+fn note(store: &Store, from: &str, earlier: Vec<Uuid>, taken: Taken) -> Take {
     if taken.is_new {
         journal::write(
             store,
@@ -523,8 +558,9 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
         } else {
             false
         };
-        match read(store) {
-            Some(answer) if answer.take >= take.count && Some(answer.id) != take.earlier => {
+        let is_new = |a: &Answer| a.take >= take.count && !take.earlier.contains(&a.id);
+        match find(store, is_new) {
+            Some(answer) => {
                 return if answer.released {
                     LetGo::Released
                 } else {

@@ -115,3 +115,40 @@ async fn a_pretend_server_alone_confirms_every_take() {
     assert!(desk.close().await);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pretend_server_leaves_the_answers_about_the_real_iphone() {
+    let dir = folder();
+    let (commands, store) = (Store::open(&dir).unwrap(), pretending(&dir));
+    handover::answer(&commands, 2, true);
+    let _serving = handover::serve(&store).unwrap();
+    assert_eq!(handover::released(&store, 2), Some(true));
+    for (take, released) in [(1, true), (2, false)] {
+        handover::answer(&store, take, released);
+        assert_eq!(handover::released(&store, 2), Some(true));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_process_that_ends_keeps_no_owner_waiting() {
+    for (is_held, wanted) in [(false, LetGo::Released), (true, LetGo::NotConfirmed)] {
+        let dir = folder();
+        let store = pretending(&dir);
+        let _serving = handover::serve(&store).unwrap();
+        let desk = desk_for(&Fake::default(), store.clone());
+        let commands = keeper::claim(&dir).unwrap().unwrap();
+        if is_held {
+            handover::mark_held(&dir, uuid::Uuid::new_v4());
+        }
+        let owner = store.clone();
+        let taking = tokio::spawn(async move { take(&owner).await });
+        sleep(Duration::from_secs(1)).await;
+        assert!(!taking.is_finished());
+        drop(commands);
+        let said = timeout(Duration::from_secs(10), taking).await;
+        assert_eq!(said.expect("still waiting").unwrap(), wanted);
+        assert!(desk.close().await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
