@@ -187,6 +187,9 @@ struct State {
     before_input: Option<Then>,
     during_input: Option<Then>,
     at_question: Option<(usize, Then)>,
+    /// How many more looks at what the iPhone told come before this.
+    #[cfg(test)]
+    at_look: Option<(usize, Then)>,
     after_reading: Option<Then>,
     #[cfg(test)]
     after_home_sample: Option<Then>,
@@ -302,6 +305,8 @@ impl Default for Fake {
             before_input: None,
             during_input: None,
             at_question: None,
+            #[cfg(test)]
+            at_look: None,
             after_reading: None,
             #[cfg(test)]
             after_home_sample: None,
@@ -563,6 +568,12 @@ impl Fake {
     #[cfg(test)]
     pub fn at_question(&self, number: usize, act: impl FnOnce() + Send + 'static) {
         self.state().at_question = Some((number, Box::new(act)));
+    }
+
+    /// Does this once, right before what the iPhone told is looked at for this time, from 1.
+    #[cfg(test)]
+    pub fn at_look(&self, number: usize, act: impl FnOnce() + Send + 'static) {
+        self.state().at_look = Some((number, Box::new(act)));
     }
 
     /// Does this once, when the next list of elements was read and is about to arrive.
@@ -1195,6 +1206,18 @@ impl Device for Fake {
     }
 
     fn front_revision(&self) -> Option<crate::control::FrontRevision> {
+        #[cfg(test)]
+        {
+            let mut state = self.state();
+            if let Some((left, _)) = &mut state.at_look {
+                *left -= 1;
+            }
+            let then = state.at_look.take_if(|(left, _)| *left == 0);
+            drop(state);
+            if let Some((_, then)) = then {
+                then();
+            }
+        }
         let s = self.state();
         s.heard.as_ref().map(|_| s.log.revision())
     }

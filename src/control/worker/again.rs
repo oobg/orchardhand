@@ -7,10 +7,26 @@ use super::{batch::TapEvents, *};
 use crate::control::{Break, FrontRevision, RepeatWhy, TapFrame};
 
 /// What a delivered result still was when its Clear was chosen.
+#[derive(Clone)]
 pub(super) struct ClearStart {
     revision: FrontRevision,
     picture: TapFrame,
     stream: Changes,
+}
+
+impl ClearStart {
+    /// What the iPhone told since then, and whether it speaks against a tap.
+    /// The keys may have moved with any layout that came in between.
+    fn broken_by(&self, now: &FrontRevision, expect: &Expect) -> Option<(Break, bool)> {
+        let old = &self.revision;
+        let events = TapEvents::new(Some(old), true).from_now(Some(old));
+        let layouts = |rev: &FrontRevision| rev.changes - rev.app_changes;
+        let broken = events.broken_by(now, expect);
+        if layouts(now) != layouts(old) && broken.is_none_or(|(_, is_clear)| !is_clear) {
+            return Some((Break::Layout, true));
+        }
+        broken
+    }
 }
 
 /// The still screen that the new reading began on.
@@ -90,14 +106,19 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    /// Where the first try begins. `None` if the screen is not the prepared one
+    /// any more, and then there is no second try.
     pub(super) fn clear_start(&mut self) -> Option<ClearStart> {
         let (_, stream) = self.watched_still()?;
         let device = self.device.as_ref()?;
-        Some(ClearStart {
+        let start = ClearStart {
             revision: device.front_revision()?,
             picture: device.tap_frame(),
             stream,
-        })
+        };
+        // Everything up to here has to belong to the prepared view.
+        let is_same = self.prepared_view.is_some() && self.monitored() == self.prepared_view;
+        is_same.then_some(start)
     }
 
     /// Only for a comparison that failed without news: the detector saw
@@ -109,15 +130,8 @@ impl<C: Connect> Worker<C> {
         let Some(device) = &mut self.device else {
             return false;
         };
-        let (old, now) = (&start.revision, device.front_revision());
-        let broken = now.as_ref().and_then(|now| {
-            let events = TapEvents::new(Some(old), true).from_now(Some(old));
-            let keys = |rev: &FrontRevision| rev.changes - rev.app_changes;
-            match events.broken_by(now, expect) {
-                None if keys(now) != keys(old) => Some((Break::Layout, true)),
-                broken => broken,
-            }
-        });
+        let now = device.front_revision();
+        let broken = now.as_ref().and_then(|now| start.broken_by(now, expect));
         let is_live = device
             .changes()
             .is_some_and(|live| start.stream.same_channel(&live) && live.has_changed().is_ok());
@@ -137,7 +151,13 @@ impl<C: Connect> Worker<C> {
 
     /// Like for a Clear without any result before it, but with the same
     /// checks after permission as for a launch. The reading comes after this.
-    pub(super) async fn look_again(&mut self, expect: &Expect) -> Result<snapshot::View, Reason> {
+    /// The view that everything goes by from here on is newer than `start`,
+    /// so what came before it has to be accounted for first.
+    pub(super) async fn look_again(
+        &mut self,
+        start: &ClearStart,
+        expect: &Expect,
+    ) -> Result<snapshot::View, Reason> {
         self.forget_evidence();
         let until = self.deadline.min(Instant::now() + self.limits.fresh);
         self.ask_for(expect).await?;
@@ -149,6 +169,16 @@ impl<C: Connect> Worker<C> {
                     .is_none_or(|at| at.elapsed() >= seen::PAD_QUIET)
                 && let Some(picture) = self.picture_now()
             {
+                let now = self.device.as_ref().and_then(Device::front_revision);
+                let broken = start.broken_by(&now.ok_or(Reason::Interrupted)?, expect);
+                if let Some((why, true)) = broken {
+                    self.skip(CalculatorSkip::Again(Some(why), false));
+                    return Err(Reason::Interrupted);
+                }
+                if !seen::looks_same(&start.picture, &picture) {
+                    self.skip(CalculatorSkip::Repeat(RepeatWhy::Picture));
+                    return Err(Reason::ScreenMoved);
+                }
                 self.judge(view.front.clone(), expect)?;
                 self.prepare(Input::Touch).await?;
                 self.prepared_view = Some(view.clone());

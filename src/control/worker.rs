@@ -4917,7 +4917,7 @@ impl<C: Connect> Worker<C> {
                         && let Some(start) = &start
                         && self.may_look_again(start, &expected)
                     {
-                        again = Some(expected);
+                        again = Some((start.clone(), expected));
                         break;
                     }
                     let report = report?;
@@ -4936,8 +4936,8 @@ impl<C: Connect> Worker<C> {
                 check_map = previous;
             }
         }
-        if let Some(expected) = &again {
-            view = Some(Box::pin(self.look_again(expected)).await?);
+        if let Some((start, expected)) = &again {
+            view = Some(Box::pin(self.look_again(start, expected)).await?);
         }
         if pick.layout.is_some() {
             let device = self.device.as_mut().ok_or(Reason::Interrupted)?;

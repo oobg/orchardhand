@@ -3744,6 +3744,166 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
     }
 }
 
+/// The second try begins with a question about the app. Whatever the iPhone
+/// tells from then on ends the request, also if Calculator is back in front
+/// by the time the answer comes.
+#[test]
+fn a_second_clear_counts_everything_since_the_first_one() {
+    const ASKING: u32 = 250;
+    let run = |event, at| paused(second_clear(event, at));
+    let down = run(None, 0).expect("nothing came in between");
+    assert!(down > ASKING * MS, "{down:?}");
+    let down = down.as_millis() as u32;
+    // While that answer is on its way, and from then on up to the finger.
+    let times = (0..ASKING).step_by(60).chain((ASKING..down).step_by(90));
+    let times = times.chain([down - 10]);
+    for event in ["touch", "app", "home", "lock", "protected", "layout"] {
+        let times = times.clone();
+        let tapped: Vec<_> = times.filter(|at| run(Some(event), *at).is_some()).collect();
+        assert!(tapped.is_empty(), "{event} after {tapped:?} ms");
+    }
+}
+
+/// On a clock of its own, which costs no time.
+fn paused<T>(what: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build();
+    runtime.unwrap().block_on(what)
+}
+
+/// Something happens, and the same Calculator is soon settled again.
+fn tells(phone: &Fake, event: &str) {
+    let state = phone.state();
+    let log = &state.log;
+    let app = Front::App("com.example.bank".into());
+    match event {
+        "touch" => log.is_touched(),
+        "app" => log.record(&app),
+        "home" => log.record(&Front::Home),
+        "lock" => log.record(&Front::Locked),
+        "layout" => log.changed(false),
+        _ => {
+            log.protect_apps(Arc::new(["com.example.bank".into()]));
+            log.app_state(app, false, false);
+        }
+    }
+    log.record(&Front::App(CALCULATOR.into()));
+    log.reconciled();
+}
+
+/// News can come between any two looks at it, without anything that waits in
+/// between. No look may take it for something from before.
+#[test]
+fn a_clear_counts_news_between_any_two_looks() {
+    // One kind of news all the way to the finger, and the others while the
+    // first try begins.
+    for (event, looks) in [
+        ("touch", usize::MAX),
+        ("app", 12),
+        ("home", 12),
+        ("lock", 12),
+        ("protected", 12),
+        ("layout", 12),
+    ] {
+        let mut seen = 0;
+        let mut tapped = vec![];
+        for look in 1..=looks {
+            let Some(is_down) = paused(news_at_look(event, look)) else {
+                break;
+            };
+            seen = look;
+            if is_down {
+                tapped.push(look);
+            }
+        }
+        assert!(tapped.is_empty(), "{event}: looks {tapped:?}");
+        assert!(seen >= looks.min(40), "{event}: {seen}");
+    }
+}
+
+/// Whether the finger went down after the news. `None` if it was down before.
+async fn news_at_look(event: &'static str, look: usize) -> Option<bool> {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    phone.state().no_surface = true;
+    phone.state().list_faults.clear();
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    let mut how = read_result(&phone, &control, &calls, true).await;
+    how.keep_out.clear();
+    phone.state().actions.clear();
+    let device = phone.clone();
+    let control = control.asking_first(move || {
+        // Single pixels, which say nothing against another look.
+        device.state().keypad = Some(1);
+        Ok(())
+    });
+    let is_down = |phone: &Fake| phone.actions().iter().any(|a| a.starts_with("down"));
+    let came_first = Arc::new(Mutex::new(false));
+    let (device, first) = (phone.clone(), came_first.clone());
+    phone.at_look(look, move || {
+        *first.lock().unwrap() = !is_down(&device);
+        tells(&device, event);
+    });
+    clear_once(&control, how).await;
+    let came_first = *came_first.lock().unwrap();
+    came_first.then(|| is_down(&phone))
+}
+
+/// When the finger went down, counted from the question that the second try
+/// begins with.
+async fn second_clear(event: Option<&'static str>, at: u32) -> Option<Duration> {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    phone.state().no_surface = true;
+    phone.state().list_faults.clear();
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    let mut how = read_result(&phone, &control, &calls, true).await;
+    how.keep_out.clear();
+    calls.clear();
+    phone.state().actions.clear();
+    let began = Instant::now();
+    let asked = Arc::new(Mutex::new(None));
+    let (device, asks) = (phone.clone(), asked.clone());
+    let control = control.asking_first(move || {
+        let mut state = device.state();
+        if asks.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        state.pace.as_mut().unwrap().front = 250 * MS;
+        // Single pixels, which say nothing against another look.
+        state.keypad = Some(1);
+        let (phone, asks) = (device.clone(), asks.clone());
+        state.at_question = Some((
+            state.questions + 1,
+            Box::new(move || {
+                *asks.lock().unwrap() = Some(Instant::now());
+                tokio::spawn(async move {
+                    sleep(at * MS).await;
+                    if let Some(event) = event {
+                        tells(&phone, event);
+                    }
+                });
+            }),
+        ));
+        Ok(())
+    });
+    let done = clear_once(&control, how).await;
+    let trace = calls.since(began);
+    let asked = asked.lock().unwrap().expect("a second try");
+    let downs = phone.actions();
+    let downs = downs.iter().filter(|a| a.starts_with("down")).count();
+    let sent = done.outcome == Outcome::Sent;
+    assert_eq!(downs, usize::from(sent), "{event:?} {at} {done:?}");
+    let touch = trace.iter().find(|call| call.call == "touch")?;
+    Some(began + Duration::from_millis(touch.at_ms) - asked)
+}
+
 async fn dynamic_result(
     dir: &Path,
     native: bool,
