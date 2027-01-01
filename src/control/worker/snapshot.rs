@@ -17,8 +17,8 @@ pub(super) struct Clear {
 
 impl Clear {
     // Compare every control against the original scan, including buttons
-    // above AC. Only the system strip below all controls can fade while
-    // reading the identifier. Input continues to use the full frame mark.
+    // above AC. A new button can appear below the original controls,
+    // so the post-lift mark must extend to the bottom of the picture.
     pub(super) fn display_mark(
         &self,
         frame: crate::control::TapFrame,
@@ -31,8 +31,7 @@ impl Clear {
         if seen::mark_between(frame.clone(), self.top, self.bottom) != Some(self.pixels) {
             return Err(DisplayWhy::KeypadChanged);
         }
-        seen::mark_between(frame, self.top.min(crate::control::TOP_EDGE), self.bottom)
-            .ok_or(DisplayWhy::NoSample)
+        seen::mark(frame).ok_or(DisplayWhy::NoSample)
     }
 }
 
@@ -365,15 +364,12 @@ impl<C: Connect> Worker<C> {
         how: &Read,
         view: View,
         began: Instant,
+        frame: seen::FrameMark,
     ) {
         let key = Read {
             quick: true,
             is_result: false,
             ..how.clone()
-        };
-        let Some(frame) = self.result_frame() else {
-            self.skip(CalculatorSkip::Ac(SkipReason::Frame));
-            return;
         };
         if !self.same_keypad(&clear, frame) {
             self.skip(CalculatorSkip::Ac(SkipReason::Pixels));
@@ -417,7 +413,6 @@ impl<C: Connect> Worker<C> {
             || !old.screen.delivered()
             || self.monitored().as_ref() != Some(&old.screen.view)
             || self.last_up.is_none()
-            || self.stationary_mark().is_none()
             || self
                 .watched_still()
                 .is_none_or(|(scene, _)| scene.changed < self.last_up)
@@ -425,12 +420,16 @@ impl<C: Connect> Worker<C> {
         {
             return;
         }
+        let Some(frame) = self.stationary_mark() else {
+            return;
+        };
         self.offer_clear(
             clear,
             &old.screen.tree,
             how,
             old.screen.view,
             Instant::now(),
+            frame,
         );
         if let Some(button) = &mut self.button {
             button.renewed = true;

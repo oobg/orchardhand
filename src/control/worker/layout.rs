@@ -23,7 +23,7 @@ struct Layout {
     check: String,
 }
 
-// A failed launch cannot establish the logical size of a native stream.
+// A timeout cannot establish the logical size of a native stream.
 // Keep only a veto for the next AX reading, never the old tap points.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -295,7 +295,7 @@ impl Cache {
         self.forget();
     }
 
-    pub(super) fn forget(&mut self) {
+    fn forget(&mut self) {
         self.known = None;
         self.hit = false;
     }
@@ -329,31 +329,34 @@ impl Cache {
         self.version.is_some() || self.checking_version()
     }
 
+    // A native stream can keep the same pixels after a resize. Only an
+    // untried launch from Home can keep a reported pad, whose bounds are
+    // independently checked. A failed AC permit always costs a new scan.
+    pub(super) fn timeout(&mut self, stopped_at_home: bool) {
+        self.forget();
+        if let Some(file) = &self.file
+            && !file.update(|saved| match saved {
+                Saved::Pad(layout) if !stopped_at_home || !layout.reported => Some(Saved::Bounds {
+                    width: layout.width,
+                    height: layout.height,
+                    orientation: layout.orientation,
+                }),
+                _ => None,
+            })
+        {
+            // A busy or unreadable record must not retain usable points.
+            file.discard();
+        }
+    }
+
     pub(super) fn finish(
         &mut self,
         ok: bool,
         launched: bool,
         stopped_at_home: bool,
     ) -> Result<(), SkipReason> {
-        if stopped_at_home
-            && !self.hit
-            && self.learning.is_none()
-            && let Some(file) = &self.file
-        {
-            self.known = None;
-            // Reported pads already require an independent bounds check.
-            // A native stream can keep the same pixels after a resize.
-            // If the record is busy or cannot be downgraded, discard it.
-            if !file.update(|saved| match saved {
-                Saved::Pad(layout) if !layout.reported => Some(Saved::Bounds {
-                    width: layout.width,
-                    height: layout.height,
-                    orientation: layout.orientation,
-                }),
-                _ => None,
-            }) {
-                file.discard();
-            }
+        if stopped_at_home && !self.hit && self.learning.is_none() && self.file.is_some() {
+            self.timeout(stopped_at_home);
             return Ok(());
         }
         self.learning = None;
@@ -1035,8 +1038,8 @@ impl<C: Connect> Worker<C> {
                 } else {
                     PermitWhy::DeadlineDynamic
                 };
-                // Only a missed picture deadline can leave the disk record
-                // intact. Recheck the original selection, surface and epoch.
+                // Only a missed picture deadline can retain a bounds veto.
+                // Recheck the original selection, surface and epoch.
                 if self
                     .button
                     .as_ref()

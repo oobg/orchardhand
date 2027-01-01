@@ -4315,7 +4315,7 @@ async fn device562_launch_requires_exact_rtcp_packet_counts() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn device563_home_indicator_fades_through_the_display_read() {
+async fn device563_identical_marked_frames_through_the_display_read() {
     let store = temporary();
     for cold in [true, false] {
         let (phone, control, calls) = setup(store.dir());
@@ -4334,17 +4334,13 @@ async fn device563_home_indicator_fades_through_the_display_read() {
         if !cold {
             assert_eq!(first, 930);
         }
-        let fade = async {
+        // The decoder continues to publish complete, identical pictures
+        // during the query. None is retained for a full quiet interval.
+        let frames = async {
             sleep(170 * MS).await;
-            for n in 1..=80 {
-                let mut frame = phone.tap_frame();
-                let crate::control::TapFrame::Current { picture, .. } = &mut frame else {
-                    panic!()
-                };
-                Arc::make_mut(picture).planes[0].row_mut(63)[16] = n;
+            for _ in 0..80 {
                 {
                     let mut state = phone.state();
-                    state.burst = Some(Ok(frame));
                     state.pulsing = true;
                     state.frozen_frame = Some(Instant::now());
                     state.pending_marker = state.frozen_frame;
@@ -4355,7 +4351,7 @@ async fn device563_home_indicator_fades_through_the_display_read() {
         let start = Instant::now();
         let (how, trace) = tokio::select! {
             result = read_result_calls(&phone, &control, &calls, true) => result,
-            () = fade => panic!("display fell back: {:?}", *calls.skips()),
+            () = frames => panic!("display fell back: {:?}", *calls.skips()),
         };
         eprintln!("{trace:?} {:?}", *calls.skips());
         assert!(
@@ -4393,13 +4389,132 @@ async fn device563_home_indicator_fades_through_the_display_read() {
 #[tokio::test(start_paused = true)]
 async fn device563_final_frame_between_selection_and_permission() {
     for case in ["complete", "fragment", "marked"] {
-        early_clear(case).await;
+        early_clear(case, temporary().dir()).await;
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn device563_permit_timeout_preserves_the_saved_pad() {
-    early_clear("timeout").await;
+async fn device563_review_timeout_requires_ax_on_reconnect() {
+    for result in [false, true] {
+        for (resize, replace) in [(true, false), (false, true), (true, true)] {
+            let store = temporary();
+            early_clear("timeout", store.dir()).await;
+            // Keep the video and app version identical across connections.
+            let (phone, control, calls) = setup(store.dir());
+            dual_trait_pad(&phone);
+            {
+                let mut state = phone.state();
+                assert!(state.no_surface);
+                let tree = state.tree.as_mut().unwrap();
+                if resize {
+                    tree.size = Some((428., 866.));
+                }
+                if replace {
+                    tree.elements[1].name = Some("Send payment".into());
+                }
+            }
+            let start = Instant::now();
+            let report = if result {
+                control.taps_with_result(open_sum()).await
+            } else {
+                control.tap_sequence(open_sum()).await
+            };
+            let trace = calls.since(start);
+            let scans = trace.iter().filter(|c| c.call == "read elements").count();
+            let first = trace.iter().find(|c| c.call == "touch").map(|c| c.at_ms);
+            let downs = phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down"))
+                .count();
+            assert_eq!(
+                (scans, first, downs),
+                (1, None, 0),
+                "result={result} resize={resize} replace={replace} {trace:?}"
+            );
+            assert!(report.stopped.is_some());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device563_review_footer_change_during_display_requires_ax() {
+    for kind in ["button", "banner", "text", "unbounded"] {
+        for change in ["pixel", "marker", "wide"] {
+            let store = temporary();
+            let (phone, control, calls) = setup(store.dir());
+            dual_trait_pad(&phone);
+            let footer = |name: &str| RawElement {
+                name: Some(name.into()),
+                traits: Some(if kind == "button" { 1 } else { 1 << 33 }),
+                frame: (kind != "unbounded").then_some([0., 880., 420., 46.]),
+                ..RawElement::default()
+            };
+            let existing = matches!(kind, "text" | "unbounded");
+            if existing {
+                phone
+                    .state()
+                    .tree
+                    .as_mut()
+                    .unwrap()
+                    .elements
+                    .insert(0, footer("Notice"));
+            }
+            let report = control.taps_with_result(open_sum()).await;
+            assert_eq!(report.done.len(), 11);
+            phone.state().actions.clear();
+            let packet = async {
+                sleep(480 * MS).await;
+                let mut frame = phone.tap_frame();
+                let crate::control::TapFrame::Current { picture, .. } = &mut frame else {
+                    panic!()
+                };
+                let luma = &mut Arc::make_mut(picture).planes[0];
+                luma.row_mut(62)[2] = 191;
+                if change == "wide" {
+                    for y in 61..64 {
+                        luma.row_mut(y)[1..31].fill(191);
+                    }
+                }
+                let mut state = phone.state();
+                state.burst = Some(Ok(frame));
+                if change == "marker" {
+                    state.frozen_frame = Some(Instant::now());
+                    state.pending_marker = state.frozen_frame;
+                    state.pulsing = true;
+                    state.decoding_until = Some(Instant::now() + 70 * MS);
+                }
+                let elements = &mut state.tree.as_mut().unwrap().elements;
+                if existing {
+                    elements[0] = footer("Send payment");
+                } else {
+                    elements.insert(0, footer("Send payment"));
+                }
+            };
+            let ((how, trace), ()) =
+                tokio::join!(read_result_calls(&phone, &control, &calls, false), packet);
+            let done = clear_once(&control, how).await;
+            let scans = trace.iter().filter(|c| c.call == "read elements").count();
+            let ids = trace
+                .iter()
+                .filter(|c| c.call == "read element identifier")
+                .count();
+            let downs = phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down"))
+                .count();
+            assert_eq!(
+                (ids, scans, downs, done.outcome),
+                (1, 1, 0, Outcome::NotSent),
+                "kind={kind} change={change} {trace:?}"
+            );
+            assert_eq!(
+                calls.skips().display_why,
+                Some(crate::control::DisplayWhy::MarkUnstable)
+            );
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -4419,18 +4534,17 @@ async fn device563_stationary_promotion_cannot_cross_a_veto() {
         "close",
         "takeover",
     ] {
-        early_clear(case).await;
+        early_clear(case, temporary().dir()).await;
     }
 }
 
-async fn early_clear(case: &'static str) {
-    let store = temporary();
-    let (phone, control, calls) = setup(store.dir());
+async fn early_clear(case: &'static str, dir: &Path) {
+    let (phone, control, calls) = setup(dir);
     dual_trait_pad(&phone);
     let report = control.taps_with_result(open_sum()).await;
     assert_eq!(report.done.len(), 11);
     let how = read_result(&phone, &control, &calls, true).await;
-    let path = store.dir().join("fixed-layout.json");
+    let path = dir.join("fixed-layout.json");
     let saved = fs::read(&path).unwrap();
     calls.clear();
     phone.state().actions.clear();
@@ -4535,6 +4649,12 @@ async fn early_clear(case: &'static str) {
             calls.skips().taps_stop,
             Some(crate::control::TapsStop::Permit)
         );
+        let bounds: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            bounds,
+            serde_json::json!({"width":428., "height":926., "orientation":"portrait"})
+        );
+        return;
     } else {
         assert_eq!(done.outcome, Outcome::Sent, "{done:?}");
         let start = Instant::now();

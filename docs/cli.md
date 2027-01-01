@@ -1424,8 +1424,8 @@ For a stopped request, `stop_kind` identifies the check and `stop_stage` tells w
 For example, `point_app` at `pre_down` means the foreground watch changed before contact.
 When `display_skip=moving`, `display_why` identifies the failed display check. The codes are
 `no_changes`, `no_sample`, `not_still`, `mark_unstable`, `incomplete_frame`, `keypad_changed`,
-`channel_changed`, `scene_changed` and `expired`. A changing Home indicator below all buttons
-can fade during the display read. Every button remains part of the comparison.
+`channel_changed`, `scene_changed` and `expired`. The comparison during the display read includes
+the bottom of the screen. A fading Home indicator can trigger a full screen read.
 When `taps_stop=permit`, `permit_why` distinguishes `deadline_dynamic` and `deadline_static`
 from a failed repeat check at entry (`repeat_entry`) or during a wait (`repeat_poll`).
 Other codes are `dispatch`, `no_contact`, `surface`, `frame_changed`, `incomplete_frame`,

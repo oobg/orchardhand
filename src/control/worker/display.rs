@@ -561,8 +561,9 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
         let result = Tree::new(raw, false, Some(&front));
-        if let Some(clear) = display.clear {
-            self.offer_clear(clear, &result, how, display.view, began);
+        // Do not rebase AC on a picture that arrived after the closing check.
+        if let (Some(clear), Some((frame, _))) = (display.clear, display.settled) {
+            self.offer_clear(clear, &result, how, display.view, began, frame);
         }
         Ok(Some((result, Some(front))))
     }

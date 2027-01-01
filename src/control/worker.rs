@@ -1616,7 +1616,7 @@ impl<C: Connect> Worker<C> {
                             && !self.touched
                             && matches!(result, Err(Reason::Interrupted))
                         {
-                            self.reader.state.layouts.forget();
+                            self.reader.state.layouts.timeout(false);
                         } else {
                             self.reader.state.layouts.invalidate();
                         }
