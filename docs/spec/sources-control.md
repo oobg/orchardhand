@@ -857,8 +857,10 @@ a two-second installed-app list. Only that row uses host elapsed time.
 
 With the first-contact check, `timed_calculator_taps` supplies a new frame every 40 ms and changes
 the display after the last lift. Including the first 40 ms wait, the preset and its final check take
-1,100 ms, the batch takes 1,040 ms and ten separate requests take 540 ms. All three reuse the delivered
-screen without another process list. Only the preset reads the keys again after the last lift.
+1,900 ms, the batch takes 1,040 ms and ten separate requests take 540 ms. Only the preset reads the
+keys again after the last lift. Its 150 ms key scan overlaps a 1,000 ms direct foreground query,
+so the checked result is ready 1,000 ms after lift. A changed app or missing reply still leaves
+the unconfirmed taps unknown.
 
 Run `cargo test --locked --test control calculator:: -- --nocapture` and
 `cargo test --locked --test cli --test presets timed_open -- --nocapture`. The tests verify the contact order

@@ -14,6 +14,13 @@ struct Row {
     display: Option<Box<display::Display>>,
 }
 
+/// A preset must check the keys once more. Keep the result private
+/// until the independent foreground answer has settled the row.
+pub(super) struct Check<'a> {
+    pub how: &'a Read,
+    pub shown: Option<Result<Box<Shown>, Reason>>,
+}
+
 enum Use {
     Preset,
     Sequence,
@@ -61,12 +68,16 @@ impl<C: Connect> Worker<C> {
                 };
                 let mut run = Run::on(ready.ground.clone(), ready.expect.clone());
                 let (first_tap, all) = (Instant::now(), (0, row.count));
-                Box::pin(self.quick(&mut batch, all, &mut run, &mut taps)).await;
+                let mut check = Check {
+                    how: &row.how,
+                    shown: None,
+                };
+                Box::pin(self.quick(&mut batch, all, &mut run, &mut taps, Some(&mut check))).await;
                 times.push(("taps", first_tap.elapsed()));
                 sent = run.sent;
                 if taps.stopped.is_none() {
                     let began = Instant::now();
-                    let same = self.is_in_place(&row, &mut pick, &ready).await;
+                    let same = self.is_in_place(&row, &mut pick, &ready, check).await;
                     times.push(("check keys", began.elapsed()));
                     if let Err(reason) = same {
                         // The next input waits until someone has looked.
@@ -544,10 +555,14 @@ impl<C: Connect> Worker<C> {
         row: &TapRow,
         pick: &mut PickRow,
         ready: &Row,
+        check: Check<'_>,
     ) -> Result<(), Reason> {
-        // The question from after the last tap is also the one before this reading.
         let mut expect = Some(ready.expect.clone());
-        let shown = match self.read_to_tap(&row.how, &mut expect).await {
+        let first = match check.shown {
+            Some(shown) => shown.map(|s| *s),
+            None => self.read_to_tap(&row.how, &mut expect).await,
+        };
+        let shown = match first {
             // The last tap may still have changed the screen meanwhile.
             Err(Reason::KeptChanging | Reason::Moved | Reason::Incomplete) if row.retry_after => {
                 self.go_on()?;

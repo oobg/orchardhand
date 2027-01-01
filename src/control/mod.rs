@@ -2820,7 +2820,7 @@ enum Ask {
     TapRow(TapRow, PickRow, Tracks, oneshot::Sender<RowReport>),
     TypeRead(TypeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
-    Swipe(Swipe, oneshot::Sender<Report>),
+    Swipe(Swipe, Option<Box<PictureDecision>>, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
     Key(KeyPress, Wait, oneshot::Sender<Report>),
@@ -2879,7 +2879,7 @@ impl Ask {
 
 #[derive(Default)]
 struct Tracks {
-    /// Consumed once, at the first image tap of a CLI run.
+    /// Consumed once, at the first image tap or drag.
     picture: Option<Box<PictureDecision>>,
     read_result: bool,
     /// The batch itself, unless it only looks.
@@ -3609,7 +3609,15 @@ impl Control {
     }
 
     pub async fn swipe(&self, swipe: Swipe) -> Report {
-        self.input(|tx| Ask::Swipe(swipe, tx)).await
+        self.swipe_checked(swipe, None).await
+    }
+
+    pub(crate) async fn swipe_checked(
+        &self,
+        swipe: Swipe,
+        picture: Option<Box<PictureDecision>>,
+    ) -> Report {
+        self.input(|tx| Ask::Swipe(swipe, picture, tx)).await
     }
 
     /// Several fingers at once. If it is cut short, all of them are lifted.

@@ -101,6 +101,7 @@ impl<C: Connect> Worker<C> {
         (first, end): (usize, usize),
         run: &mut Run,
         report: &mut BatchReport,
+        check: Option<&mut row::Check<'_>>,
     ) {
         let mut watch = None;
         let mut before = None;
@@ -184,11 +185,40 @@ impl<C: Connect> Worker<C> {
             // last up. Only a new direct answer can settle the open suffix.
             self.guard = None;
             let seen = async {
-                let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+                let front = if let Some(check) = check
+                    && failed.is_none()
+                    && self.trust_events
+                    && let Some(view) = self.monitored()
+                    && self.prepared_view.as_ref() == Some(&view)
+                    && !self.screen_blocked()
+                {
+                    // The direct question is issued after lift. Overlap only
+                    // the private AX read, never the caller's key selection.
+                    let mut question = self.question()?;
+                    let mut expected = Some(watch.expect.clone());
+                    let shown = Box::pin(self.read_to_tap(check.how, &mut expected)).await;
+                    let answer = self
+                        .answer(&mut question, self.limits.call)
+                        .await?
+                        .unwrap_or(Err(Fault::Slow))
+                        .map_err(Reason::Phone)?;
+                    check.shown = Some(match shown {
+                        Ok(shown)
+                            if shown.monitored && self.monitored().as_ref() == Some(&view) =>
+                        {
+                            Ok(Box::new(shown))
+                        }
+                        Ok(_) => Err(Reason::ScreenMoved),
+                        Err(reason) => Err(reason),
+                    });
+                    answer
+                } else {
+                    ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?
+                };
                 self.row_lift = None;
                 self.saw(front.clone(), asked);
                 self.judge(front.clone(), &watch.expect)?;
-                self.after_front(&watch.expect, before.as_ref(), after, asked, front)
+                Box::pin(self.after_front(&watch.expect, before.as_ref(), after, asked, front))
                     .await
             }
             .await;

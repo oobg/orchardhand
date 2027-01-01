@@ -1820,7 +1820,7 @@ async fn a_command_that_waits_says_why_once_and_gives_up() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn shell_interrupt_during_contact_preserves_the_unknown_result() {
+async fn the_shell_preserves_uncertain_input_results() {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     let (phone, folder) = (Fake::new(), Folder::new());
@@ -1866,7 +1866,7 @@ async fn shell_interrupt_during_contact_preserves_the_unknown_result() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn losing_stderr_cannot_change_a_sent_tap() {
+async fn diagnostics_preserve_the_input_outcome() {
     use std::process::Stdio;
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
@@ -1887,7 +1887,7 @@ async fn losing_stderr_cannot_change_a_sent_tap() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn unwritable_stdout_fails_a_picture_or_list() {
+async fn pictures_and_lists_require_successful_output() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     for args in [&["screen", "--image", "-"][..], &["apps"]] {

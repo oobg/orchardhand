@@ -6361,3 +6361,72 @@ async fn vision_pixels_check_every_press_and_the_first_image_tap_in_a_run() {
         }
     }
 }
+
+fn image_drags() -> [Request; 2] {
+    let path = Path::Points {
+        from: (0.89, 0.27),
+        to: (0.5, 0.5),
+        seconds: 0.3,
+        hold: 0.5,
+    };
+    [
+        Request::Swipe {
+            path: path.clone(),
+            capture: None,
+            show: false,
+        },
+        batch(vec![Move::Swipe { path }]),
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drag_requires_the_original_screen() {
+    let mut sent = Vec::new();
+    for (i, request) in image_drags().into_iter().enumerate() {
+        for delay in [0, 12] {
+            let (phone, folder, _) = on_canvas();
+            let mut session = start(&phone, &folder);
+            assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+            sleep(Duration::from_secs(delay)).await;
+            phone.at().picture = canvas_png(&vec![220; 300 * 600]);
+            let answer = ask(&mut session, request.clone()).await;
+            if !phone.at().touches.is_empty() {
+                sent.push((i, delay));
+            } else {
+                assert_refused(&answer, "screen_changed");
+            }
+        }
+    }
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drag_can_start_on_a_fixed_target_over_motion() {
+    for request in image_drags() {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        phone.at().picture = canvas(110, true);
+        phone.at().next_picture = Some(canvas(180, true));
+        phone.at().during_arm = Some(Box::new(|p| {
+            p.picture = canvas(150, true);
+            p.next_picture = Some(canvas(90, true));
+        }));
+        let answer = ask(&mut session, request).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        assert!(matches!(phone.at().touches.first(), Some(Touch::Down(_))));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drag_uses_the_picture_verified_at_contact() {
+    for request in image_drags() {
+        let (phone, folder, _) = on_canvas();
+        let mut session = start(&phone, &folder);
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        phone.at().during_arm = Some(Box::new(|p| p.picture = canvas(24, false)));
+        let answer = ask(&mut session, request).await;
+        assert_refused(&answer, "screen_changed");
+        assert!(phone.at().touches.is_empty());
+    }
+}

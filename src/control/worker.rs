@@ -1668,7 +1668,8 @@ impl<C: Connect> Worker<C> {
                 let result = self.scroll(scroll, After::Settled).await;
                 self.finish(result, tx).await;
             }
-            Ask::Swipe(swipe, tx) => {
+            Ask::Swipe(swipe, picture, tx) => {
+                self.tracks.picture = picture;
                 self.name(swipe.seen);
                 let result = self.drag(swipe, After::Settled).await;
                 self.finish(result, tx).await;
@@ -3991,7 +3992,8 @@ impl<C: Connect> Worker<C> {
         } else {
             self.confirm().await?
         };
-        self.after_front(expect, before, after, sent, front).await
+        // Keep the result-reading state out of every input future.
+        Box::pin(self.after_front(expect, before, after, sent, front)).await
     }
 
     async fn after_front(
@@ -5657,11 +5659,35 @@ impl<C: Connect> Worker<C> {
         let expect = self.expected(swipe.expect.clone())?;
         let path = path_of(&swipe)?;
         self.not_from_an_edge(swipe.begins_at_an_edge())?;
+        let decision = self.tracks.picture.take();
+        if let Some(decision) = &decision {
+            let picture = self.named.as_mut().ok_or(Reason::MayBeCovered)?;
+            picture.asked = picture.asked.min(decision.delivered_at);
+        }
         let before = self.read_screen().await.ok();
         self.point_direction(before.as_ref()).await?;
         self.uncovered(before.as_ref())?;
+        // Only a watched canvas without controls can use a moving
+        // background. Never infer a drag's orientation from its pixels.
+        let canvas = if let Some(decision) = decision
+            && self.named.is_some_and(|p| p.watch.is_some())
+        {
+            let tree = self.point_tree(true).await?;
+            if decision.canvas.is_some() || tree.as_ref().is_none_or(|t| t.elements.is_empty()) {
+                let no_bounds = self.check_canvas(&expect, tree.as_ref(), false)?;
+                Some((rotation::CanvasProof::new(&decision), no_bounds))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         self.arm(&expect, Input::Touch).await?;
         self.stay_in(&expect);
+        if let Some((mut proof, no_bounds)) = canvas {
+            Box::pin(self.confirm_canvas(&expect, swipe.from, &mut proof, false, no_bounds))
+                .await?;
+        }
         // Ask directly after the final orientation reply in follow_path.
         self.verify_point = true;
         self.gesture(&expect, &path).await?;

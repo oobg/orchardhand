@@ -896,7 +896,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repro_e1_withheld_amount_beside_next() {
+    async fn element_selection_and_suggestions_agree_on_confirmation() {
         for (name, value) in [
             ("결제 금액 49,000원", "49,000원"),
             ("Total", "$49.99"),

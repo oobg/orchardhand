@@ -749,7 +749,8 @@ impl<C: Connect> Worker<C> {
                         display = candidate;
                         run.ground = Some(ground);
                         run.points = points;
-                        Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report)).await;
+                        Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report, None))
+                            .await;
                     }
                     Err(reason) => {
                         self.skip(CalculatorSkip::Taps(TapsStop::Prepare));
@@ -783,7 +784,7 @@ impl<C: Connect> Worker<C> {
             if quick > 1 {
                 run.last = i + quick == count && run.turns.is_none();
                 // Boxed, because the futures of all steps together are large.
-                Box::pin(self.quick(&mut batch, (i, i + quick), &mut run, &mut report)).await;
+                Box::pin(self.quick(&mut batch, (i, i + quick), &mut run, &mut report, None)).await;
                 i = report.done.len();
                 continue;
             }

@@ -174,6 +174,13 @@ pub struct Session {
     login_for: Option<For>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    Tap,
+    Drag,
+    Other,
+}
+
 /// An app that was looked up by name.
 struct Located {
     bundle_id: String,
@@ -1707,8 +1714,15 @@ impl Session {
             } => vec![point(around.0, around.1)?],
             _ => Vec::new(),
         };
-        let tap = matches!(request, Request::Tap { .. });
-        let canvas = self.compare(&mut seen, points, tap, timer).await?;
+        let check = match request {
+            Request::Tap { .. } => Comparison::Tap,
+            Request::Swipe {
+                path: Path::Points { .. },
+                ..
+            } => Comparison::Drag,
+            _ => Comparison::Other,
+        };
+        let canvas = self.compare(&mut seen, points, check, timer).await?;
         let shot = Some(seen.shot);
         let control = self.asking();
         // Until it is clear how this ends, also when it is dropped halfway.
@@ -1767,8 +1781,17 @@ impl Session {
                         .await
                 }
                 control::Step::Swipe(swipe) => {
+                    let decision = control::PictureDecision {
+                        unused_watch: None,
+                        delivered_at: seen.delivered_at,
+                        original: seen.png.clone(),
+                        canvas,
+                    };
                     timer
-                        .time("input", self.watched(control.swipe(swipe)))
+                        .time(
+                            "input",
+                            self.watched(control.swipe_checked(swipe, Some(Box::new(decision)))),
+                        )
                         .await
                 }
                 _ => return Err(Why::new(Code::Invalid, "this swipe does not work here")),
@@ -2281,14 +2304,18 @@ impl Session {
         &self,
         seen: &mut Seen,
         points: Vec<Point>,
-        tap: bool,
+        check: Comparison,
         timer: &mut Timer,
     ) -> Result<Option<Arc<[u8]>>, Why> {
         self.is_fresh(seen)?;
-        // Review a slow visual decision, but never replace an invalidated
-        // picture with a fresh one simply because both look the same.
+        // A drag can move content from one place to another. Compare even
+        // a new picture, without extending the original decision interval.
+        let exact = check != Comparison::Other;
         if !seen.is_used {
-            if !tap || seen.watch.is_none() || seen.delivered_at.elapsed() < Duration::from_secs(10)
+            if check != Comparison::Drag
+                && (!exact
+                    || seen.watch.is_none()
+                    || seen.delivered_at.elapsed() < Duration::from_secs(10))
             {
                 return self.still_permitted().map(|_| None);
             }
@@ -2309,7 +2336,7 @@ impl Session {
         };
         let target = points.first().copied();
         let original =
-            watch.filter(|_| tap && !seen.is_used && matches!(seen.front, Front::App(_)));
+            watch.filter(|_| exact && !seen.is_used && matches!(seen.front, Front::App(_)));
         let sample = |stage| {
             self.control
                 .compare_capture(original.map(|watch| (watch, stage)))
@@ -2322,7 +2349,7 @@ impl Session {
             tokio::task::spawn_blocking(move || {
                 let mut pair = None;
                 let alike = (orientation == shot.orientation).then(|| {
-                    if tap {
+                    if exact {
                         // One changed digit can disappear in a tile average.
                         let first = picture::Image::new(before);
                         let middle = picture::Image::new(std::mem::take(&mut shot.png));
@@ -2613,12 +2640,15 @@ impl Session {
             match problems {
                 Problems::First => {
                     let points = points.collect::<Result<Vec<_>, _>>()?;
-                    let tap = matches!(
-                        moves.iter().find(|m| needs_picture(m)),
-                        Some(Move::Tap { .. })
-                    );
-                    let canvas = self.compare(seen, points, tap, timer).await?;
-                    if tap {
+                    let check = match moves.iter().find(|m| needs_picture(m)) {
+                        Some(Move::Tap { .. }) => Comparison::Tap,
+                        Some(Move::Swipe {
+                            path: Path::Points { .. },
+                        }) => Comparison::Drag,
+                        _ => Comparison::Other,
+                    };
+                    let canvas = self.compare(seen, points, check, timer).await?;
+                    if check != Comparison::Other {
                         decision = Some(Box::new(control::PictureDecision {
                             unused_watch: None,
                             delivered_at: seen.delivered_at,

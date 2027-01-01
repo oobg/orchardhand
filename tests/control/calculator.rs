@@ -4518,7 +4518,7 @@ async fn daemon_taps_do_not_scan_between_contacts_or_repeat_the_final_read() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_row_needs_a_direct_answer_even_if_the_listener_stays_healthy() {
+async fn a_row_requires_a_direct_foreground_confirmation() {
     for named in [false, true] {
         for lost in [false, true] {
             let (phone, control, how) = keypad().await;
@@ -4545,7 +4545,7 @@ async fn a_row_needs_a_direct_answer_even_if_the_listener_stays_healthy() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_change_on_an_untouched_key_stops_the_row() {
+async fn a_row_requires_the_remaining_keys_to_stay_in_place() {
     let (phone, control, how) = keypad().await;
     at(&phone).tap_frame = Some(|p| {
         let mut picture = rusty_h265::Picture::new(400, 800, 1, 8, 8);
@@ -4564,4 +4564,16 @@ async fn a_change_on_an_untouched_key_stops_the_row() {
         report.stopped.unwrap().report.reason,
         Some(Reason::ScreenMoved)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_key_and_the_next_read_share_one_round_trip() {
+    let (phone, control, how) = keypad().await;
+    let report = sequence(&control, how, false).await;
+    assert_eq!(report.done.len(), SUM.len());
+    let p = at(&phone);
+    assert_eq!((p.questions, p.tree_requests), (1, 2));
+    let elapsed = p.times.last().unwrap().elapsed();
+    println!("last lift to verified keypad: {elapsed:?}");
+    assert!(elapsed <= p.front_delay, "{elapsed:?}");
 }

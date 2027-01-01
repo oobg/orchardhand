@@ -6796,7 +6796,7 @@ async fn the_page_of_the_last_server_gets_no_new_address() {
 }
 
 #[tokio::test]
-async fn another_agents_picture_does_not_clear_a_change() {
+async fn each_agent_acts_on_its_own_picture() {
     for pixels_only in [false, true] {
         let phone = Fake::default();
         phone.monitors_screen();

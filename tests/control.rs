@@ -17400,7 +17400,7 @@ async fn a_turn_after_the_picture_stops_keys_before_the_first_letter() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_second_down_observes_changes_during_the_direction_reply() {
+async fn the_second_tap_requires_an_unchanged_screen() {
     let phone = changing(150);
     at(&phone).front_delay = Duration::from_millis(20);
     at(&phone).orientation_delay = Duration::from_millis(100);
@@ -17410,7 +17410,7 @@ async fn the_second_down_observes_changes_during_the_direction_reply() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_drag_checks_the_app_after_the_last_direction_reply() {
+async fn a_drag_requires_the_expected_app_at_contact() {
     let phone = phone();
     let control = start(&phone);
     control.front().await.unwrap();

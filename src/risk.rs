@@ -1756,7 +1756,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_labels_are_risky_even_without_a_keyword() {
+    fn oversized_labels_require_confirmation() {
         let label = (0..32_000)
             .map(|i| format!("a{i}x"))
             .collect::<Vec<_>>()
