@@ -675,7 +675,7 @@ fn rollback_preserves_policy_and_old_reader_stays_strict() {
             s.guide(SETTINGS);
         })
         .unwrap();
-    let first = grant(&f);
+    let (first, takes) = (grant(&f), store.read().unwrap().takes());
     let path = f.0.join("state.json");
     // An already disabled file may still carry a stale identifier.
     let mut stale = saved_policy(&f);
@@ -697,7 +697,7 @@ fn rollback_preserves_policy_and_old_reader_stays_strict() {
     let state = store.read().unwrap();
     assert!(
         state.is_taken()
-            && state.takes() == 1
+            && state.takes() == takes
             && state.is_protected("org.example.Keep")
             && state.is_protected("org.example.Added")
     );

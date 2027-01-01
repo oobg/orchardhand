@@ -4070,7 +4070,7 @@ mod tests {
         worker.notice_take().await;
         let store = Store::open(store.dir()).unwrap();
         let again = handover::take(&store).unwrap();
-        assert_eq!(again.count, take.count);
+        assert_ne!(again.count, take.count);
         assert_eq!(handover::wait(&store, &again, longest), LetGo::NoAnswer);
         worker.notice_take().await;
         assert_eq!(handover::wait(&store, &again, longest), LetGo::Released);

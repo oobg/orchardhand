@@ -97,20 +97,18 @@ fn the_owner_keeps_control_until_giving_it_back() {
     assert!(!owner.ok("connections").contains("You have control"));
 }
 
-/// The count starts over when the owner deletes a damaged file.
 #[test]
 fn an_old_answer_says_nothing_about_a_new_take() {
     let owner = Owner::new();
     let store = Store::open(&owner.0).unwrap();
     let longest = Duration::from_millis(200);
     let serving = handover::serve(&store).unwrap();
-    handover::answer(&store, 5, true);
+    handover::answer(&store, u64::MAX, true);
     let take = handover::take(&store).unwrap();
-    assert_eq!(take.count, 1);
     let wait = || handover::wait(&store, &take, longest);
     assert_eq!(wait(), handover::LetGo::NoAnswer, "from before");
     assert_eq!(handover::released(&store, take.count), None);
-    handover::answer(&store, 1, false);
+    handover::answer(&store, take.count, false);
     assert_eq!(wait(), handover::LetGo::NotConfirmed);
     // A new server does not keep the answers of the last one.
     drop(serving);
@@ -133,7 +131,7 @@ fn taking_control_says_what_the_server_did() {
             .stderr(Stdio::piped())
             .spawn();
         wait_while!(sync: store.read().unwrap().takes() == takes);
-        handover::answer(&store, takes + 1, released);
+        handover::answer(&store, store.read().unwrap().takes(), released);
         let output = take.unwrap().wait_with_output().unwrap();
         assert_eq!(output.status.success(), released);
         let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();

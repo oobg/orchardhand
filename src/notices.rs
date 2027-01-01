@@ -290,7 +290,7 @@ pub struct Notice {
     /// For [`Notice::without`]. No app that the owner protects is in here either.
     #[serde(skip)]
     sides: Option<(Side, Side)>,
-    /// How often the owner had taken control when it was noticed.
+    /// The number of the owner's latest take when it was noticed.
     #[serde(skip)]
     takes: Option<u64>,
     // Local to the current screen memory. Never put it on the wire.

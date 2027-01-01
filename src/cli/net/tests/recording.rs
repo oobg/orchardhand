@@ -190,7 +190,17 @@ async fn relay(setup: &Setup, dir: &Path, case: &str) -> ExitCode {
         let ToKeeper::Net { asked, .. } = &msg else {
             panic!()
         };
-        assert_eq!(*asked, u64::from(case == "fresh"));
+        let seen = if case == "fresh" {
+            crate::serve::state::Store::open(&dir)
+                .unwrap()
+                .read()
+                .unwrap()
+                .takes()
+        } else {
+            0
+        };
+        assert_eq!(*asked, seen);
+        assert_eq!(seen != 0, case == "fresh");
         let old = matches!(case, "old" | "old-tabs");
         if old {
             change();

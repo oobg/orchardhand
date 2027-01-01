@@ -451,8 +451,8 @@ pub struct State {
     /// The owner has control, so agents can do nothing.
     #[serde(rename = "paused")]
     taken: bool,
-    /// How often the owner took control. What an agent saw or asked for before
-    /// no longer counts. Older versions did not count.
+    /// Goes up whenever the owner takes control, see [`after`]. What an agent saw or
+    /// asked for before no longer counts. Older versions added one, or had no such number.
     #[serde(rename = "pauses", default)]
     takes: u64,
     /// The marks that `takes` has counted. Older versions do not know it, so it is only
@@ -655,12 +655,12 @@ impl State {
         self.takes
     }
 
-    /// Gives control to the owner. Returns how often that has happened, and
-    /// whether agents had control until now.
+    /// Gives control to the owner. Returns the number of this take, and whether agents
+    /// had control until now.
     pub fn take(&mut self) -> (u64, bool) {
         // One that is going on gives back what it took.
         self.end_welcome(Step::Over);
-        self.takes += 1;
+        self.takes = after(self.takes);
         (self.takes, !std::mem::replace(&mut self.taken, true))
     }
 
@@ -1267,6 +1267,25 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
+/// A new take gets a multiple of this. A mark and an older version only add one.
+const APART: u64 = 1 << 10;
+/// What a second adds to the number. No older version has counted this far.
+const SECOND: u64 = 1 << 30;
+
+/// The number of a new take. It is higher than the last one, and random, so that it never
+/// comes again, also not when the state starts over or an older one comes back.
+fn after(last: u64) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap_or_default().as_secs().max(1) * SECOND;
+    let random = u64::from(u32::from_le_bytes(random())) % (SECOND / APART);
+    (last.max(now) / APART + 1 + random) * APART
+}
+
+/// Whether the number is from [`after`], so no other take has it.
+pub(super) fn is_unique(take: u64) -> bool {
+    take >= SECOND && take.is_multiple_of(APART)
+}
+
 fn short_id(digits: usize) -> String {
     let all: String = random::<16>().iter().map(|b| format!("{b:02x}")).collect();
     all[..digits].to_owned()
@@ -1291,7 +1310,7 @@ pub(super) const STATE: &str = "state.json";
 ///
 /// They have to be read before the state. Otherwise control could be returned in between,
 /// and it would look as if nobody had taken it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Marks(BTreeSet<String>);
 
 impl Marks {
@@ -1456,7 +1475,7 @@ impl Store {
         Ok(self.parse(self.whole(STATE))?.with(&marks))
     }
 
-    fn marks(&self) -> Result<Marks> {
+    pub(super) fn marks(&self) -> Result<Marks> {
         Marks::read(&self.dir).map_err(|e| {
             let folder = self.dir.join(Marks::FOLDER);
             let what = format!("see in {} whether you have control", folder.display());
@@ -1516,8 +1535,8 @@ impl Store {
         begun.ok_or_else(invite::another_server)
     }
 
-    /// Gives control to the owner, and does not need the settings for that. Returns how
-    /// often that has happened, if it can tell, whether it is new, and why the settings
+    /// Gives control to the owner, and does not need the settings for that. Returns the
+    /// number of the take, if it can tell, whether it is new, and why the settings
     /// were not changed.
     pub(super) fn take(&self) -> Result<Taken> {
         let had_control = self.read().is_ok_and(|state| state.is_taken());
@@ -1788,9 +1807,12 @@ mod tests {
                     }
                 });
             }
-            for n in 1..=200 {
-                assert_eq!(store.update(|s| s.take().0).unwrap(), n);
-                assert_eq!(store.read().unwrap().takes(), n);
+            let mut last = 0;
+            for _ in 0..200 {
+                let take = store.update(|s| s.take().0).unwrap();
+                assert!(take > last && is_unique(take));
+                assert_eq!(store.read().unwrap().takes(), take);
+                last = take;
             }
             stop.store(true, Ordering::SeqCst);
         });
@@ -2045,32 +2067,33 @@ mod tests {
             seen
         };
         let give = || store.give(&store.known()?);
-        store.take().unwrap();
+        let first = store.take().unwrap().count.unwrap();
         give().unwrap();
         let older = fs::read(store.file()).unwrap();
         let lock = store.lock(true).unwrap();
         let taken = store.take().unwrap();
         assert!(taken.is_new && taken.trouble.is_some());
-        assert_eq!((taken.count, now()), (Some(2), (2, true)));
+        assert_eq!((taken.count, now()), (Some(first + 1), (first + 1, true)));
         assert!(give().is_err());
         // Whoever kept the lock saves what it had read before.
         store.replace(STATE, &older).unwrap();
         drop(lock);
-        assert_eq!(now(), (2, true));
+        assert_eq!(now(), (first + 1, true));
         store.update(State::forget_asking).unwrap();
-        assert_eq!(now(), (2, true));
+        assert_eq!(now(), (first + 1, true));
 
         // This one only knows of the first take.
         let known = store.known().unwrap();
         store.take_by_mark(Error::Invalid("again".into())).unwrap();
         let why = store.give(&known).unwrap_err().to_string();
         assert!(why.contains("again meanwhile"), "{why}");
-        assert_eq!(now(), (3, true));
+        assert_eq!(now(), (first + 2, true));
         assert!(give().unwrap());
-        assert_eq!(now(), (3, false));
+        assert_eq!(now(), (first + 2, false));
         assert!(!give().unwrap());
-        store.take().unwrap();
-        assert_eq!(now(), (4, true));
+        let last = store.take().unwrap().count.unwrap();
+        assert!(last > first + 2);
+        assert_eq!(now(), (last, true));
         // Older versions can read it again.
         assert!(
             !fs::read_to_string(store.file())
