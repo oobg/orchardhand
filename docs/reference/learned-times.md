@@ -65,6 +65,8 @@ A second file, `task-times.json`, has the times of the tasks:
 - At most 100 presets and 100 runs with a name. The one that was not used for the longest time goes first.
 - It is a history too, so nothing is kept while the [history](../cli.md#history) is off. `ohand history clear` and
   `ohand history off` delete it, and so does everything that deletes the other file.
+  A preset or named run that starts with history off, or is still running when you clear or turn off history,
+  adds no time even if history is on when it finishes.
 
 `ohand forget` deletes both files, and what is being measured at that moment is not written any more. The next use of an app
 is measured again. `ohand stats off` deletes both files and stops measuring, until `ohand stats on`. Both work at once, also

@@ -247,9 +247,15 @@ fn note_at(
 /// An agent got a note about an app. A note has nothing that can fail, so the version of the
 /// app at its first use stays, and another one is why it is not trusted until the owner says
 /// so with [`trust`].
-pub fn note_told(dir: &Path, name: &str, text: &str, version: Option<&Version>) -> Result<()> {
+pub fn note_told(
+    dir: &Path,
+    name: &str,
+    text: &str,
+    version: Option<&Version>,
+    since: history::Since,
+) -> Result<()> {
     let _lock = saved::lock(dir, FOLDER)?;
-    if !history::is_on(dir) {
+    if history::since(dir) != Some(since) {
         return Ok(());
     }
     let steps = [text.to_owned()];
@@ -272,12 +278,18 @@ pub fn note_told(dir: &Path, name: &str, text: &str, version: Option<&Version>) 
 
 /// Remembers that the app of a note was updated, and counts nothing. The owner has to see at
 /// once what an agent heard.
-pub fn note_updated(dir: &Path, name: &str, text: &str, version: Option<&Version>) -> Result<()> {
+pub fn note_updated(
+    dir: &Path,
+    name: &str,
+    text: &str,
+    version: Option<&Version>,
+    since: history::Since,
+) -> Result<()> {
     let _lock = saved::lock(dir, FOLDER)?;
     let Some(mut uses) = load(dir, name, &[text.to_owned()]) else {
         return Ok(());
     };
-    if uses.updated || !uses.is_other(version) || !history::is_on(dir) {
+    if uses.updated || !uses.is_other(version) || history::since(dir) != Some(since) {
         return Ok(());
     }
     uses.updated = true;

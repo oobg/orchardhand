@@ -1848,7 +1848,13 @@ impl Tools {
         let notes = match answer.app() {
             Some(app) => {
                 let version = self.desk.version_of(app);
-                self.notes.tell(&self.store, caller, app, version).await
+                let since = parts
+                    .extensions
+                    .get::<crate::cli::history::Since>()
+                    .copied();
+                self.notes
+                    .tell(&self.store, caller, app, version, since)
+                    .await
             }
             None => None,
         };

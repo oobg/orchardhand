@@ -1612,6 +1612,88 @@ async fn an_agent_gets_the_notes_of_an_app_once_when_it_uses_it() {
 }
 
 #[tokio::test]
+async fn a_note_use_stays_in_the_history_of_its_request() {
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let dir = store.dir();
+    let person = own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("y".to_owned()) })
+    });
+    let note = notes::add(dir, APP, "Search is on top", Some(&person))
+        .await
+        .unwrap()
+        .unwrap();
+    let file = dir.join("preset-uses").join(format!("note.{note}.json"));
+    let open = async || {
+        let args = json!({ "app": APP, "answer": "nothing" });
+        result(both.server.call("iphone_open_app", args)).await["content"].to_string()
+    };
+
+    history::switch(dir, false).unwrap();
+    let folder = dir.to_owned();
+    both.server
+        .phone
+        .during_input(move || history::switch(&folder, true).unwrap());
+    assert!(open().await.contains("Search is on top"));
+    assert!(history::is_on(dir) && !file.exists());
+
+    // The next use counts even though the agent already has the note.
+    assert!(!open().await.contains("Search is on top"));
+    assert!(file.exists());
+    let folder = dir.to_owned();
+    both.server
+        .phone
+        .during_input(move || history::clear(&folder).unwrap());
+    open().await;
+    assert!(!file.exists());
+    open().await;
+    assert!(file.exists());
+}
+
+#[tokio::test]
+async fn a_note_update_stays_in_the_history_of_its_request() {
+    use crate::cli::uses::Version;
+
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let dir = store.dir();
+    let person = own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("y".to_owned()) })
+    });
+    let note = notes::add(dir, APP, "Search is on top", Some(&person))
+        .await
+        .unwrap()
+        .unwrap();
+    let open = async |app: &str| {
+        let tokens = connect(store, Rights::ALL, &both.server.site.resource()).1;
+        let args = json!({ "app": app, "answer": "nothing" });
+        result(
+            both.server
+                .call_as(Some(&tokens.access), "iphone_open_app", args),
+        )
+        .await["content"]
+            .to_string()
+    };
+    both.server.phone.has_apps_of_version("1.0");
+    assert!(open("Orchard").await.contains("Search is on top"));
+    both.server.phone.has_apps_of_version("2.0");
+    open("Not There").await;
+    history::switch(dir, false).unwrap();
+    let folder = dir.to_owned();
+    both.server.phone.during_input(move || {
+        history::switch(&folder, true).unwrap();
+        // A different request has already recorded a use in the new history.
+        let version = Version(Some("1.0".into()));
+        let told = notes::for_agent(&folder, APP, Some(&version));
+        notes::note_use(&folder, &told, Some(&version));
+    });
+    assert!(open("Orchard").await.contains("The app was updated since"));
+    assert!(!notes::show(dir, &note).unwrap().contains("updated"));
+    open("Orchard").await;
+    assert!(notes::show(dir, &note).unwrap().contains("updated"));
+}
+
+#[tokio::test]
 async fn after_an_update_of_the_app_an_agent_has_to_check_its_notes() {
     const MARK: &str = "The app was updated since";
     let both = both(with_a_person()).await;
@@ -1664,7 +1746,12 @@ async fn an_agent_gets_the_notes_again_after_12_hours() {
     };
     let (one, two) = (caller(), caller());
     let known = crate::serve::notes::Notes::default();
-    let gets = async |who| known.tell(store, who, APP, None).await.is_some();
+    let gets = async |who| {
+        known
+            .tell(store, who, APP, None, history::since(store.dir()))
+            .await
+            .is_some()
+    };
     const HOUR: u64 = 60 * 60;
     assert!(gets(&one).await && !gets(&one).await);
     store.wait(6 * HOUR);
@@ -1692,7 +1779,12 @@ async fn a_proposal_that_waits_keeps_no_other_agent_waiting() {
     };
     let (one, two) = (caller(), caller());
     let known = crate::serve::notes::Notes::default();
-    assert!(known.tell(store, &one, APP, None).await.is_some());
+    assert!(
+        known
+            .tell(store, &one, APP, None, history::since(store.dir()))
+            .await
+            .is_some()
+    );
 
     let held = saved::lock(&store.dir().join("drafts"), "app-notes.json").unwrap();
     let proposal = tokio::task::spawn_blocking({
@@ -1700,8 +1792,11 @@ async fn a_proposal_that_waits_keeps_no_other_agent_waiting() {
         move || known.propose(&store, &one, APP, "A swipe down shows more")
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let told =
-        tokio::time::timeout(Duration::from_secs(1), known.tell(store, &two, APP, None)).await;
+    let told = tokio::time::timeout(
+        Duration::from_secs(1),
+        known.tell(store, &two, APP, None, history::since(store.dir())),
+    )
+    .await;
     assert!(told.unwrap().is_some() && !proposal.is_finished());
     drop(held);
     proposal.await.unwrap().unwrap();
