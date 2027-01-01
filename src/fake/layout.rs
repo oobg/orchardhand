@@ -5739,12 +5739,40 @@ async fn device566_launch_drains_a_confirmed_backlog() {
 
 #[tokio::test(start_paused = true)]
 async fn device567_last_launch_output_before_the_quiet_deadline() {
+    last_launch_output(
+        40,
+        &[
+            "cold", "cached", "pixels", "marker", "report", "turn", "missing", "motion",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn calculator_launch_with_an_earlier_final_picture() {
+    last_launch_output(
+        38,
+        &[
+            "cold",
+            "cached",
+            "pixels",
+            "marker",
+            "report",
+            "late marker",
+            "rotate",
+            "switch",
+            "lock",
+            "protected",
+        ],
+    )
+    .await;
+}
+
+async fn last_launch_output(frames: u32, cases: &[&'static str]) {
     use crate::control::iphone::Reel;
     let store = temporary();
     let file = store.dir().join("fixed-layout.json");
-    for case in [
-        "cold", "cached", "pixels", "marker", "report", "turn", "missing", "motion",
-    ] {
+    for &case in cases {
         let cold = case != "cached";
         let other = temporary();
         let store = if matches!(case, "cold" | "cached") {
@@ -5754,12 +5782,34 @@ async fn device567_last_launch_output_before_the_quiet_deadline() {
         };
         let (phone, control, calls) = setup(store.dir());
         dual_trait_pad(&phone);
+        let control = if matches!(case, "rotate" | "switch" | "lock" | "protected") {
+            let device = phone.clone();
+            control.asking_first(move || {
+                let mut s = device.state();
+                if s.front == Front::App(CALCULATOR.into()) {
+                    s.listener_front = Some(s.front.clone());
+                    match case {
+                        "rotate" => {
+                            s.tree.as_mut().unwrap().orientation = Some(Orientation::LandscapeLeft)
+                        }
+                        "switch" => s.front = Front::App("other.app".into()),
+                        "lock" => s.front = Front::Locked,
+                        "protected" => s.front = Front::App("protected.app".into()),
+                        _ => unreachable!(),
+                    }
+                }
+                Ok(())
+            })
+        } else {
+            control
+        };
         let device = phone.clone();
         phone.after_reading(move || {
             let mut s = device.state();
             match case {
                 "pixels" => s.keypad = Some(1),
                 "marker" => s.pending_marker = Some(Instant::now()),
+                "late marker" => s.pending_marker = s.frozen_frame,
                 "report" => s.reel = None,
                 "turn" => s.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown),
                 "missing" => s.tree.as_mut().unwrap().orientation = None,
@@ -5771,19 +5821,19 @@ async fn device567_last_launch_output_before_the_quiet_deadline() {
             if !cold {
                 return;
             }
-            for n in 1..=40 {
+            for n in 1..=frames {
                 tokio::time::sleep_until(start + n * 120 * MS).await;
                 phone.state().keypad = Some(n as u16);
                 phone.stops_moving();
             }
-            // The last packet arrives at 4800 ms. Its matching sender
-            // report precedes decode, with only 62 ms left at publication.
+            // The sender report precedes decode. With 40 frames only 62 ms
+            // remain at publication, with 38 the entire quiet interval fits.
             let marker = Instant::now();
             let (reel, _) = Reel::quiet_key(marker);
             {
                 let mut s = phone.state();
                 s.frozen_frame = Some(marker - 250 * MS);
-                s.pending_marker = Some(marker);
+                s.pending_marker = (case != "late marker").then_some(marker);
                 s.reel = Some(Box::new(reel));
             }
             sleep(200 * MS).await;
@@ -5804,22 +5854,36 @@ async fn device567_last_launch_output_before_the_quiet_deadline() {
                 s.reel = None;
             });
         };
-        let (report, ()) = tokio::join!(control.taps_with_result(open_sum()), animation);
+        let mut batch = open_sum();
+        if case == "protected" {
+            batch.keep_out.push("protected.app".into());
+        }
+        let (report, ()) = tokio::join!(control.taps_with_result(batch), animation);
         let trace = calls.since(start);
         if cold {
-            assert_eq!(
-                trace
-                    .iter()
-                    .find(|c| c.call == "read elements")
-                    .unwrap()
-                    .at_ms,
-                5062
-            );
+            let read = trace
+                .iter()
+                .find(|c| c.call == "read elements")
+                .unwrap()
+                .at_ms;
+            if frames == 40 {
+                assert_eq!(read, 5062);
+            } else {
+                assert!(read < 5062 && read + 1240 > 5062);
+            }
         }
         if !matches!(case, "cold" | "cached") {
             assert!(report.stopped.is_some(), "{case}");
             assert!(!trace.iter().any(|c| c.call == "touch"), "{case}");
             assert!(!store.dir().join("fixed-layout.json").exists());
+            if matches!(case, "rotate" | "switch" | "lock" | "protected") {
+                assert_eq!(
+                    calls.skips().permit_why,
+                    Some(crate::control::PermitWhy::Launch),
+                    "{case} {:?} {trace:?}",
+                    report.stopped
+                );
+            }
             if matches!(case, "turn" | "missing" | "motion") {
                 let reason = report
                     .stopped
@@ -5847,7 +5911,13 @@ async fn device567_last_launch_output_before_the_quiet_deadline() {
             }
             continue;
         }
-        assert_eq!(report.done.len(), 11, "{:?} {trace:?}", report.stopped);
+        assert_eq!(
+            report.done.len(),
+            11,
+            "{:?} {:?} {trace:?}",
+            report.stopped,
+            *calls.skips()
+        );
         let first = trace.iter().find(|c| c.call == "touch").unwrap().at_ms;
         let scans = trace
             .iter()
