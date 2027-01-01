@@ -2068,7 +2068,14 @@ impl<C: Connect> Worker<C> {
         if !read.is_sure {
             return Err(Unread::Refused(Reason::KeptChanging));
         }
-        self.remember_result(&how, &mut read, began, frame);
+        // A replacement can disqualify the whole result from public
+        // caching. Check before projection so the next quick tap cannot
+        // silently select Clear on a different pad.
+        if self.reader.state.layouts.check_pad(&read.tree) {
+            self.remember_result(&how, &mut read, began, frame);
+        } else {
+            self.reader.state.layouts.changed_result = true;
+        }
         Ok((read.tree, read.front))
     }
 
@@ -4676,9 +4683,10 @@ impl<C: Connect> Worker<C> {
             .flatten();
         if self.trust_events
             && matches!(&expect, Some(Expect::App(app)) if app == crate::elements::CALCULATOR)
-            && previous
-                .as_ref()
-                .is_some_and(|b| b.lost_result_view(&how, view.as_ref()))
+            && (std::mem::take(&mut self.reader.state.layouts.changed_result)
+                || previous
+                    .as_ref()
+                    .is_some_and(|b| b.lost_result_view(&how, view.as_ref())))
         {
             return Err(Reason::Interrupted);
         }

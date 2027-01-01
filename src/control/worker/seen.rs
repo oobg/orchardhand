@@ -324,9 +324,8 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) fn pad_pixels(&mut self, from: f64, to: f64) -> Option<FrameMark> {
-        if !(crate::control::TOP_EDGE..1.).contains(&from) {
-            return None;
-        }
+        // Include even the top strip if a control extends into it.
+        // These pixels can veto a comparison, never select a target.
         let (scene, _) = self.watched_still()?;
         let frame = current(self.device.as_ref()?, scene).or_else(|| self.result_picture())?;
         mark_between(frame, from, to)

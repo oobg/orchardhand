@@ -208,13 +208,15 @@ pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
 // Project the new reading exactly as we did for an isolated result.
 // This keeps the comparison of the app, bounds and every keypad key
 // without retaining display text or a device handle.
-fn clear_pad(tree: &mut Tree) -> Option<(Tree, f64)> {
+fn clear_pad(tree: &mut Tree) -> Option<Tree> {
     let key = tree
         .elements
         .iter()
         .find(|e| crate::elements::all_clear(tree, e))?;
     tree.point_of(key).ok()?;
-    let top = key.frame?.y / tree.screen.height?;
+    if !(crate::control::TOP_EDGE..1.).contains(&(key.frame?.y / tree.screen.height?)) {
+        return None;
+    }
     let key_id = key.id.clone();
     let mut pad = public_copy(tree)?;
     pad.elements
@@ -222,7 +224,7 @@ fn clear_pad(tree: &mut Tree) -> Option<(Tree, f64)> {
     for element in &mut pad.elements {
         element.identifier = None;
     }
-    Some((pad, top))
+    Some(pad)
 }
 
 impl<C: Connect> Worker<C> {
@@ -282,22 +284,25 @@ impl<C: Connect> Worker<C> {
         if !self.reader.managed || tree.screen.direction() != Ok(Orientation::Portrait) {
             return None;
         }
-        let (pad, top) = clear_pad(tree)?;
-        if !(crate::control::TOP_EDGE..1.).contains(&top) {
-            return None;
-        }
-        // The system Home indicator can redraw independently of the
-        // keypad. Keep the full width and every row touched by a control,
-        // including fractional luma/chroma rows at the edge. If AX cannot
-        // bound a control, compare through the very last pixel.
+        let pad = clear_pad(tree)?;
+        // AC need not be the first row. Bound every control in the
+        // original reading, before projection drops auxiliary buttons.
+        // Only an empty strip below them can redraw the Home indicator.
         let height = tree.screen.height?;
-        let bottom = tree
+        let mut top = 1_f64;
+        let mut bottom = crate::control::BOTTOM_EDGE;
+        for key in tree
             .elements
             .iter()
             .filter(|key| matches!(key.kind, tree::Kind::Key | tree::Kind::Button))
-            .map(|key| key.frame.map_or(1., |f| (f.y + f.height) / height))
-            .fold(crate::control::BOTTOM_EDGE, f64::max)
-            .min(1.);
+        {
+            let Some(frame) = key.frame else {
+                (top, bottom) = (0., 1.);
+                break;
+            };
+            top = top.min(frame.y / height).max(0.);
+            bottom = bottom.max((frame.y + frame.height) / height).min(1.);
+        }
         let (pixels, stream) = match picture {
             Some((frame, stream)) => (seen::mark_between(frame, top, bottom)?, stream),
             None => (self.pad_pixels(top, bottom)?, self.watched_still()?.1),
@@ -776,7 +781,7 @@ impl<C: Connect> Worker<C> {
         };
         self.check_prepared_view()?;
         let comparison = if button.clear_only {
-            clear_pad(&mut shown.tree).map(|(pad, _)| pad)
+            clear_pad(&mut shown.tree)
         } else {
             public_copy(&mut shown.tree)
         };

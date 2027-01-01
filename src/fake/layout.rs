@@ -3743,16 +3743,8 @@ async fn device561_idle_home_refresh_preserves_saved_pad() {
     assert_eq!(fs::read(file).unwrap(), bytes);
 }
 
-#[tokio::test(start_paused = true)]
-async fn device561_home_timeout_preserves_untried_pad() {
-    let store = temporary();
-    let file = store.dir().join("fixed-layout.json");
-    {
-        let (_, control, calls) = setup(store.dir());
-        run(&control, &calls, true).await;
-    }
-    let bytes = fs::read(&file).unwrap();
-    let (phone, control, _) = setup(store.dir());
+async fn home_timeout(dir: &Path) {
+    let (phone, control, calls) = setup(dir);
     dual_trait_pad(&phone);
     {
         let mut state = phone.state();
@@ -3762,9 +3754,142 @@ async fn device561_home_timeout_preserves_untried_pad() {
             .launch_samples
             .extend(std::iter::repeat_n(Ok(Front::Home), 32));
     }
+    let start = Instant::now();
     let report = control.tap_sequence(open_sum()).await;
     assert!(report.stopped.is_some());
+    assert_eq!(start.elapsed(), 5062 * MS);
+    assert!(
+        !calls
+            .since(start)
+            .iter()
+            .any(|c| matches!(c.call.as_str(), "touch" | "read elements"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn device561_home_timeout_preserves_untried_pad() {
+    let store = temporary();
+    let file = store.dir().join("fixed-layout.json");
+    {
+        let (_, control, calls) = setup(store.dir());
+        run(&control, &calls, true).await;
+    }
+    let bytes = fs::read(&file).unwrap();
+    home_timeout(store.dir()).await;
     assert_eq!(fs::read(file).unwrap(), bytes);
+}
+
+#[tokio::test(start_paused = true)]
+async fn device561_timeout_requires_fresh_native_bounds() {
+    for result in [false, true] {
+        let store = temporary();
+        {
+            let (phone, control, calls) = setup(store.dir());
+            dual_trait_pad(&phone);
+            run(&control, &calls, true).await;
+        }
+        assert!(store.dir().join("fixed-layout.json").is_file());
+        home_timeout(store.dir()).await;
+        let file = store.dir().join("fixed-layout.json");
+        let bounds: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            bounds,
+            serde_json::json!({"width":428., "height":926., "orientation":"portrait"})
+        );
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        // Same video geometry, app version and keypad pixels. Only AX
+        // can reveal the new logical height on this connection.
+        phone.state().tree.as_mut().unwrap().size = Some((428., 866.));
+        let start = Instant::now();
+        let report = if result {
+            control.taps_with_result(open_sum()).await
+        } else {
+            control.tap_sequence(open_sum()).await
+        };
+        let trace = calls.since(start);
+        let first = trace.iter().find(|c| c.call == "touch").map(|c| c.at_ms);
+        let ax = trace
+            .iter()
+            .find(|c| c.call == "read elements")
+            .map(|c| c.at_ms);
+        eprintln!(
+            "result={result} first={first:?} AX={ax:?} done={}",
+            report.done.len()
+        );
+        assert!(report.stopped.is_some());
+        assert!(ax.is_some());
+        assert_eq!(first, None);
+        assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+        assert!(!file.exists());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device561_timeout_relearns_only_after_matching_native_bounds() {
+    let store = temporary();
+    for attempt in 0..3 {
+        if attempt == 1 {
+            home_timeout(store.dir()).await;
+            home_timeout(store.dir()).await;
+        }
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        run(&control, &calls, attempt < 2).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device561_replaced_key_above_clear_blocks_contact() {
+    for footer in [true, false] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        {
+            let mut state = phone.state();
+            let keys = &mut state.tree.as_mut().unwrap().elements;
+            let ac = keys
+                .iter()
+                .position(|e| e.name.as_deref() == Some(CLEAR))
+                .unwrap();
+            let frame = keys[5].frame;
+            keys[5].frame = keys[ac].frame;
+            keys[ac].frame = frame;
+        }
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        sleep(160 * MS).await;
+        let mut frame = phone.tap_frame();
+        let crate::control::TapFrame::Current { picture, .. } = &mut frame else {
+            panic!()
+        };
+        let luma = &mut Arc::make_mut(picture).planes[0];
+        luma.row_mut(18)[9] = 191;
+        if footer {
+            luma.row_mut(63)[16] = 200;
+        }
+        {
+            let mut state = phone.state();
+            state.actions.clear();
+            state.tree.as_mut().unwrap().elements[1].name = Some("Send payment".into());
+            state.burst = Some(Ok(frame));
+        }
+        let (how, trace) = read_result_calls(&phone, &control, &calls, false).await;
+        let ax = trace.iter().filter(|c| c.call == "read elements").count();
+        let ids = trace
+            .iter()
+            .filter(|c| c.call == "read element identifier")
+            .count();
+        let done = clear_once(&control, how).await;
+        eprintln!(
+            "footer={footer} result AX={ax} identifiers={ids} clear={:?}",
+            done.outcome
+        );
+        assert_eq!((ax, ids), (1, 0));
+        assert!(!store.dir().join("fixed-layout.json").exists());
+        assert_eq!(done.outcome, Outcome::NotSent);
+        assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -484,9 +484,9 @@ acknowledgement of the full result. Clear can consume this map once. A tap on C 
 All Clear. For an explicit AC tapped with `--wait seen`, a changed display can supply a second
 one-use AC candidate. It requires a new stationary picture after lift on the same stream, the
 original listener generation and identical keypad pixels. The comparison covers the full width
-from the top of AC through at least 95% of the display height. It extends through the lowest
-button or key, including partial chroma rows. Missing control bounds require the entire bottom
-strip. Only the comparison with the pre-tap keypad can exclude a Home indicator redraw
+from the highest button or key through at least 95% of the display height. This includes
+keys above AC and extends through the lowest control, including partial chroma rows.
+Missing control bounds require the entire picture. Only the comparison with the pre-tap keypad can exclude a Home indicator redraw
 below the controls. The second selection repeats the bounds, direction and post-permission
 foreground checks and cannot renew itself.
 
@@ -571,8 +571,11 @@ it allows up to 500 ms within the launch deadline for the monitored app and keyp
 before looking up the layout or starting the first scan. When the arrival
 invalidates its process list, the worker asks for the replacement during the launch animation.
 Only the listener can reconcile it on a later lock heartbeat. A failed launch that stays on Home
-before selecting keys discards the session candidate and leaves the saved file alone. An idle
-refresh without video coverage drops the live screen. A conflicting keypad, protected app
+before selecting keys discards the session candidate. If the saved pad lacked an independent
+bounds feed, the worker removes its coordinates and keeps only the width, height and orientation.
+The next launch must read the keypad through AX before contact. A size or orientation mismatch
+stops the row. A pad learned with independent bounds still requires that report for reuse.
+An idle refresh without video coverage drops the live screen. A conflicting keypad, protected app
 or lock still invalidates the file. A matching app version, file and
 portrait picture are also required. On the first launch after reconnecting, the worker checks a
 checksum of the private layout, build, encoded dimensions, visible crop and keypad. The worker
@@ -616,8 +619,10 @@ the last known foreground. It does not fetch a new process list. If both the app
 the video lag by 250 ms, a tap can reach the new app, including a protected app, before either
 stream reveals the switch. The frame time measures packet arrival at the host, not capture on the phone.
 
-A verified full result can update the in-memory frame only if all learned keys still agree. An
-isolated display identifier never supplies a reusable screen. A separate one-use All Clear
+A verified full result can update the in-memory frame only if all learned keys still agree.
+If the result contradicts the learned pad, the worker discards the layout and refuses the next
+quick Calculator tap. This also covers a replacement key that prevents caching the result.
+An isolated display identifier never supplies a reusable screen. A separate one-use All Clear
 candidate requires the explicit AC label from a complete monitored keypad, matching keypad
 pixels, and delivery to the same reader. No C location or old display text qualifies.
 If a bounds report disappears, compare the same public keys and screen size against fresh AX.

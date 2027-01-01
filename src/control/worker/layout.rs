@@ -23,6 +23,19 @@ struct Layout {
     check: String,
 }
 
+// A failed launch cannot establish the logical size of a native stream.
+// Keep only a veto for the next AX reading, never the old tap points.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Saved {
+    Pad(Layout),
+    Bounds {
+        width: f64,
+        height: f64,
+        orientation: Orientation,
+    },
+}
+
 /// Spent by the first actual down. No screen text or coordinates are kept here.
 pub(super) struct Contact {
     pub(super) screen: tree::Size,
@@ -175,6 +188,7 @@ pub(super) struct Cache {
     sequence: bool,
     hit: bool,
     recheck: Option<Recheck>,
+    pub(super) changed_result: bool,
     tried_disk: bool,
     restore: bool,
 }
@@ -209,10 +223,12 @@ impl Cache {
         }
     }
 
-    pub(super) fn check_pad(&mut self, tree: &Tree) {
+    pub(super) fn check_pad(&mut self, tree: &Tree) -> bool {
         if self.known.is_some() && !self.matches_pad(tree) {
             self.invalidate();
+            return false;
         }
+        true
     }
 
     pub(super) fn check_version(&mut self, apps: &[App]) {
@@ -243,6 +259,9 @@ impl Cache {
         sequence: Option<&Batch>,
     ) {
         self.sequence = sequence.is_some();
+        if self.sequence || self.scope != scope {
+            self.changed_result = false;
+        }
         if self.scope != scope || scope.is_none() || file.is_none() {
             self.known = None;
         }
@@ -311,10 +330,25 @@ impl Cache {
         launched: bool,
         stopped_at_home: bool,
     ) -> Result<(), SkipReason> {
-        // A Home reply before selection says nothing about the saved pad.
-        // Drop the session candidate, never save a failed launch.
-        if stopped_at_home && !self.hit && self.learning.is_none() {
+        if stopped_at_home
+            && !self.hit
+            && self.learning.is_none()
+            && let Some(file) = &self.file
+        {
             self.known = None;
+            // Reported pads already require an independent bounds check.
+            // A native stream can keep the same pixels after a resize.
+            // If the record is busy or cannot be downgraded, discard it.
+            if !file.update(|saved| match saved {
+                Saved::Pad(layout) if !layout.reported => Some(Saved::Bounds {
+                    width: layout.width,
+                    height: layout.height,
+                    orientation: layout.orientation,
+                }),
+                _ => None,
+            }) {
+                file.discard();
+            }
             return Ok(());
         }
         self.learning = None;
@@ -544,8 +578,24 @@ impl<C: Connect> Worker<C> {
         steps: &[Step],
         expect: &Expect,
     ) -> Result<Option<(batch::Ground, Vec<Point>)>, Reason> {
-        let cache = &self.reader.state.layouts;
-        let candidate = cache.file.as_ref().and_then(LayoutFile::load::<Layout>);
+        let cache = &mut self.reader.state.layouts;
+        let candidate = match cache.file.as_ref().and_then(LayoutFile::load::<Saved>) {
+            Some(Saved::Pad(layout)) => Some(layout),
+            Some(Saved::Bounds {
+                width,
+                height,
+                orientation,
+            }) => {
+                cache.known = None;
+                cache.recheck = Some(Recheck::Compare(tree::Size {
+                    width: Some(width),
+                    height: Some(height),
+                    orientation: Some(orientation),
+                }));
+                None
+            }
+            None => None,
+        };
         // On a fast launch the version list can still be in flight. Give
         // a disk candidate with live video a bounded head start over another AX
         // dump. Sample the pixels and validate the launch after the wait.
