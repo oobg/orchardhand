@@ -67,18 +67,20 @@ To tap several times quickly, use `run`, which compares only once. After `swipe`
 `key`, `type` or `open`, a new picture is needed. Use `--capture <NAME>` when
 someone else may have taken a picture in between.
 
-A single point tap also compares a watched picture after ten seconds. For a single tap, every pixel must
-match unless the phone can confirm a moving background as described below. Even one changed digit that
-stays changed stops the tap. The comparison for other inputs samples every third
+After ten seconds, a point tap also compares a watched picture before the first contact. This includes
+double taps, long presses and the first point tap in a `run` that starts with taps. A drag between two
+points compares even a new picture, including when the drag starts a `run`. Every pixel must match
+unless the phone can confirm a moving background as described below. Even one changed digit that
+stays changed stops the tap or drag. The comparison for other inputs samples every third
 pixel on every third row in 30 × 30 pixel squares. A mean difference of 10 out of 255 counts as a change.
 No square near the point (within 7% of the screen width, allowing for the square's size) may change. Away from
 the point the top 6% is ignored and up to 20% of the remaining squares may change.
 
-On a canvas with complete accessibility readings but no controls before and after preparation, a single tap can
-also reach a fixed button over an animated background. The original and two private pictures must show
+On a canvas with complete accessibility readings but no controls before and after preparation, a tap or drag
+can start on a fixed button over an animated background. The original and two private pictures must show
 that each pixel either stays fixed or changes in both comparisons. Fixed letters can share a square with
 moving pixels. A change that settles or first appears in the third picture stops the tap. A pixel or
-letter edge that changes and then returns to its original state also stops the tap (`screen_changed`).
+letter edge that returns to its original state also stops the tap or drag (`screen_changed`).
 Fewer than half the squares may move. The button must be visible and the area around it must stay fixed.
 This requires an uninterrupted app watch. After preparation, even with a known orientation, the phone
 checks the canvas against the last verified picture and asks again which app is in front. If the pixels

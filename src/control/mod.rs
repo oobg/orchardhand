@@ -2820,7 +2820,7 @@ enum Ask {
     TapRow(TapRow, PickRow, Tracks, oneshot::Sender<RowReport>),
     TypeRead(TypeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
-    Swipe(Swipe, oneshot::Sender<Report>),
+    Swipe(Swipe, Option<Box<PictureDecision>>, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
     Key(KeyPress, Wait, oneshot::Sender<Report>),
@@ -2879,6 +2879,8 @@ impl Ask {
 
 #[derive(Default)]
 struct Tracks {
+    /// Consumed once, at the first image tap or drag.
+    picture: Option<Box<PictureDecision>>,
     read_result: bool,
     /// The batch itself, unless it only looks.
     batch: Option<Arc<Track>>,
@@ -3607,7 +3609,15 @@ impl Control {
     }
 
     pub async fn swipe(&self, swipe: Swipe) -> Report {
-        self.input(|tx| Ask::Swipe(swipe, tx)).await
+        self.swipe_checked(swipe, None).await
+    }
+
+    pub(crate) async fn swipe_checked(
+        &self,
+        swipe: Swipe,
+        picture: Option<Box<PictureDecision>>,
+    ) -> Report {
+        self.input(|tx| Ask::Swipe(swipe, picture, tx)).await
     }
 
     /// Several fingers at once. If it is cut short, all of them are lifted.
@@ -3730,23 +3740,38 @@ impl Control {
 
     /// Several steps without coming back to the caller in between.
     pub async fn batch(&self, batch: Batch) -> BatchReport {
-        self.run_batch(batch, false, false).await
+        self.batch_checked(batch, None).await
+    }
+
+    pub(crate) async fn batch_checked(
+        &self,
+        batch: Batch,
+        picture: Option<Box<PictureDecision>>,
+    ) -> BatchReport {
+        self.run_batch(batch, false, false, picture).await
     }
 
     /// Resolve all names on one screen, then tap the planned points. The
     /// only other allowed step is an initial launch. Use `batch` instead
     /// when a step navigates to a different screen.
     pub async fn tap_sequence(&self, batch: Batch) -> BatchReport {
-        self.run_batch(batch, true, false).await
+        self.run_batch(batch, true, false, None).await
     }
 
     pub(crate) async fn taps_with_result(&self, batch: Batch) -> BatchReport {
-        self.run_batch(batch, true, true).await
+        self.run_batch(batch, true, true, None).await
     }
 
-    async fn run_batch(&self, batch: Batch, sequence: bool, read_result: bool) -> BatchReport {
+    async fn run_batch(
+        &self,
+        batch: Batch,
+        sequence: bool,
+        read_result: bool,
+        picture: Option<Box<PictureDecision>>,
+    ) -> BatchReport {
         let mut tracks = self.queue_batch(&batch);
         tracks.read_result = read_result;
+        tracks.picture = picture;
         let input = tracks.batch.as_ref().map(|track| track.input);
         self.ask(|tx| Ask::Batch(batch, tracks, sequence, tx))
             .await

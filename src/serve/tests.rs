@@ -301,6 +301,7 @@ async fn an_agent_does_not_have_to_read_much_before_it_begins() {
     let tools = list["tools"].as_array().unwrap();
     let size = |tool: &Value| tool.to_string().chars().count();
     let all: usize = tools.iter().map(size).sum();
+    println!("{all} characters of tools and {instructions} of instructions");
     let mut sizes: Vec<_> = tools
         .iter()
         .map(|t| (size(t), t["name"].as_str().unwrap()))
@@ -6792,4 +6793,30 @@ async fn the_page_of_the_last_server_gets_no_new_address() {
     let _next = handover::serve(&store).unwrap();
     let now = view::address(&store);
     assert!(now.is_err(), "old {old}, now {now:?}");
+}
+
+#[tokio::test]
+async fn each_agent_acts_on_its_own_picture() {
+    for pixels_only in [false, true] {
+        let phone = Fake::default();
+        phone.monitors_screen();
+        let server = start(phone).await;
+        let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+        let capture = server.look().await;
+        if pixels_only {
+            server.phone.redraw_without_notification();
+        } else {
+            server.phone.covers_app(keypad_tree());
+        }
+        let shot =
+            result(server.call_as(Some(&other.access), "iphone_screenshot", json!({}))).await;
+        assert_ne!(shot["isError"], true, "{shot}");
+        let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture, "show": false });
+        assert_eq!(
+            server.outcome("iphone_tap", tap).await.0,
+            "not_sent",
+            "pixels_only={pixels_only}"
+        );
+        server.assert_untouched();
+    }
 }

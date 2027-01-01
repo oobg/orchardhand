@@ -829,6 +829,22 @@ impl<C: Connect> Worker<C> {
         events.update(rev.as_ref())?;
         old.history = batch::TapEvents::before_launch(rev.as_ref(), Some(expected_front(expect)));
         let app_mark = old.app_mark;
+        // Saved maps contain centers only. Sample inside each key, away
+        // from the neighboring highlights and the display.
+        let layout = &old.layout;
+        let keys = layout
+            .keys
+            .values()
+            .map(|[x, y]| {
+                let radius = 0.07 * layout.width;
+                seen::Region {
+                    left: (x - radius).max(0.) / layout.width,
+                    right: (x + radius).min(layout.width) / layout.width,
+                    top: (y - radius).max(layout.keypad_y) / layout.height,
+                    bottom: (y + radius).min(layout.height) / layout.height,
+                }
+            })
+            .collect();
         self.check_prepared_view()?;
         self.pending_tap = Some(events);
         self.keypad_contact = Some(Contact {
@@ -849,6 +865,7 @@ impl<C: Connect> Worker<C> {
         self.opened = None;
         Ok(Some((
             batch::Ground {
+                keys,
                 read,
                 known: Instant::now(),
                 app_mark,

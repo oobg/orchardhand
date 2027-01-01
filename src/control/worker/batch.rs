@@ -435,8 +435,9 @@ pub(super) struct Run {
 }
 
 /// The reading that the points of a row of taps come from.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Ground {
+    pub keys: Arc<[seen::Region]>,
     /// AX root of the reading used to choose the points.
     pub app_mark: u64,
     /// When it began.
@@ -748,7 +749,8 @@ impl<C: Connect> Worker<C> {
                         display = candidate;
                         run.ground = Some(ground);
                         run.points = points;
-                        Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report)).await;
+                        Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report, None))
+                            .await;
                     }
                     Err(reason) => {
                         self.skip(CalculatorSkip::Taps(TapsStop::Prepare));
@@ -782,7 +784,7 @@ impl<C: Connect> Worker<C> {
             if quick > 1 {
                 run.last = i + quick == count && run.turns.is_none();
                 // Boxed, because the futures of all steps together are large.
-                Box::pin(self.quick(&mut batch, (i, i + quick), &mut run, &mut report)).await;
+                Box::pin(self.quick(&mut batch, (i, i + quick), &mut run, &mut report, None)).await;
                 i = report.done.len();
                 continue;
             }
@@ -1491,7 +1493,12 @@ impl<C: Connect> Worker<C> {
                     press,
                     wait: Wait::Checked,
                 };
-                self.tap(tap, run.after(), found, None).await
+                let decision = if matches!(tap.target, Target::Point(_)) {
+                    self.tracks.picture.take().map(|d| *d)
+                } else {
+                    None
+                };
+                self.tap(tap, run.after(), found, decision).await
             }
             Step::TapRead { pick, press } => {
                 let expect = run.expect()?;

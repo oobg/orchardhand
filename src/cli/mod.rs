@@ -1700,7 +1700,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     };
     let ended = finish(&dir, kind, answer, image.as_deref(), out, began);
     if let Some(after) = after {
-        eprintln!("{after}");
+        let _ = writeln!(std::io::stderr(), "{after}");
     }
     ended
 }
@@ -2000,7 +2000,9 @@ async fn ask_since(
     since: Option<u64>,
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
-    let say = |message: &str| eprintln!("{message}");
+    let say = |message: &str| {
+        let _ = writeln!(std::io::stderr(), "{message}");
+    };
     let stop = CancellationToken::new();
     let asked = keeper::ask_until(&stop, dir, address, request, since, &say, began);
     let stops = async {
@@ -2554,7 +2556,8 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
     });
     let asks = std::io::stdin().is_terminal();
     if asks {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "Commands without `ohand`, for example: tap 0.5 0.5. `help` lists them, `exit` ends."
         );
     }
@@ -2564,7 +2567,7 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
     tokio::pin!(interrupted);
     loop {
         if asks {
-            eprint!("ohand> ");
+            let _ = write!(std::io::stderr(), "ohand> ");
         }
         let line = tokio::select! {
             biased;
@@ -2584,18 +2587,18 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
             Ok(Some(command)) if command.reads_input() => Err(Error::Invalid(
                 "this does not work inside of `ohand shell`".into(),
             )),
-            // keeper::net sends Enough on Ctrl-C and waits for the final report.
-            // Dropping it here would leave net listen with nothing to save.
-            Ok(Some(command @ Command::Net { .. })) => carry_out(command, given.clone()).await,
-            Ok(Some(command)) => tokio::select! {
+            // Only abandon passive subscriptions. Input commands forward Ctrl-C
+            // to the keeper and must print its final report before leaving.
+            Ok(Some(command @ (Command::Wait { .. } | Command::Events { .. }))) => tokio::select! {
                 biased;
                 done = carry_out(command, given.clone()) => done,
                 _ = &mut interrupted => return Ok(ExitCode::from(130)),
             },
+            Ok(Some(command)) => carry_out(command, given.clone()).await,
             Err(e) => Err(e),
         };
         last = done.unwrap_or_else(|e| {
-            eprintln!("{e}");
+            let _ = writeln!(std::io::stderr(), "{e}");
             ExitCode::FAILURE
         });
     }
@@ -2735,7 +2738,9 @@ async fn wait_for_element(
         let answer = if prompt.is_some() {
             keeper::ask_quietly(dir, address, &request, None).await
         } else {
-            let say = |message: &str| eprintln!("{message}");
+            let say = |message: &str| {
+                let _ = writeln!(std::io::stderr(), "{message}");
+            };
             keeper::ask(dir, address, &request, &say, &|| {}).await
         };
         answer.map_err(|e| Why::new(Code::Iphone, e.to_string()))
@@ -3653,7 +3658,10 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         && answer.outcome != Ending::NotSent
         && forget_picture(file)
     {
-        eprintln!("The old picture was removed, because it does not show the screen any more.");
+        let _ = writeln!(
+            std::io::stderr(),
+            "The old picture was removed, because it does not show the screen any more."
+        );
     }
     let read = answer.text.as_ref().filter(|text| !text.is_empty());
     let text = if let Some(text) = read {
@@ -3676,20 +3684,39 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     if to_stdout {
         let _ = writeln!(std::io::stderr(), "{text}");
     } else {
-        // Losing the reader cannot change what reached the iPhone.
-        let _ = writeln!(std::io::stdout(), "{text}");
+        let mut stdout = std::io::stdout().lock();
+        let written = writeln!(stdout, "{text}").and_then(|()| stdout.flush());
+        if let Err(error) = written
+            && error.kind() != std::io::ErrorKind::BrokenPipe
+            && answer.outcome == Ending::Ok
+        {
+            let _ = writeln!(
+                std::io::stderr(),
+                "error: could not write the result: {error}"
+            );
+            return Ok(ExitCode::FAILURE);
+        }
     }
     if out.timing {
         show_timing(answer, began);
     }
     if let Some(count) = answer.repeated.filter(|_| !out.json) {
         let words = Words::with(Line::TaskRepeated, count.to_string());
-        eprintln!("{}", Terminal::of_a_command().text(&words));
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            Terminal::of_a_command().text(&words)
+        );
     }
     if let Some(e) = lost {
-        eprintln!("error: the picture could not be saved: {e}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "error: the picture could not be saved: {e}"
+        );
         // An input that went out stays sent, so that nobody repeats it.
-        if !to_stdout && answer.outcome == Ending::Ok {
+        if answer.outcome == Ending::Ok
+            && (!to_stdout || e.kind() != std::io::ErrorKind::BrokenPipe)
+        {
             return Ok(ExitCode::FAILURE);
         }
     }
@@ -3947,24 +3974,34 @@ pub(crate) fn describe(answer: &Answer) -> String {
 fn show_timing(answer: &Answer, began: Instant) {
     let gap = plain::gap();
     if answer.skips != calls::Skips::default() {
-        eprintln!("{}", serde_json::json!(answer.skips));
+        let _ = writeln!(std::io::stderr(), "{}", serde_json::json!(answer.skips));
     }
     for step in &answer.timing {
-        eprintln!("{} ms{gap}{}", plain::right(step.ms, 8), step.step);
+        let _ = writeln!(
+            std::io::stderr(),
+            "{} ms{gap}{}",
+            plain::right(step.ms, 8),
+            step.step
+        );
     }
     show_total(began);
     if !answer.calls.is_empty() {
-        eprintln!("Calls to the iPhone, which can overlap:");
+        let _ = writeln!(std::io::stderr(), "Calls to the iPhone, which can overlap:");
     }
     for call in &answer.calls {
         let ms = plain::right(call.ms, 8);
-        eprintln!("{ms} ms{gap}{}, from {} ms", call.call, call.at_ms);
+        let _ = writeln!(
+            std::io::stderr(),
+            "{ms} ms{gap}{}, from {} ms",
+            call.call,
+            call.at_ms
+        );
     }
 }
 
 fn show_total(began: Instant) {
     let ms = plain::right(began.elapsed().as_millis(), 8);
-    eprintln!("{ms} ms{}total", plain::gap());
+    let _ = writeln!(std::io::stderr(), "{ms} ms{}total", plain::gap());
 }
 
 #[cfg(test)]

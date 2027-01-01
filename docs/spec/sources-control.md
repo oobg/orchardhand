@@ -154,7 +154,7 @@ On a real iPhone, one check of the app in front took 1.5 to 2.0 seconds, so wait
 | Maximum age of the signal used to pace taps | 3 seconds (`Limits::fresh`) |
 | Time between taps | 150 ms for point batches by default. A monitored Calculator row assumes a 40 ms gap. Explicit nondefault gaps are preserved |
 
-Heartbeats can still report the old app while an iOS switch notification is delayed. All remaining taps could reach the new app, even a protected one. A heartbeat alone cannot settle a tap mid-row. If a switch stops the row, taps still unconfirmed since the last direct check stay out of `done`. The first has `Outcome::Unknown` and `Stopped::more_sent` counts the rest. A row that finishes with the expected app still reported counts as sent. A late or lost event can therefore go undetected. On devices where the screen tells about Control Center, and on those that hide the app in front, every tap is checked as before.
+Heartbeats can still report the old app while an iOS switch notification is delayed. All remaining taps could reach the new app, even a protected one. A heartbeat alone cannot settle a tap mid-row. If a switch stops the row, taps still unconfirmed since the last direct check stay out of `done`. The first has `Outcome::Unknown` and `Stopped::more_sent` counts the rest. After the last lift, a direct foreground query must confirm the expected app. A different app or no answer leaves the unconfirmed taps unknown. When keypad frames are available, a change on an untouched key can stop a row early. Matching pixels cannot authorize another tap. A switch away and back between checks can still go undetected. On devices where the screen tells about Control Center, and on those that hide the app in front, every tap is checked as before.
 
 A batch of 6 taps was measured twice on a real iPhone (2026-12-24, relayed connection, when the limit was still 6).
 
@@ -857,8 +857,10 @@ a two-second installed-app list. Only that row uses host elapsed time.
 
 With the first-contact check, `timed_calculator_taps` supplies a new frame every 40 ms and changes
 the display after the last lift. Including the first 40 ms wait, the preset and its final check take
-1,100 ms, the batch takes 1,040 ms and ten separate requests take 540 ms. All three reuse the delivered
-screen without another process list. Only the preset reads the keys again after the last lift.
+1,900 ms, the batch takes 1,040 ms and ten separate requests take 540 ms. Only the preset reads the
+keys again after the last lift. Its 150 ms key scan overlaps a 1,000 ms direct foreground query,
+so the checked result is ready 1,000 ms after lift. A changed app or missing reply still leaves
+the unconfirmed taps unknown.
 
 Run `cargo test --locked --test control calculator:: -- --nocapture` and
 `cargo test --locked --test cli --test presets timed_open -- --nocapture`. The tests verify the contact order

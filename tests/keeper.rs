@@ -1817,3 +1817,95 @@ async fn a_command_that_waits_says_why_once_and_gives_up() {
     let presses = phone.at().buttons.iter().filter(|(_, down)| *down).count();
     assert_eq!(presses, 2);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_preserves_uncertain_input_results() {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    run(&folder, &["screen", "--image", "-"]).await;
+    let mut child = tokio::process::Command::from(ohand(&folder))
+        .arg("shell")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all(b"tap 0.5 0.5 --hold 8 --json\n")
+        .await
+        .unwrap();
+    wait_while!(!phone.is_held());
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-INT", &child.id().unwrap().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = timeout(Duration::from_secs(12), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["outcome"],
+        "unknown"
+    );
+    timeout(Duration::from_secs(3), async {
+        while phone.is_held() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diagnostics_preserve_the_input_outcome() {
+    use std::process::Stdio;
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    run(&folder, &["screen", "--image", "-"]).await;
+    let mut child = ohand(&folder)
+        .args(["tap", "0.5", "0.5", "--timing"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stderr.take());
+    let out = spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(phone.taps(), 1);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_and_lists_require_successful_output() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    for args in [&["screen", "--image", "-"][..], &["apps"]] {
+        // macOS has no /dev/full. An unconnected datagram socket also
+        // rejects writes, unlike a closed descriptor which std ignores.
+        use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .map(OwnedFd::from)
+            .unwrap_or_else(|_| UnixDatagram::unbound().unwrap().into());
+        let command = ohand(&folder);
+        let out = spawn_blocking(move || {
+            let mut command = command;
+            command.args(args).stdout(file).output().unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
+    }
+}

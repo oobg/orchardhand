@@ -1258,6 +1258,8 @@ impl Desk {
 struct Capture {
     number: u64,
     shot: ShotId,
+    original: Arc<[u8]>,
+    watch: Option<crate::control::PictureWatch>,
     orientation: Option<crate::control::tree::Orientation>,
     front: Front,
     at: Instant,
@@ -2777,6 +2779,8 @@ impl Hands<'_> {
         let capture = Capture {
             number: *self.numbers,
             shot: shot.id,
+            original: Arc::from(shot.png.as_slice()),
+            watch: self.phone.picture_watch(shot.id),
             orientation: shot.orientation,
             front: after,
             at,
@@ -3235,11 +3239,28 @@ impl Hands<'_> {
         }
         // Another agent has looked since, but nobody sent an input. The control
         // module accepts only the newest picture of all, so it needs one.
-        let expected = self.captures[&run.caller.connection].orientation;
+        let original = &self.captures[&run.caller.connection];
+        let (expected, watch, png) = (
+            original.orientation,
+            original.watch,
+            original.original.clone(),
+        );
         let fresh = self.picture(run, None).await?;
-        if fresh.orientation != expected {
+        if fresh.orientation != expected
+            || watch.is_some() && self.phone.picture_watch(fresh.id) != watch
+        {
             return Err(CHANGED.into());
         }
+        let same = tokio::task::spawn_blocking(move || {
+            crate::control::picture::Image::new(png)
+                .same(&crate::control::picture::Image::new(fresh.png))
+        })
+        .await
+        .unwrap_or(false);
+        if !same {
+            return Err(CHANGED.into());
+        }
+        self.own_picture(run, number, front)?;
         Ok(fresh.id)
     }
 

@@ -94,7 +94,9 @@ refused. So look for the field by its name, or end the batch there, look at the 
 The first failed step ends the batch, and so does another app, the lock screen or an unknown result. Nothing is repeated.
 
 - `done` lists the finished steps. `stopped` says which step ended it and why.
-- Quick taps can reach another app while its switch notification is in transit. If the switch stops the row,
+- Quick taps can reach another app while its switch notification is in transit. A change on an untouched
+  key can stop the row early. After the last lift the phone is asked directly which app is in front.
+  If the app changed or the final check failed,
   `stopped.step` identifies the first unconfirmed tap (`Outcome::Unknown`) and `more_sent` counts the later
   taps that may also have arrived. Inspect the screen before continuing.
 - `change` tells whether the screen changed. Set `show` to also get the screen at the end. When there is none, `not_shown` says why.
