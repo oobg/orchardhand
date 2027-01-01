@@ -152,7 +152,14 @@ async fn the_server_forgets_and_stops_measuring_at_once() {
     both.server.tap().await;
     a_moment().await;
     assert!(!file.exists());
+    // Nor what ends only when it is on again.
+    both.server.phone.set_pace(MOVING);
+    command_taps(&both).await;
     times::switch(&both.dir, true).unwrap();
+    sleep(MOVING.settle).await;
+    a_moment().await;
+    assert!(!file.exists());
+    both.server.phone.set_pace(PACE);
     command_taps(&both).await;
     until(&both, json!([[APP, null, 1, 1]])).await;
 }
