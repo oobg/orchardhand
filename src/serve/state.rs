@@ -897,13 +897,13 @@ impl State {
 
     /// So that whatever was asked for before these takes stays refused without the marks.
     fn count(&mut self, marks: &Marks) {
-        self.takes += marks.uncounted(&self.counted);
+        self.takes = marks.add_to(self.takes, &self.counted);
         self.counted.extend(marks.0.iter().cloned());
     }
 
     fn with(mut self, marks: &Marks) -> Self {
         self.taken |= marks.are_there();
-        self.takes += marks.uncounted(&self.counted);
+        self.takes = marks.add_to(self.takes, &self.counted);
         self
     }
 
@@ -1269,21 +1269,28 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
 
 /// A new take gets a multiple of this. A mark and an older version only add one.
 const APART: u64 = 1 << 10;
-/// What a second adds to the number. No older version has counted this far.
-const SECOND: u64 = 1 << 30;
+/// From here on. No older version has counted this far.
+const FIRST: u64 = 1 << 62;
+/// How much random there is in the first number, and in each step after it. Some ten
+/// thousand steps fit.
+const START: u64 = FIRST / APART;
+const STEP: u64 = 1 << 38;
 
-/// The number of a new take. It is higher than the last one, and random, so that it never
-/// comes again, also not when the state starts over or an older one comes back.
+/// The number of a new take, whatever the last one was. It is higher, and has enough random
+/// in it that nobody has to expect it again when the state starts over or an older one
+/// comes back. Only when there is no room left does it start from below.
 fn after(last: u64) -> u64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.unwrap_or_default().as_secs().max(1) * SECOND;
-    let random = u64::from(u32::from_le_bytes(random())) % (SECOND / APART);
-    (last.max(now) / APART + 1 + random) * APART
+    let random = u64::from_le_bytes(random());
+    let next = (last / APART + 1 + random % STEP).checked_mul(APART);
+    match next {
+        Some(next) if last >= FIRST => next,
+        _ => FIRST + random % START * APART,
+    }
 }
 
-/// Whether the number is from [`after`], so no other take has it.
+/// Whether the number looks like one from [`after`], and not like one that was counted.
 pub(super) fn is_unique(take: u64) -> bool {
-    take >= SECOND && take.is_multiple_of(APART)
+    take >= FIRST && take.is_multiple_of(APART)
 }
 
 fn short_id(digits: usize) -> String {
@@ -1357,8 +1364,11 @@ impl Marks {
         !self.0.is_empty()
     }
 
-    pub fn uncounted(&self, counted: &BTreeSet<String>) -> u64 {
-        self.0.difference(counted).count() as u64
+    /// The number of the latest take, with the marks that `takes` has not `counted`. It
+    /// changes with each of them, also when there is no higher number.
+    pub fn add_to(&self, takes: u64, counted: &BTreeSet<String>) -> u64 {
+        let more = self.0.difference(counted).count() as u64;
+        takes.checked_add(more).unwrap_or(more)
     }
 }
 

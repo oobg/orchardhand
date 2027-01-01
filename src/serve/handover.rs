@@ -9,9 +9,10 @@
 //! one writer at a time, and a late answer never replaces one of somebody else. That
 //! needs no lock, which a suspended process could keep from the owner.
 //!
-//! Every take removes the answers to earlier ones first. Where that fails, they still fit no
-//! later take, because each has a number of its own. Older versions only counted, and the
-//! count can start over, so nothing confirms one of theirs to [`released`].
+//! Every take removes the answers to earlier ones first. Where that fails, the random in the
+//! number of each take tells them apart. Older versions only counted, and the count can start
+//! over, so [`released`] confirms nothing for a number that looks counted, and nothing
+//! that an older version answered.
 //! Everybody reads them with [`find`]: [`wait`] for the take of a command, and
 //! [`released`] for whoever only knows the state, such as the page.
 //!
@@ -65,8 +66,7 @@ struct Answer {
     /// Random, so that no two answers are the same. One take can have several.
     id: Uuid,
     /// What was there when this was written. Older versions do not say it.
-    #[serde(default)]
-    marks: Marks,
+    marks: Option<Marks>,
 }
 
 /// The owner has taken control. [`wait`] says what became of it.
@@ -273,7 +273,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         take,
         released,
         id: Uuid::new_v4(),
-        marks: store.marks().unwrap_or_default(),
+        marks: Some(store.marks().unwrap_or_default()),
     };
     // Without the lock, which somebody may keep. Only a whole file ever gets its place.
     let new = store.dir().join(format!("{file}.{}.new", answer.id));
@@ -337,11 +337,10 @@ fn find(store: &Store, fits: impl Fn(&Answer) -> bool) -> Option<Answer> {
 pub fn released(store: &Store, take: u64) -> Option<bool> {
     let answer = find(store, |answer| answer.take == take)?;
     // Takes by a mark only add to the number, but each mark is unique too.
-    let is_its = || {
-        is_unique(take)
-            || answer.marks.are_there() && store.marks().is_ok_and(|now| now == answer.marks)
+    let is_its = |marks: Marks| {
+        is_unique(take) || marks.are_there() && store.marks().is_ok_and(|now| now == marks)
     };
-    Some(answer.released && is_its() && !may_be_held(store.dir()))
+    Some(answer.released && answer.marks.is_some_and(is_its) && !may_be_held(store.dir()))
 }
 
 /// Whether the answer to this take was that something may still be held down. Unlike
@@ -589,7 +588,14 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
         } else {
             false
         };
-        let is_new = |a: &Answer| a.take >= take.count && !take.earlier.contains(&a.id);
+        // The owner may have taken control again, also with an older version, and then only
+        // the latest take gets an answer. Any other higher number may be from before the
+        // state started over.
+        let is_latest = |a: &Answer| store.read().is_ok_and(|state| state.takes() == a.take);
+        let is_new = |a: &Answer| {
+            !take.earlier.contains(&a.id)
+                && (a.take == take.count || a.take > take.count && is_latest(a))
+        };
         match find(store, is_new) {
             Some(answer) => {
                 return if answer.released {

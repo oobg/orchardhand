@@ -191,7 +191,7 @@ async fn relay(setup: &Setup, dir: &Path, case: &str) -> ExitCode {
             panic!()
         };
         let seen = if case == "fresh" {
-            crate::serve::state::Store::open(&dir)
+            crate::serve::state::Store::open(dir)
                 .unwrap()
                 .read()
                 .unwrap()

@@ -236,12 +236,81 @@ fn earlier_version(store: &Store, take: u64) {
     std::fs::write(store.dir().join("handover.json"), answer.to_string()).unwrap();
 }
 
+/// Puts a number into the settings.
+fn number(store: &Store, take: u64) {
+    let file = store.dir().join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    (state["paused"], state["pauses"]) = (false.into(), take.into());
+    std::fs::write(file, state.to_string()).unwrap();
+}
+
 #[test]
-fn a_number_from_an_earlier_version_is_never_confirmed_on_the_page() {
+fn the_owner_can_take_control_whatever_the_last_number_was() {
+    let dir = folder();
+    let store = Store::open(&dir).unwrap();
+    let rules = crate::cli::rules::Rules::in_folder(dir.clone());
+    let end = u64::MAX;
+    for last in [0, 1, 1 << 62, 1 << 63, end - 2048, end - 1023, end - 1, end] {
+        number(&store, last);
+        let count = handover::take(&store).unwrap().count;
+        assert!(count != last && count != 0);
+        assert_eq!(rules.takes().unwrap(), (count, true));
+        handover::answer(&store, count, true);
+        assert_eq!(handover::released(&store, count), Some(true), "{last}");
+
+        // The same while the settings cannot be changed.
+        number(&store, last);
+        let lock = store.lock(true).unwrap();
+        let mut before = last;
+        for _ in 0..2 {
+            let take = handover::take(&store).unwrap();
+            assert!(take.trouble.is_some() && take.count != 0 && take.count != before);
+            assert_eq!(rules.takes().unwrap(), (take.count, true));
+            before = take.count;
+        }
+        drop(lock);
+        assert!(handover::give(&store).unwrap());
+        assert_eq!(rules.takes().unwrap(), (before, false));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn takes_from_the_same_settings_get_different_numbers() {
+    let dir = folder();
+    let state = Store::open(&dir).unwrap().read().unwrap();
+    let numbers: std::collections::BTreeSet<u64> =
+        (0..4096).map(|_| state.clone().take().0).collect();
+    assert_eq!(numbers.len(), 4096);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_command_accepts_a_higher_number_only_for_the_latest_take() {
+    let dir = folder();
+    let store = Store::open(&dir).unwrap();
+    let _serving = handover::serve(&store).unwrap();
+    let first = handover::take(&store).unwrap();
+    let wait = |take| handover::wait(&store, take, Duration::from_millis(200));
+    for more in [1, 1024, 1 << 40] {
+        handover::answer(&store, first.count + more, true);
+        assert_eq!(wait(&first), LetGo::NoAnswer, "{more}");
+        assert_eq!(handover::released(&store, first.count), None);
+    }
+    // The owner takes it again before the first take has an answer.
+    let second = handover::take(&store).unwrap();
+    handover::answer(&store, second.count, true);
+    assert_eq!(wait(&first), LetGo::Released);
+    assert_eq!(wait(&second), LetGo::Released);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_count_from_an_earlier_version_is_not_confirmed_on_the_page() {
     let dir = folder();
     let store = Store::open(&dir).unwrap();
     let number = handover::take(&store).unwrap().count;
-    for take in [1, 2, 1024, number + 1] {
+    for take in [1, 2, 1024, number + 1, number + 1024] {
         earlier_version(&store, take);
         assert_eq!(store.read().unwrap().takes(), take);
         assert_eq!(handover::released(&store, take), Some(false), "{take}");
