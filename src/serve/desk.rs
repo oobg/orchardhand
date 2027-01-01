@@ -1765,7 +1765,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 let is_kept_out =
                     |apps: Vec<_>| check_kept_out(&apps, keep_out.borrow().as_deref());
                 if let Err(why) = access.protected().and_then(is_kept_out) {
-                    break why;
+                    // The list may have changed since check_protected above.
+                    break about_the_one_in_use(&*access, &apps.borrow(), why);
                 }
                 sleep(WATCH).await;
             }
