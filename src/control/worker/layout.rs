@@ -32,6 +32,7 @@ pub(super) struct Contact {
     pub(super) live: bool,
     pub(super) isolated: bool,
     pub(super) stationary_since: Option<Instant>,
+    pub(super) confirmed: Option<Instant>,
 }
 
 impl Layout {
@@ -416,15 +417,11 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Layout(SkipReason::Monitor));
             return Ok(());
         };
-        match self.calculator_layout_frame(None) {
-            Ok(current) if current == frame && tree.front.as_ref() == Some(&view.front) => {}
-            other => {
-                self.skip(CalculatorSkip::Frame(
-                    other.err().unwrap_or(VideoSkip::Mismatch),
-                ));
-                return Err(Reason::ScreenMoved);
-            }
+        if tree.front.as_ref() != Some(&view.front) {
+            self.skip(CalculatorSkip::Frame(VideoSkip::Mismatch));
+            return Err(Reason::ScreenMoved);
         }
+        self.await_launch_picture(frame, &video).await?;
         let Some(version) = version else {
             self.skip(CalculatorSkip::Layout(SkipReason::Version));
             return Ok(());
@@ -739,6 +736,7 @@ impl<C: Connect> Worker<C> {
             live: old.surface,
             isolated: stationary,
             stationary_since: stationary.then_some(selected),
+            confirmed: None,
         });
         let cache = &mut self.reader.state.layouts;
         cache.known = Some(old);
@@ -764,7 +762,58 @@ impl<C: Connect> Worker<C> {
             let way = self.orientation_now().await;
             self.pin_direction(way)?;
         }
-        self.ask_for(expect).await
+        self.ask_for(expect).await?;
+        let cache = &self.reader.state.layouts;
+        if let Some(video) = cache.learning.clone() {
+            let frame = cache.known.as_ref().ok_or(Reason::Interrupted)?.frame;
+            if self.await_launch_picture(frame, &Some(video)).await? {
+                // Recheck both after waiting, even if the listener and
+                // pixels would otherwise allow a silent switch or turn.
+                let way = self.orientation_now().await;
+                self.pin_direction(way)?;
+                self.ask_for(expect).await?;
+            }
+        }
+        Ok(())
+    }
+
+    // Reconciliation can outlast the freshness of the last decoded picture.
+    // Wait only while that exact picture remains available. A gap, different
+    // pixel, stream or generation spends the request, even if it recovers.
+    async fn await_launch_picture(
+        &mut self,
+        frame: seen::FrameMark,
+        video: &Option<(Scene, Changes)>,
+    ) -> Result<bool, Reason> {
+        let until = self.deadline.min(Instant::now() + seen::PAD_QUIET);
+        let mut waited = false;
+        loop {
+            self.check_prepared_view()?;
+            if !self.same_video(None, video) {
+                return Err(Reason::ScreenMoved);
+            }
+            match self.calculator_layout_frame(None) {
+                Ok(now) if now == frame => return Ok(waited),
+                Err(VideoSkip::StaleAge) if Instant::now() < until => (),
+                other => {
+                    self.skip(CalculatorSkip::Frame(
+                        other.err().unwrap_or(VideoSkip::Mismatch),
+                    ));
+                    return Err(Reason::ScreenMoved);
+                }
+            }
+            if self
+                .device
+                .as_ref()
+                .and_then(|device| seen::mark(device.tap_frame()))
+                != Some(frame)
+            {
+                return Err(Reason::ScreenMoved);
+            }
+            waited = true;
+            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                .await?;
+        }
     }
 
     // The permission callback can block while both streams lag behind the
@@ -825,7 +874,7 @@ impl<C: Connect> Worker<C> {
             // heartbeat and unchanged pixels can both survive a silent
             // switch. Overlap a post-permission process query with rotation
             // unless an independent local surface already names the app.
-            let independent = isolated || stationary.is_some() && self.stationary_mark().is_some();
+            let independent = isolated || stationary.is_some() && self.contact_mark().is_some();
             let question = (independent && !live)
                 .then(|| self.question())
                 .transpose()?;
@@ -871,7 +920,7 @@ impl<C: Connect> Worker<C> {
         after: Instant,
         frame: seen::FrameMark,
     ) -> bool {
-        self.stationary_mark() == Some(frame)
+        self.contact_mark() == Some(frame)
             || self.dated_result(began, after) && self.result_frame() == Some(frame)
     }
 

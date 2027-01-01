@@ -171,6 +171,7 @@ impl Button {
             live: bounds == ResultBounds::Reported,
             isolated: self.clear_only,
             stationary_since: self.stationary.then_some(self.screen.began),
+            confirmed: None,
         })
     }
 }
@@ -650,7 +651,7 @@ impl<C: Connect> Worker<C> {
             return button.result_clear().is_some()
                 && self.current_since(&button.screen, None)
                 && (self
-                    .stationary_mark()
+                    .contact_mark()
                     .is_some_and(|mark| Some(mark) == button.screen.frame)
                     || self.same_video(Some(button.screen.began), &button.screen.video));
         }

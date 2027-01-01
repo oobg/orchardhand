@@ -4727,6 +4727,11 @@ impl<C: Connect> Worker<C> {
                         }
                         contact.live = true;
                     }
+                    if contact.stationary_since.is_some()
+                        && self.stationary_mark() == Some(contact.frame)
+                    {
+                        contact.confirmed = Some(Instant::now());
+                    }
                     self.keypad_contact = Some(contact);
                     // Confirm again after permission, including a direct
                     // orientation request if there is no local display feed.
