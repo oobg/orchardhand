@@ -4066,3 +4066,246 @@ async fn device561_quiet_detector_cannot_hide_motion_or_a_button_at_the_bottom()
         assert!(!trace.iter().any(|c| c.call == "read element identifier"));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn device562_fragment_at_the_end_of_the_launch_scan() {
+    let store = temporary();
+    let file = store.dir().join("fixed-layout.json");
+    for cold in [true, false] {
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        let began = Instant::now();
+        if cold {
+            let device = phone.clone();
+            phone.after_reading(move || {
+                tokio::spawn(async move {
+                    // Race the closing list and direction check (370 ms).
+                    sleep(360 * MS).await;
+                    let start = Instant::now();
+                    {
+                        let mut state = device.state();
+                        state.decoding_until = Some(start + 70 * MS);
+                        state.pending_marker = Some(start);
+                        state.frozen_frame = Some(start);
+                        state.pulsing = true;
+                    }
+                    sleep(450 * MS).await;
+                    let mut state = device.state();
+                    state.frozen_frame = None;
+                    state.pulsing = false;
+                    state.pending_marker = None;
+                });
+            });
+        }
+        let report = control.taps_with_result(open_sum()).await;
+        let trace = calls.since(began);
+        assert_eq!(report.done.len(), 11, "{:?} {trace:?}", report.stopped);
+        assert_eq!(calls.skips().video_skip, None);
+        assert_eq!(
+            phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down "))
+                .count(),
+            10
+        );
+        let first = trace.iter().find(|c| c.call == "touch").unwrap();
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|c| c.call == "read elements" && c.at_ms < first.at_ms)
+                .count(),
+            usize::from(cold)
+        );
+        if cold {
+            assert_eq!(first.at_ms, 2620);
+        } else {
+            assert!(first.at_ms < 1000);
+        }
+        eprintln!("cold={cold} first contact {} ms", first.at_ms);
+        assert!(file.is_file());
+        check_result_and_clears(&phone, &control, &calls, true).await;
+        assert!(file.is_file());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device562_late_mark_at_launch_permission() {
+    for case in [
+        "same",
+        "no report",
+        "revoked",
+        "stalled",
+        "too late",
+        "superseded",
+        "unmarked",
+        "pixel",
+        "generation",
+        "turn",
+        "switch",
+        "touch",
+        "video",
+        "lost",
+    ] {
+        late_permission_frame(case).await;
+    }
+}
+
+async fn late_permission_frame(case: &'static str) {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    let device = phone.clone();
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let control = control.asking_first(move || {
+        if device.state().front == Front::App(CALCULATOR.into())
+            && !once.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            // The first two replies take 370 ms. The previous picture
+            // is still visible when the 150 ms wait expires at 520 ms.
+            device.state().frozen_frame = Some(Instant::now());
+            let device = device.clone();
+            tokio::spawn(async move {
+                sleep(470 * MS).await;
+                let came = Instant::now();
+                if case != "no report" {
+                    device.state().pending_marker = Some(came);
+                }
+                sleep(if case == "too late" {
+                    151 * MS
+                } else {
+                    80 * MS
+                })
+                .await;
+                let mut picture = device.tap_frame();
+                let mut state = device.state();
+                state.frozen_frame = Some(came);
+                state.pulsing = true;
+                match case {
+                    "same" | "no report" | "too late" => (),
+                    "revoked" => state.pending_marker = None,
+                    "stalled" => state.decoding_until = Some(came + 200 * MS),
+                    "superseded" => {
+                        state.pending_marker = Some(Instant::now());
+                        state.frozen_frame = state.pending_marker;
+                    }
+                    "unmarked" => state.pulsing = false,
+                    "pixel" => state.keypad = Some(255),
+                    "generation" => {
+                        let crate::control::TapFrame::Current { generation, .. } = &mut picture
+                        else {
+                            panic!()
+                        };
+                        *generation += 1;
+                        state.burst = Some(Ok(picture));
+                    }
+                    "turn" => {
+                        state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                    }
+                    "switch" => {
+                        state.listener_front = Some(state.front.clone());
+                        state.front = Front::App("other.calculator".into());
+                    }
+                    "touch" => state.log.changed(true),
+                    "video" => state.without_changes = true,
+                    "lost" => state.list_faults.push_back(Fault::Lost("test".into())),
+                    _ => unreachable!(),
+                }
+            });
+        }
+        Ok(())
+    });
+    let began = Instant::now();
+    let report = control.taps_with_result(open_sum()).await;
+    let trace = calls.since(began);
+    let first = trace.iter().find(|c| c.call == "touch");
+    if case == "same" {
+        assert_eq!(report.done.len(), 11, "{:?}", report.stopped);
+        // A second orientation and foreground check must follow completion.
+        assert_eq!(first.unwrap().at_ms, 2190 + 550 + 370);
+        assert_eq!(calls.skips().video_skip, None);
+    } else {
+        assert!(report.stopped.is_some(), "{case}");
+        assert!(first.is_none(), "{case}");
+        assert!(!store.dir().join("fixed-layout.json").exists(), "{case}");
+        if case == "no report" {
+            assert_eq!(began.elapsed(), 2710 * MS);
+            assert_eq!(
+                calls.skips().video_skip,
+                Some(crate::control::VideoSkip::StaleAge)
+            );
+            assert_eq!(
+                calls.skips().taps_stop,
+                Some(crate::control::TapsStop::Permit)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn device562_launch_requires_exact_rtcp_packet_counts() {
+    use crate::control::{VideoSkip, iphone::Reel};
+
+    for header in [0, 12] {
+        for packets in [14, 15, 16] {
+            // Five packets per second, reported as 5, 10, then 14/15/16.
+            // The octet total is always exact in the selected convention.
+            let (picture, skip) = Reel::launch_report(header, packets).await;
+            tokio::time::pause();
+            let store = temporary();
+            let (phone, control, calls) = setup(store.dir());
+            dual_trait_pad(&phone);
+            phone.state().burst = Some(Ok(picture));
+            let device = phone.clone();
+            let once = std::sync::Once::new();
+            let control = control.asking_first(move || {
+                if device.state().front == Front::App(CALCULATOR.into()) {
+                    once.call_once(|| {
+                        device.state().frozen_frame = Some(Instant::now());
+                        let device = device.clone();
+                        tokio::spawn(async move {
+                            sleep(470 * MS).await;
+                            let came = Instant::now();
+                            if let Some(reason) = skip {
+                                device.state().burst = Some(Err(reason));
+                                return;
+                            }
+                            device.state().pending_marker = Some(came);
+                            sleep(80 * MS).await;
+                            let mut state = device.state();
+                            state.frozen_frame = Some(came);
+                            state.pulsing = true;
+                        });
+                    });
+                }
+                Ok(())
+            });
+            let began = Instant::now();
+            let report = control.taps_with_result(open_sum()).await;
+            let trace = calls.since(began);
+            let first = trace.iter().find(|c| c.call == "touch").map(|c| c.at_ms);
+            let downs = phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down "))
+                .count();
+            let saved = store.dir().join("fixed-layout.json").is_file();
+            eprintln!(
+                "header={header} packets={packets} {skip:?} {first:?} downs={downs} saved={saved}"
+            );
+            if packets == 15 {
+                assert_eq!((skip, first, downs, saved), (None, Some(3110), 10, true));
+                assert_eq!(report.done.len(), 11);
+            } else {
+                assert_eq!(
+                    (skip, first, downs, saved),
+                    (Some(VideoSkip::RtcpPackets), None, 0, false),
+                    "header={header} packets={packets}"
+                );
+                assert!(report.stopped.is_some());
+                assert_eq!(calls.skips().video_skip, skip);
+            }
+            tokio::time::resume();
+        }
+    }
+}

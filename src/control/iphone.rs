@@ -1587,6 +1587,12 @@ impl Device for IPhone {
         self.stream.as_ref()?.video_span()
     }
 
+    fn launch_frame_start(&self) -> Option<Instant> {
+        let stream = self.stream.as_ref()?;
+        let began = stream.reception.borrow().launch_frame_start?;
+        (stream.is_live() && !self.film.is_paused()).then_some(began)
+    }
+
     fn video_skip(&self) -> super::VideoSkip {
         use super::VideoSkip;
         let Some(stream) = &self.stream else {
@@ -1758,6 +1764,7 @@ struct Reception {
     // Grace from opening the stream, renewed only by actual video RTP.
     video_packet: Instant,
     marked: Option<Instant>,
+    launch_frame_start: Option<Instant>,
     video: Option<(Instant, Instant)>,
     dated: Option<(Instant, Instant)>,
 }
@@ -1785,6 +1792,7 @@ impl LiveStream {
             skip: Some(crate::control::VideoSkip::NoPackets),
             video_packet: Instant::now(),
             marked: None,
+            launch_frame_start: None,
             video: None,
             dated: None,
         }));
@@ -1842,6 +1850,7 @@ impl LiveStream {
                 }
                 reception.skip = reel.skip;
                 reception.marked = reel.stationary();
+                reception.launch_frame_start = reel.launch_frame_start();
                 reception.video = motion.video_span;
                 reception.dated = reel.dated;
                 seen.send_replace(reception);

@@ -361,6 +361,10 @@ impl<D: Device> Device for Measured<D> {
         self.inner.unplug_keys().await
     }
 
+    fn launch_frame_start(&self) -> Option<tokio::time::Instant> {
+        self.inner.launch_frame_start()
+    }
+
     fn video_skip(&self) -> VideoSkip {
         self.inner.video_skip()
     }

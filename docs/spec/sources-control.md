@@ -587,6 +587,19 @@ match across selection and permission. Later launches on that connection also co
 the in-memory frame. A launch animation that outlasts the minimum hold gets up to one more
 second to settle before the worker pins the first AX layout.
 
+During the first AX scan and the subsequent permission check, a fragmented HEVC picture
+can temporarily hide the decoder. A marker can also reach the packet reader while the decoder
+still shows the previous picture. If the original 150 ms wait ends with that picture still stale,
+or assembly hides it, the worker can finish one access unit already in flight. This requires a
+confirmed sender clock, an established RTCP byte counting convention and no packet gap.
+Between sender reports, both packet and byte counts must match the distinct RTP packets
+received. A mismatch in either direction immediately invalidates the picture and the pending
+wait, even if the decoder already published the picture. The first packet fixes the deadline
+at 150 ms from receipt, within the batch deadline. A later unit cannot renew it.
+The worker requires the exact marked time, decoder generation, app pixels, scene and
+monitored view. A wait during permission also requires fresh direction and foreground replies
+before contact. This path never requests a key frame or retries a tap.
+
 On iPhone, these checks bind the learned points to the same display without querying AX for the
 logical bounds. This assumes the point scale stays fixed at the same video size and direction.
 A device offering separate live bounds must still report the learned size in points. Losing that
