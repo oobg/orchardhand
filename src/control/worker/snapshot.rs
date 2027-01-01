@@ -935,7 +935,10 @@ impl<C: Connect> Worker<C> {
         let Some(device) = self.device.as_ref() else {
             return false;
         };
+        // Without current logical bounds, fall back to a new AX comparison
+        // before permission. After permission the timeout is final.
         selected.elapsed() >= Duration::from_millis(60)
+            && device.input_surface().is_some()
             && device.launch_frame_start().is_none()
             && matches!(device.tap_frame(), crate::control::TapFrame::Current { came, .. }
                 if came.elapsed() < seen::PAD_QUIET && !device.stationary_frame(came))

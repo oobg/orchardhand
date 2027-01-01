@@ -3261,7 +3261,7 @@ impl<C: Connect> Worker<C> {
         let result = tokio::select! {
             biased;
             () = over => return Err(self.why(Reason::Interrupted)),
-            result = timeout(wait, question) => result,
+            result = self.watch_clear(timeout(wait, question)) => result?,
         };
         let Ok(result) = result else {
             return Ok(None);
@@ -4727,7 +4727,6 @@ impl<C: Connect> Worker<C> {
                     && button.map_clear(Instant::now()).is_some();
                 let expected = expect.clone().unwrap_or_else(|| Expect::App(app.clone()));
                 let target = button.id.clone();
-                let mut required_surface = false;
                 for retry in [false, true] {
                     let button = previous.as_mut().ok_or(Reason::Interrupted)?;
                     if retry {
@@ -4759,7 +4758,9 @@ impl<C: Connect> Worker<C> {
                     let way = self.pin_direction(button.screen.tree.screen.orientation)?;
                     let clear = if allow_clear {
                         let mut contact = button.map_clear(selected).ok_or(Reason::Interrupted)?;
-                        contact.live |= required_surface;
+                        // An identical picture cannot attest to logical bounds
+                        // or a silent switch after the direct app sample.
+                        contact.live |= retry;
                         Some(contact)
                     } else {
                         None
@@ -4796,14 +4797,12 @@ impl<C: Connect> Worker<C> {
                     if !retry
                         && !self.touched
                         && matches!(report, Err(Reason::Interrupted))
-                        && self
-                            .keypad_contact
-                            .as_ref()
-                            .is_some_and(|c| c.clear && c.timed_out && c.stationary_since.is_none())
+                        && self.keypad_contact.as_ref().is_some_and(|c| {
+                            c.clear && c.live && c.timed_out && c.stationary_since.is_none()
+                        })
                     {
                         // No contact began. Discard all permission evidence,
                         // including the earlier frame and its deadline.
-                        required_surface = self.keypad_contact.as_ref().is_some_and(|c| c.live);
                         previous = self.button.take();
                         self.keypad_contact = None;
                         continue;

@@ -1124,6 +1124,29 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    // Both the direction and the process reply can outlast a transient
+    // redraw. Keep the original checks active while either is outstanding.
+    pub(super) async fn watch_clear<T>(
+        &mut self,
+        reply: impl Future<Output = T>,
+    ) -> Result<T, Reason> {
+        if self.touched || !self.keypad_contact.as_ref().is_some_and(|c| c.clear) {
+            return Ok(reply.await);
+        }
+        tokio::pin!(reply);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut reply => return Ok(result),
+                () = sleep(NOTICE) => {
+                    self.go_on()?;
+                    self.check_prepared_view()?;
+                    self.check_layout_surface()?;
+                }
+            }
+        }
+    }
+
     // The permission callback can block while both streams lag behind the
     // foreground. A frame already in flight when it returned is not proof.
     // A delayed first poll renews permission and must pass this gate again.
@@ -1185,7 +1208,8 @@ impl<C: Connect> Worker<C> {
                 && (Instant::now() >= until || assembling)
             {
                 *why = PermitWhy::IncompleteFrame;
-                if let Some(contact) = self.settle_selected_clear(until, why).await? {
+                if let Some(mut contact) = self.settle_selected_clear(until, why).await? {
+                    contact.live |= live;
                     stationary = contact.stationary_since;
                     until = contact.until;
                     self.keypad_contact = Some(contact);
@@ -1256,6 +1280,9 @@ impl<C: Connect> Worker<C> {
             loop {
                 *why = PermitWhy::RepeatPoll;
                 self.check_prepared_view()?;
+                if clear {
+                    self.check_layout_surface()?;
+                }
                 if self
                     .news()
                     .is_some_and(|h| h.asked > after && is_expected(&h.front, expect))

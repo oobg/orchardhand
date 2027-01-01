@@ -2845,19 +2845,46 @@ fn open_sum() -> Batch {
 }
 
 #[tokio::test(start_paused = true)]
-async fn idle_refresh_in_another_app_preserves_the_saved_calculator_pad() {
-    let store = temporary();
-    let (phone, control, calls) = setup(store.dir());
-    run(&control, &calls, true).await;
-    let path = store.dir().join("fixed-layout.json");
-    let saved = fs::read(&path).unwrap();
-    let mut other = keyboard();
-    other.app_name = Some("Other".into());
-    other.size = Some((428., 866.));
-    phone.show(Front::App("com.example.other".into()));
-    phone.shows(other);
-    sleep(Duration::from_secs(3)).await;
-    assert_eq!(fs::read(path).unwrap(), saved);
+async fn idle_refresh_only_preserves_the_saved_pad_for_an_agreed_other_app() {
+    for case in ["other", "conflict", "lock", "resize"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        run(&control, &calls, true).await;
+        let path = store.dir().join("fixed-layout.json");
+        let saved = fs::read(&path).unwrap();
+        if case == "resize" {
+            phone.state().tree.as_mut().unwrap().size = Some((428., 866.));
+        } else {
+            let mut other = keyboard();
+            other.app_name = Some("Other".into());
+            other.size = Some((428., 866.));
+            let app = Front::App("com.example.other".into());
+            phone.show(app.clone());
+            phone.shows(other);
+            if case != "other" {
+                phone.state().listener_front = Some(app);
+                phone.show(if case == "lock" {
+                    Front::Locked
+                } else {
+                    Front::App("com.example.third".into())
+                });
+            }
+        }
+        calls.clear();
+        let began = Instant::now();
+        sleep(Duration::from_secs(3)).await;
+        if case != "resize" {
+            assert!(
+                calls.since(began).iter().any(|c| c.call == "app in front"),
+                "{case}"
+            );
+        }
+        if case == "other" {
+            assert_eq!(fs::read(path).unwrap(), saved);
+        } else {
+            assert!(!path.exists(), "{case}");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -3557,6 +3584,38 @@ async fn device560_clear_waits_for_an_in_flight_picture_at_lock_check() {
     }
 }
 
+async fn dynamic_result(
+    dir: &Path,
+    native: bool,
+    single: bool,
+) -> (Fake, Control, Calls, Read, Instant) {
+    let (phone, control, calls) = setup(dir);
+    dual_trait_pad(&phone);
+    {
+        let mut state = phone.state();
+        state.no_surface = native;
+        state.list_faults.clear();
+        if !single {
+            let tree = state.tree.as_mut().unwrap();
+            tree.has_ids = true;
+            tree.elements.last_mut().unwrap().handle = None;
+        }
+    }
+    assert_eq!(control.taps_with_result(open_sum()).await.done.len(), 11);
+    let how = read_result(&phone, &control, &calls, single).await;
+    calls.clear();
+    let began = Instant::now();
+    {
+        let mut state = phone.state();
+        state.actions.clear();
+        state.reel = None;
+        state.pulsing = false;
+        state.pending_marker = None;
+        state.frozen_frame = Some(began);
+    }
+    (phone, control, calls, how, began)
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_late_dynamic_clear_reselects_once_with_new_permission_and_direct_checks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3570,22 +3629,7 @@ async fn a_late_dynamic_clear_reselects_once_with_new_permission_and_direct_chec
         (40, "stalled"),
     ] {
         let store = temporary();
-        let (phone, control, calls) = setup(store.dir());
-        dual_trait_pad(&phone);
-        phone.state().no_surface = true;
-        phone.state().list_faults.clear();
-        assert_eq!(control.taps_with_result(open_sum()).await.done.len(), 11);
-        let how = read_result(&phone, &control, &calls, true).await;
-        calls.clear();
-        let began = Instant::now();
-        {
-            let mut state = phone.state();
-            state.actions.clear();
-            state.reel = None;
-            state.pulsing = false;
-            state.pending_marker = None;
-            state.frozen_frame = Some(began);
-        }
+        let (phone, control, calls, how, began) = dynamic_result(store.dir(), false, true).await;
         let permits = std::sync::Arc::new(AtomicUsize::new(0));
         let count = permits.clone();
         let device = phone.clone();
@@ -3650,6 +3694,131 @@ async fn a_late_dynamic_clear_reselects_once_with_new_permission_and_direct_chec
                 (Outcome::NotSent, 0),
                 "{case} {trace:?}"
             );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_clear_permission_requires_independent_bounds_through_dispatch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for native in [true, false] {
+        for single in [true, false] {
+            for case in ["same", "resize", "switch", "lock", "turn", "lost"] {
+                let store = temporary();
+                let (phone, control, calls, how, began) =
+                    dynamic_result(store.dir(), native, single).await;
+                let permits = Arc::new(AtomicUsize::new(0));
+                let count = permits.clone();
+                let device = phone.clone();
+                let control = control.asking_first(move || {
+                    if count.fetch_add(1, Ordering::Relaxed) == 1 && case == "resize" {
+                        device.state().tree.as_mut().unwrap().size = Some((428., 866.));
+                    }
+                    Ok(())
+                });
+                let video = async {
+                    for i in 1..=10 {
+                        sleep(40 * MS).await;
+                        let mut state = phone.state();
+                        state.frozen_frame = Some(Instant::now());
+                        // The foreground list took its sample at 205 ms.
+                        if i == 6 {
+                            match case {
+                                "turn" => {
+                                    state.tree.as_mut().unwrap().orientation =
+                                        Some(Orientation::UpsideDown)
+                                }
+                                "lost" => state.no_surface = true,
+                                "switch" | "lock" => {
+                                    state.listener_front = Some(state.front.clone());
+                                    state.front = if case == "lock" {
+                                        Front::Locked
+                                    } else {
+                                        Front::App("com.example.bank".into())
+                                    };
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                };
+                let (done, ()) = tokio::join!(clear_once(&control, how), video);
+                let trace = calls.since(began);
+                assert_eq!(
+                    permits.load(Ordering::Relaxed),
+                    if native { 1 } else { 2 },
+                    "{case} {trace:?}"
+                );
+                let downs = phone
+                    .actions()
+                    .iter()
+                    .filter(|a| a.starts_with("down"))
+                    .count();
+                if !native && case == "same" {
+                    assert_eq!((done.outcome, downs), (Outcome::Sent, 1), "{trace:?}");
+                } else {
+                    assert_eq!(
+                        (done.outcome, downs),
+                        (Outcome::NotSent, 0),
+                        "{case} {native} {single} {trace:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reverted_change_while_waiting_for_clear_still_vetoes_the_contact() {
+    // Exercise the original native timeout, a live retry and an ordinary
+    // native first selection that waits for both orientation and process.
+    for (native, period) in [(true, 40), (false, 40), (true, 20)] {
+        for single in [true, false] {
+            for begin in [50, 70, 100, 140, 200, 250] {
+                for case in ["pixel", "stream", "epoch"] {
+                    let store = temporary();
+                    let (phone, control, calls, how, began) =
+                        dynamic_result(store.dir(), native, single).await;
+                    let video = async {
+                        for t in (10..=400).step_by(10) {
+                            sleep(10 * MS).await;
+                            let mut state = phone.state();
+                            if t % period == 0 {
+                                state.frozen_frame = Some(Instant::now());
+                            }
+                            if t == begin || t == begin + 40 {
+                                match case {
+                                    "pixel" => {
+                                        state.keypad = Some(if t == begin { 222 } else { 0 })
+                                    }
+                                    "stream" => state.without_changes = t == begin,
+                                    _ if t == begin => state.log.changed(false),
+                                    _ => state.log.reconciled(),
+                                }
+                            }
+                        }
+                    };
+                    let (done, ()) = tokio::join!(clear_once(&control, how), video);
+                    let trace = calls.since(began);
+                    let downs = phone
+                        .actions()
+                        .iter()
+                        .filter(|a| a.starts_with("down"))
+                        .count();
+                    assert_eq!(
+                        (done.outcome, downs),
+                        (Outcome::NotSent, 0),
+                        "{case} {begin} {native} {single} {period} {trace:?}"
+                    );
+                    if period == 20 && begin >= 100 {
+                        assert!(
+                            trace.iter().any(|c| c.call == "ask orientation"),
+                            "{trace:?}"
+                        );
+                        assert!(trace.iter().any(|c| c.call == "app in front"), "{trace:?}");
+                    }
+                }
+            }
         }
     }
 }

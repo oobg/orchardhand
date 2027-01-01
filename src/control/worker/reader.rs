@@ -587,6 +587,9 @@ impl<C: Connect> Worker<C> {
                         return None;
                     }
                     if actual != view.front {
+                        // An allowed app can still contradict the monitor.
+                        // Its stale revision cannot vouch for a saved pad.
+                        self.discard_screen();
                         return None;
                     }
                 }
