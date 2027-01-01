@@ -479,23 +479,25 @@ fn has_control(dir: &Path) -> Option<bool> {
 }
 
 fn has_control_after(dir: &Path, mut pause: impl FnMut()) -> Option<bool> {
-    let look = || {
-        let is_marked = Marks::read(dir).ok()?.are_there();
-        let state = match fs::read(dir.join(STATE)) {
-            Ok(data) => serde_json::from_slice(&data).ok()?,
+    let look = || -> io::Result<bool> {
+        let is_marked = Marks::read(dir)?.are_there();
+        let read = fs::read(dir.join(STATE)).or_else(|e| Store::check_missing(dir, e));
+        let state = match read {
+            Ok(data) => serde_json::from_slice(&data)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
-            Err(_) => return None,
+            Err(e) => return Err(e),
         };
-        Some(is_marked || state.is_taken())
+        Ok(is_marked || state.is_taken())
     };
     for _ in 1..LOOKS {
-        let known = look();
-        if known.is_some() {
-            return known;
+        match look() {
+            Ok(known) => return Some(known),
+            // The shared lock has already waited for the save.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return None,
+            Err(_) => pause(),
         }
-        pause();
     }
-    look()
+    look().ok()
 }
 
 /// Whether nobody can send an input because it cannot be read who has control.

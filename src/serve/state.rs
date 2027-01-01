@@ -1500,6 +1500,9 @@ impl Store {
     pub fn whole(&self, name: &str) -> io::Result<Vec<u8>> {
         let file = self.dir.join(name);
         fs::read(&file).or_else(|e| {
+            if name == STATE && e.kind() == io::ErrorKind::NotFound {
+                return Self::check_missing(&self.dir, e);
+            }
             // Only on Windows does a file that is being replaced look unreadable.
             if cfg!(unix) || e.kind() == io::ErrorKind::NotFound {
                 return Err(e);
@@ -1509,6 +1512,22 @@ impl Store {
             let _lock = self.lock_within(false, REPLACING);
             fs::read(&file)
         })
+    }
+
+    /// Windows can report NotFound during rename. A writer must already have
+    /// created the lock file. Confirm the state is missing while no one can replace it.
+    pub(crate) fn check_missing(dir: &Path, error: io::Error) -> io::Result<Vec<u8>> {
+        if !cfg!(windows)
+            || error.kind() != io::ErrorKind::NotFound
+            || !dir.join("lock").try_exists()?
+        {
+            return Err(error);
+        }
+        let store = Self::unchecked(dir);
+        let lock = store
+            .lock_within(false, REPLACING)
+            .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+        store.whole_locked(&lock, STATE)
     }
 
     /// The same for whoever holds the lock.
@@ -1669,6 +1688,8 @@ impl Store {
                         Ok(()) => return Ok(file),
                         Err(fs::TryLockError::Error(e)) => return Err(e),
                         Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                            #[cfg(all(windows, test))]
+                            tests::finish_save();
                             std::thread::sleep(Duration::from_millis(2));
                         }
                         Err(fs::TryLockError::WouldBlock) => {
@@ -1700,6 +1721,9 @@ impl Store {
                       apps. Run `ohand take` first, or agents can use the iPhone after that";
         let data = data.map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => broken("read the state", &e),
+            io::ErrorKind::WouldBlock => Error::Invalid(
+                "cannot read the state while it is being saved. Try again shortly.".into(),
+            ),
             _ => Error::Invalid(format!(
                 "cannot read {file}: {e}. Everything is refused until you make it a file that \
                  you can read, or {delete}"
@@ -1794,6 +1818,41 @@ mod tests {
         let state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
         assert!(state.is_protected(SETTINGS) && state.may_open("com.apple.preferences"));
         assert!(!state.may_open("com.apple.Passwords"));
+    }
+
+    #[cfg(windows)]
+    thread_local! {
+        static SAVING: std::cell::Cell<Option<(PathBuf, fs::File)>> = const { std::cell::Cell::new(None) };
+    }
+
+    // Finish the save only once this reader has encountered the writer's lock.
+    #[cfg(windows)]
+    pub(super) fn finish_save() {
+        if let Some((file, lock)) = SAVING.take() {
+            fs::rename(file.with_extension("saving"), file).unwrap();
+            drop(lock);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_saved_state_during_a_change() {
+        let store = temporary();
+        let take = store.update(|s| s.take().0).unwrap();
+        let begin = || {
+            let lock = store.lock(true).unwrap();
+            let file = store.file();
+            fs::rename(&file, file.with_extension("saving")).unwrap();
+            SAVING.set(Some((file, lock)));
+        };
+        let rules = crate::cli::rules::Rules::in_folder(store.dir().to_owned());
+        begin();
+        assert_eq!(rules.takes().unwrap(), (take, true));
+        begin();
+        assert_eq!(store.read().unwrap().takes(), take);
+        begin();
+        let why = handover::not_taken(store.dir(), &Error::Invalid("test".into()));
+        assert!(why.to_string().contains("you had control already"), "{why}");
     }
 
     #[test]
@@ -2212,12 +2271,41 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_state_is_checked_under_the_lock() {
+        let store = temporary();
+        let missing = || io::Error::from(io::ErrorKind::NotFound);
+        let data = Store::check_missing(store.dir(), missing()).unwrap();
+        assert_eq!(data, fs::read(store.file()).unwrap());
+        fs::remove_file(store.file()).unwrap();
+        let lock = store.lock(true).unwrap();
+        let rules = crate::cli::rules::Rules::in_folder(store.dir().to_owned());
+        let why = store.read().unwrap_err().to_string();
+        assert!(
+            why.contains("Try again") && !why.contains("delete"),
+            "{why}"
+        );
+        assert!(store.known().is_err());
+        assert!(rules.read().is_err());
+        drop(lock);
+        assert!(rules.read().is_ok());
+        assert_eq!(
+            store.whole(STATE).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
     #[test]
     fn a_damaged_or_missing_file_refuses_instead_of_starting_over() {
         let store = temporary();
         store.update(|s| s.taken = true).unwrap();
         fs::write(store.file(), "{").unwrap();
-        assert!(store.read().is_err());
+        let why = store.read().unwrap_err().to_string();
+        assert!(
+            why.contains("damaged") && why.contains("delete it"),
+            "{why}"
+        );
         assert!(store.update(|s| s.taken = false).is_err());
         assert!(Store::open(store.dir()).is_err());
         fs::remove_file(store.file()).unwrap();

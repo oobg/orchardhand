@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::{answer::Why, reason::Code};
 use crate::{
     app_link::{self, Checked, Refused},
-    serve::state::{Marks, State, has, is_guided},
+    serve::state::{Marks, State, Store, has, is_guided},
 };
 
 const VERSION: u32 = 1;
@@ -241,7 +241,8 @@ impl Rules {
     }
 
     fn read_file(&self) -> Result<Policy, Why> {
-        let data = match std::fs::read(&self.file) {
+        let read = std::fs::read(&self.file).or_else(|e| Store::check_missing(self.folder(), e));
+        let data = match read {
             Ok(data) => data,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Policy::default()),
             Err(e) => return Err(broken(&e.to_string())),
