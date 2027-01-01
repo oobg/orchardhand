@@ -340,17 +340,15 @@ async fn news_of_another_app_stops_a_batch_through_the_server() {
             let actions = server.phone.actions();
             actions.iter().filter(|a| a.starts_with("up")).count()
         };
-        let other = async {
-            while lifts() < 1 {
-                tokio::time::sleep(ms(5)).await;
-            }
-            server.phone.show(app_in_front("com.example.other"));
-        };
-        let batch = result(server.call("iphone_batch", seven_taps(capture, false)));
-        let (done, ()) = tokio::join!(batch, other);
+        // If the batch ends before the first tap, report its answer
+        // instead of waiting forever for a lift that cannot happen.
+        server
+            .phone
+            .show_after_lift(app_in_front("com.example.other"));
+        let done = result(server.call("iphone_batch", seven_taps(capture, false))).await;
         let text = done.to_string();
         assert!(text.contains("no longer the one"), "{text}");
-        lifts() - 1
+        lifts().checked_sub(1).unwrap_or_else(|| panic!("{text}"))
     };
     let after = tokio::join!(taps_after(true), taps_after(false));
     assert_eq!(after, (0, 2));
