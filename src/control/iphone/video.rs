@@ -1309,6 +1309,12 @@ mod tests {
         // A single IDR followed by a launch animation. Keep the decoder
         // running between bursts, well below the actual queue limit.
         pub(crate) async fn stopped_animation() -> Duration {
+            // Feed the worst measured lag to the cold and cached keypad test.
+            let burst = Self::burst_lag().await;
+            burst.max(permission_lag(554, 342, 325, 236, 476).await)
+        }
+
+        async fn burst_lag() -> Duration {
             use crate::control::TapFrame;
             let (mut phone, _) = Phone::new();
             let current = phone.reel.for_taps();
@@ -1363,6 +1369,89 @@ mod tests {
                 .sender_report_at(9, 1664, bytes, came + Duration::from_millis(46));
             (phone.reel, bytes)
         }
+    }
+
+    #[tokio::test]
+    async fn device565_a_verified_marker_must_have_its_own_picture_at_permission() {
+        assert_eq!(
+            permission_lag(553, 332, 316, 255, 467).await,
+            Duration::ZERO
+        );
+    }
+
+    // Outputs before drain, age of that output, last RTP age and SR
+    // age at permission, then last RTP age at the final layout check.
+    async fn permission_lag(decoded: u32, age: u64, rtp: u64, sr: u64, final_rtp: u64) -> Duration {
+        use crate::control::TapFrame;
+        let ms = Duration::from_millis;
+        let (mut phone, _) = Phone::new();
+        let current = phone.reel.for_taps();
+        let frame = Duration::from_micros(16_667);
+        // Feed the prefix in bursts. Pace the last two seconds like
+        // the phone, including the cost absent from this tiny gray GOP.
+        phone.now -= frame * (decoded - 120);
+        phone.animation(1);
+        let mut frames = current.borrow().clone().unwrap();
+        let mut through = 1;
+        let mut bytes = 0;
+        for second in 0..10 {
+            let end = decoded + 1 - (9 - second) * 60;
+            if second < 8 {
+                phone.pictures(through..end as usize);
+            } else {
+                for i in through..end as usize {
+                    phone.reel.decoder.as_mut().unwrap().cost =
+                        Duration::from_micros(if i == decoded as usize - 60 {
+                            42_500
+                        } else {
+                            11_600
+                        });
+                    if i == decoded as usize {
+                        phone.now = phone.now + ms(age - rtp) - frame;
+                    }
+                    tokio::time::sleep_until(phone.now + frame).await;
+                    phone.pictures(i..i + 1);
+                }
+            }
+            through = end as usize;
+            let previous = phone.now - if second == 9 { ms(age - rtp) } else { frame };
+            let ready = frames
+                .wait_for(|v| matches!(v, TapFrame::Current { came, .. } if *came >= previous));
+            let output = tokio::time::timeout(Duration::from_secs(3), ready)
+                .await
+                .unwrap()
+                .unwrap()
+                .clone();
+            bytes += phone.reel.received.payload_bytes;
+            let at = phone.now + ms(rtp - sr);
+            if second == 9 {
+                let TapFrame::Current { came, picture, .. } = output else {
+                    panic!()
+                };
+                assert_eq!(came, previous);
+                assert_eq!(picture.poc + 1, decoded as i32);
+                tokio::time::sleep_until(at).await;
+            }
+            phone.reel.sender_report_at(second, end + 3, bytes, at);
+        }
+        let marker = phone.reel.marker().unwrap();
+        assert_eq!(marker.began, phone.now);
+        assert_eq!(marker.covered, Some(phone.now + ms(rtp - sr)));
+        let mut lag = Duration::ZERO;
+        for elapsed in [rtp, final_rtp] {
+            tokio::time::sleep_until(phone.now + ms(elapsed)).await;
+            let TapFrame::Current { came, picture, .. } = &*frames.borrow() else {
+                panic!()
+            };
+            assert!(!marker.proves(phone.now - ms(age - rtp)));
+            assert_eq!(marker.proves(*came), *came == marker.began);
+            assert_eq!(
+                picture.poc,
+                decoded as i32 - i32::from(*came != marker.began)
+            );
+            lag = lag.max(marker.began.checked_duration_since(*came).unwrap());
+        }
+        lag
     }
 
     #[test]
