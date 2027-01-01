@@ -4141,6 +4141,7 @@ async fn device562_late_mark_at_launch_permission() {
         "revoked",
         "stalled",
         "too late",
+        "fragment deadline",
         "superseded",
         "unmarked",
         "pixel",
@@ -4168,8 +4169,20 @@ async fn late_permission_frame(case: &'static str) {
             // The first two replies take 370 ms. The previous picture
             // is still visible when the 150 ms wait expires at 520 ms.
             device.state().frozen_frame = Some(Instant::now());
+            if case == "fragment deadline" {
+                device.state().pace.as_mut().unwrap().front = 2740 * MS;
+            }
             let device = device.clone();
             tokio::spawn(async move {
+                if case == "fragment deadline" {
+                    // Marker at 5010, decode at 5090. Even the first
+                    // assembly wait must stop at 5062.
+                    sleep(2820 * MS).await;
+                    let mut state = device.state();
+                    state.pending_marker = Some(Instant::now());
+                    state.decoding_until = Some(Instant::now() + 80 * MS);
+                    return;
+                }
                 sleep(470 * MS).await;
                 let came = Instant::now();
                 if case != "no report" {
@@ -4232,6 +4245,9 @@ async fn late_permission_frame(case: &'static str) {
         assert!(report.stopped.is_some(), "{case}");
         assert!(first.is_none(), "{case}");
         assert!(!store.dir().join("fixed-layout.json").exists(), "{case}");
+        if case == "fragment deadline" {
+            assert_eq!(began.elapsed(), 5062 * MS);
+        }
         if case == "no report" {
             assert_eq!(began.elapsed(), 2710 * MS);
             assert_eq!(
@@ -4540,7 +4556,12 @@ async fn device563_stationary_promotion_cannot_cross_a_veto() {
 
 async fn early_clear(case: &'static str, dir: &Path) {
     let (phone, control, calls) = setup(dir);
-    dual_trait_pad(&phone);
+    let toolbar = if case.ends_with("toolbar") {
+        Some(toolbar_pad(&phone, false, false))
+    } else {
+        dual_trait_pad(&phone);
+        None
+    };
     let report = control.taps_with_result(open_sum()).await;
     assert_eq!(report.done.len(), 11);
     let how = read_result(&phone, &control, &calls, true).await;
@@ -4603,11 +4624,25 @@ async fn early_clear(case: &'static str, dir: &Path) {
                 sleep(30 * MS).await;
                 let mut state = phone.state();
                 state.frozen_frame = Some(came);
+                if case == "decoding toolbar" {
+                    let (frame, name) = toolbar_output(toolbar.as_ref().unwrap(), came == second);
+                    state.burst = Some(Ok(frame));
+                    state.tree.as_mut().unwrap().elements[0].name = Some(name.into());
+                }
                 if case == "decoding changed" {
                     state.keypad = Some(u16::from(came == second));
                 }
                 if case == "decoding stalled" {
                     return;
+                }
+            }
+            if case == "decoding quiet toolbar" {
+                for changed in [true, false] {
+                    sleep(30 * MS).await;
+                    let (frame, name) = toolbar_output(toolbar.as_ref().unwrap(), changed);
+                    let mut state = phone.state();
+                    state.burst = Some(Ok(frame));
+                    state.tree.as_mut().unwrap().elements[0].name = Some(name.into());
                 }
             }
             return;
@@ -4951,6 +4986,66 @@ async fn device564_disputed_reports_cannot_authorize_launch() {
     }
 }
 
+fn toolbar_frame(picture: Arc<rusty_h265::Picture>) -> crate::control::TapFrame {
+    crate::control::TapFrame::Current {
+        came: Instant::now(),
+        generation: 1,
+        picture,
+    }
+}
+
+// Change only the History button above the usual app mark, then restore
+// it before dispatch. Exercise both the decode and stillness waits.
+fn toolbar_output(
+    original: &Arc<rusty_h265::Picture>,
+    changed: bool,
+) -> (crate::control::TapFrame, &'static str) {
+    if !changed {
+        return (toolbar_frame(original.clone()), "History");
+    }
+    let mut picture = (**original).clone();
+    for row in 155..220 {
+        picture.planes[0].row_mut(row)[34..145].fill(191);
+    }
+    (toolbar_frame(Arc::new(picture)), "Send payment")
+}
+
+fn toolbar_pad(phone: &Fake, narrow: bool, overlap: bool) -> Arc<rusty_h265::Picture> {
+    dual_trait_pad(phone);
+    let picture = Arc::new(rusty_h265::Picture::new(1296, 2816, 1, 8, 8));
+    let mut state = phone.state();
+    state.burst = Some(Ok(toolbar_frame(picture.clone())));
+    let keys = &mut state.tree.as_mut().unwrap().elements;
+    let y = |n: f64| n * 926. / 2816.;
+    for key in keys.iter_mut().take(17) {
+        key.frame.as_mut().unwrap()[1] += 260.;
+    }
+    keys[17].frame = Some([117., y(1161.), 93., y(275.)]);
+    let (left, width) = if narrow { (107., 214.) } else { (0., 428.) };
+    keys[18].frame = Some([left, y(600.), width, y(540.)]);
+    if overlap {
+        keys.insert(
+            0,
+            RawElement {
+                name: Some("Copy".into()),
+                traits: Some(1),
+                frame: Some([0., y(850.), 80., 80.]),
+                ..Default::default()
+            },
+        );
+    }
+    keys.insert(
+        0,
+        RawElement {
+            name: Some("History".into()),
+            traits: Some(1),
+            frame: Some([10., y(155.), 40., 40.]),
+            ..Default::default()
+        },
+    );
+    picture
+}
+
 #[tokio::test(start_paused = true)]
 async fn device566_toolbar_above_the_result_is_still_a_control() {
     use crate::control::TapFrame;
@@ -4966,46 +5061,7 @@ async fn device566_toolbar_above_the_result_is_still_a_control() {
     ] {
         let store = temporary();
         let (phone, control, calls) = setup(store.dir());
-        dual_trait_pad(&phone);
-        let picture = Arc::new(rusty_h265::Picture::new(1296, 2816, 1, 8, 8));
-        let sample = |picture| {
-            Ok(TapFrame::Current {
-                came: Instant::now(),
-                generation: 1,
-                picture,
-            })
-        };
-        {
-            let mut state = phone.state();
-            state.burst = Some(sample(picture.clone()));
-            let keys = &mut state.tree.as_mut().unwrap().elements;
-            let y = |n: f64| n * 926. / 2816.;
-            for key in keys.iter_mut().take(17) {
-                key.frame.as_mut().unwrap()[1] += 260.;
-            }
-            keys[17].frame = Some([117., y(1161.), 93., y(275.)]);
-            keys[18].frame = Some([0., y(600.), 428., y(540.)]);
-            if change == "overlap" {
-                keys.insert(
-                    0,
-                    RawElement {
-                        name: Some("Copy".into()),
-                        traits: Some(1),
-                        frame: Some([0., y(850.), 80., 80.]),
-                        ..Default::default()
-                    },
-                );
-            }
-            keys.insert(
-                0,
-                RawElement {
-                    name: Some("History".into()),
-                    traits: Some(1),
-                    frame: Some([10., y(155.), 40., 40.]),
-                    ..Default::default()
-                },
-            );
-        }
+        let picture = toolbar_pad(&phone, false, change == "overlap");
         let report = control.taps_with_result(open_sum()).await;
         assert_eq!(report.done.len(), 11, "{:?}", report.stopped);
         let mut next = (*picture).clone();
@@ -5050,7 +5106,7 @@ async fn device566_toolbar_above_the_result_is_still_a_control() {
                 };
                 keys[index].name = Some("Send payment".into());
             }
-            state.burst = Some(sample(Arc::new(next)));
+            state.burst = Some(Ok(toolbar_frame(Arc::new(next))));
         }
         let (how, trace) = read_result_calls(&phone, &control, &calls, single).await;
         if change.ends_with("after") {
@@ -5108,10 +5164,66 @@ async fn device566_toolbar_above_the_result_is_still_a_control() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn device566_only_the_display_rectangle_can_redraw() {
+    // Display x=[324,972), y=[600,1140). Two overlays sit entirely
+    // outside, two straddle an edge, and a result fits inside.
+    for x in [12, 990, 220, 820, 450] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        let mut picture = toolbar_pad(&phone, true, false);
+        assert_eq!(control.taps_with_result(open_sum()).await.done.len(), 11);
+        let single = x == 450;
+        let plane = &mut Arc::make_mut(&mut picture).planes[0];
+        for row in 720..912 {
+            plane.row_mut(row)[x..x + 300].fill(191);
+        }
+        {
+            let mut state = phone.state();
+            state.actions.clear();
+            state.burst = Some(Ok(toolbar_frame(picture)));
+            if !single {
+                let y = |n: f64| n * 926. / 2816.;
+                state.tree.as_mut().unwrap().elements.insert(
+                    0,
+                    RawElement {
+                        name: Some("Send payment".into()),
+                        traits: Some(1),
+                        frame: Some([
+                            x as f64 * 428. / 1296.,
+                            y(720.),
+                            300. * 428. / 1296.,
+                            y(192.),
+                        ]),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let (how, trace) = read_result_calls(&phone, &control, &calls, single).await;
+        if !single {
+            assert_eq!(
+                trace.iter().filter(|c| c.call == "read elements").count(),
+                1,
+                "x={x}"
+            );
+            assert!(!trace.iter().any(|c| c.call == "read element identifier"));
+            assert_eq!(
+                clear_once(&control, how).await.outcome,
+                Outcome::NotSent,
+                "x={x}"
+            );
+            assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn device566_decode_two_received_pictures_before_clear() {
     for case in [
         "decoding",
         "decoding changed",
+        "decoding toolbar",
+        "decoding quiet toolbar",
         "decoding late",
         "decoding unmarked",
         "decoding stalled",
@@ -5124,15 +5236,26 @@ async fn device566_decode_two_received_pictures_before_clear() {
 async fn device566_launch_drains_a_confirmed_backlog() {
     use crate::control::iphone::Reel;
     let store = temporary();
-    for case in [
-        "cold",
-        "cached",
-        "stalled",
-        "changed",
-        "revoked",
-        "generation",
-        "no report",
-        "deadline",
+    for (case, front, step) in [
+        ("cold", 250, 30),
+        ("cached", 250, 30),
+        ("stalled", 250, 30),
+        ("changed", 250, 30),
+        ("revoked", 250, 30),
+        ("generation", 250, 30),
+        ("no report", 250, 30),
+        ("deadline", 250, 75),
+        // Foreground replies at 5030, 5041 and 5050 ms. At 57 ms per
+        // decode, output 51 arrives at 5097, past the 5062 ms limit.
+        ("late", 2720, 57),
+        ("late", 2731, 57),
+        ("late", 2740, 57),
+        ("late", 2740, 58),
+        ("late", 2740, 60),
+        // Output at 5046: a wait would also require fresh direction
+        // and foreground answers before the original deadline.
+        ("late", 2720, 56),
+        ("settled", 2740, 56),
     ] {
         let cold = case != "cached";
         let other = temporary();
@@ -5153,6 +5276,7 @@ async fn device566_launch_drains_a_confirmed_backlog() {
                     let (reel, _) = Reel::quiet_key(marker);
                     {
                         let mut state = device.state();
+                        state.pace.as_mut().unwrap().front = front * MS;
                         state.reel = Some(Box::new(reel));
                         if case != "no report" {
                             state.pending_marker = Some(marker);
@@ -5169,7 +5293,10 @@ async fn device566_launch_drains_a_confirmed_backlog() {
                     let decoder = device.clone();
                     tokio::spawn(async move {
                         for i in 1..=51 {
-                            sleep(if case == "deadline" { 75 * MS } else { 30 * MS }).await;
+                            sleep(step * MS).await;
+                            if i == 5 {
+                                decoder.state().pace.as_mut().unwrap().front = 250 * MS;
+                            }
                             if i == 24 {
                                 match case {
                                     "stalled" => return,
@@ -5202,11 +5329,14 @@ async fn device566_launch_drains_a_confirmed_backlog() {
         let start = Instant::now();
         let report = control.taps_with_result(open_sum()).await;
         let trace = calls.since(start);
-        if !matches!(case, "cold" | "cached") {
+        if !matches!(case, "cold" | "cached" | "settled") {
             assert!(report.stopped.is_some(), "{case}");
             assert!(!trace.iter().any(|c| c.call == "touch"), "{case}");
             assert!(!store.dir().join("fixed-layout.json").exists());
             assert!(start.elapsed() <= 5062 * MS, "{case}");
+            if case == "late" {
+                assert_eq!(start.elapsed(), 5062 * MS, "{front} {step}");
+            }
             if case == "no report" {
                 assert_eq!(start.elapsed(), 2710 * MS);
             }
@@ -5236,7 +5366,9 @@ async fn device566_launch_drains_a_confirmed_backlog() {
             10
         );
         assert!(store.dir().join("fixed-layout.json").is_file());
-        if cold {
+        if case == "settled" {
+            assert_eq!(first, 5050);
+        } else if cold {
             assert!(first >= 2190 + 51 * 30 + 370);
         } else {
             assert_eq!(first, 930);

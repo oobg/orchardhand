@@ -9,20 +9,27 @@ use crate::control::PermitWhy;
 pub(super) struct Clear {
     pad: Tree,
     keypad: Band,
-    toolbar: Option<Band>,
+    toolbar: Option<Toolbar>,
     stream: Changes,
     reported: bool,
 }
 
 struct Band {
-    top: f64,
-    bottom: f64,
+    region: seen::Region,
     pixels: seen::FrameMark,
 }
 
 impl Band {
     fn matches(&self, frame: &crate::control::TapFrame) -> bool {
-        seen::mark_between(frame.clone(), self.top, self.bottom) == Some(self.pixels)
+        seen::mark_region(frame.clone(), self.region) == Some(self.pixels)
+    }
+}
+
+pub(super) struct Toolbar(Vec<Band>);
+
+impl Toolbar {
+    pub(super) fn matches(&self, frame: &crate::control::TapFrame) -> bool {
+        self.0.iter().all(|band| band.matches(frame))
     }
 }
 
@@ -87,7 +94,7 @@ pub(super) struct Snapshot {
     result_bounds: Option<ResultBounds>,
     // The standard app mark omits the sharing indicator. A toolbar
     // extending into that strip must still match through dispatch.
-    toolbar: Option<Band>,
+    toolbar: Option<Toolbar>,
     view: View,
     reader: String,
     keep_out: Vec<String>,
@@ -350,25 +357,42 @@ impl<C: Connect> Worker<C> {
             bottom = bottom.max((frame.y + frame.height) / height).min(1.);
         }
         let (picture, stream) = picture.or_else(|| self.pad_picture())?;
-        let band = |top, bottom| {
+        let band = |region| {
             Some(Band {
-                top,
-                bottom,
-                pixels: seen::mark_between(picture.clone(), top, bottom)?,
+                region,
+                pixels: seen::mark_region(picture.clone(), region)?,
             })
         };
-        // Keep the toolbar even above TOP_EDGE. Round both bands out
-        // into the display so no shared chroma sample can hide a key.
+        // Keep the toolbar even above TOP_EDGE. Only pixels inside the
+        // display rectangle can change, never the rest of the same rows.
         let toolbar = if let Some(d) =
             display.filter(|d| top < d.y / height && (d.y + d.height) / height < bottom)
         {
-            let upper = band(top, d.y / height)?;
-            top = (d.y + d.height) / height;
-            Some(upper)
+            let width = tree.screen.width?;
+            let left = d.x / width;
+            let right = (d.x + d.width) / width;
+            if !(0.0..right).contains(&left) || right > 1. {
+                return None;
+            }
+            let first = d.y / height;
+            let last = (d.y + d.height) / height;
+            let mut guards = vec![band(seen::Region::rows(top, first))?];
+            for (left, right) in [(0., left), (right, 1.)] {
+                if left < right {
+                    guards.push(band(seen::Region {
+                        left,
+                        top: first,
+                        right,
+                        bottom: last,
+                    })?);
+                }
+            }
+            top = last;
+            Some(Toolbar(guards))
         } else {
             None
         };
-        let keypad = band(top, bottom)?;
+        let keypad = band(seen::Region::rows(top, bottom))?;
         let reported = match self.device.as_ref()?.input_surface() {
             Some((front, size)) if Some(&front) == tree.front.as_ref() && size == tree.screen => {
                 true
@@ -802,10 +826,20 @@ impl<C: Connect> Worker<C> {
         // that began before a switch whose notification is still in flight.
         let until = after + Duration::from_millis(60);
         while Instant::now() < until
-            && let Some(crate::control::TapFrame::Current { came, .. }) =
+            && let Some(frame @ crate::control::TapFrame::Current { came, .. }) =
                 self.device.as_ref().map(Device::tap_frame)
-            && came <= after
         {
+            if button
+                .screen
+                .toolbar
+                .as_ref()
+                .is_some_and(|guard| !guard.matches(&frame))
+            {
+                return Ok(false);
+            }
+            if came > after {
+                break;
+            }
             self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                 .await?;
             self.check_prepared_view()?;
@@ -877,9 +911,10 @@ impl<C: Connect> Worker<C> {
         let Some(contact) = button.result_clear() else {
             return Ok(None);
         };
+        let toolbar = button.screen.toolbar.as_ref();
         let marker = self.device.as_ref().and_then(Device::launch_frame_start);
         let Some(start) = marker
-            .or_else(|| self.completed_result().map(|(_, came)| came))
+            .or_else(|| self.completed_result_with(toolbar).map(|(_, came)| came))
             .filter(|at| {
                 Some(*at) > after
                     && *at < until
@@ -891,9 +926,17 @@ impl<C: Connect> Worker<C> {
         };
         let video = &button.screen.video;
         let start = if marker.is_some() {
-            self.finish_marked_frame(contact.frame, video, start, after.map(|_| until))
-                .await?
-                .ok_or(Reason::Interrupted)?
+            self.finish_marked_frame(
+                contact.frame,
+                video,
+                start,
+                layout::FrameWait::Clear {
+                    toolbar,
+                    successor_until: after.map(|_| until),
+                },
+            )
+            .await?
+            .ok_or(Reason::Interrupted)?
         } else {
             start
         };
@@ -912,7 +955,9 @@ impl<C: Connect> Worker<C> {
             {
                 return Err(Reason::Interrupted);
             }
-            let (mark, came) = self.completed_result().ok_or(Reason::Interrupted)?;
+            let (mark, came) = self
+                .completed_result_with(toolbar)
+                .ok_or(Reason::Interrupted)?;
             if mark != contact.frame || came != start {
                 *why = PermitWhy::FrameChanged;
                 return Err(Reason::Interrupted);
@@ -955,12 +1000,8 @@ impl<C: Connect> Worker<C> {
         let matches_result = |worker: &Self| {
             worker.device.as_ref().is_some_and(|device| {
                 let picture = device.tap_frame();
-                button
-                    .screen
-                    .toolbar
-                    .as_ref()
-                    .is_none_or(|band| band.matches(&picture))
-                    && seen::mark(picture) == button.screen.frame
+                seen::guarded_mark(picture, button.screen.toolbar.as_ref())
+                    .is_some_and(|mark| Some(mark) == button.screen.frame)
             })
         };
         let unchanged = !button.clear_only || matches_result(self);

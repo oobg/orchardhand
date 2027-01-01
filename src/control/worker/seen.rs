@@ -244,19 +244,19 @@ impl<C: Connect> Worker<C> {
     // A fully received, decoded picture can also be the newest of a
     // continuous series. Keep its original receipt time for comparison.
     pub(super) fn completed_result(&mut self) -> Option<(FrameMark, Instant)> {
-        let (mark, came, complete) = self.result_sample()?;
-        complete.then_some((mark, came))
+        self.completed_result_with(None)
     }
 
-    // A newer packet can be in flight while the previous decoded picture
-    // is being sampled. It can start a comparison, never finish one.
-    pub(super) fn result_sample(&mut self) -> Option<(FrameMark, Instant, bool)> {
+    pub(super) fn completed_result_with(
+        &mut self,
+        toolbar: Option<&snapshot::Toolbar>,
+    ) -> Option<(FrameMark, Instant)> {
         let frame = self.result_picture()?;
         let TapFrame::Current { came, .. } = frame else {
             return None;
         };
-        let complete = self.stationary_picture(came);
-        Some((mark(frame)?, came, complete))
+        self.stationary_picture(came).then_some(())?;
+        Some((guarded_mark(frame, toolbar)?, came))
     }
 
     pub(super) fn stationary_mark(&mut self) -> Option<FrameMark> {
@@ -392,26 +392,45 @@ struct Evidence {
     sha: std::sync::OnceLock<Option<[u8; 32]>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Region {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Region {
+    pub(super) fn rows(top: f64, bottom: f64) -> Self {
+        Self {
+            left: 0.,
+            top,
+            right: 1.,
+            bottom,
+        }
+    }
+}
+
 struct Entry {
     picture: std::sync::Weak<Picture>,
     generation: u64,
-    rows: (u64, u64),
+    region: Region,
     evidence: std::sync::Arc<Evidence>,
 }
 
 fn evidence(
     picture: &std::sync::Arc<Picture>,
     generation: u64,
-    from: f64,
-    to: f64,
+    region: Region,
 ) -> std::sync::Arc<Evidence> {
     use std::sync::{Arc, Mutex};
     static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
     let mut entries = CACHE.lock().unwrap_or_else(|err| err.into_inner());
-    let rows = (from.to_bits(), to.to_bits());
     // Allocation identity also fixes crop, plane layout and both depths.
     if let Some(hit) = entries.iter().find(|e| {
-        e.generation == generation && e.rows == rows && e.picture.as_ptr() == Arc::as_ptr(picture)
+        e.generation == generation
+            && e.region == region
+            && e.picture.as_ptr() == Arc::as_ptr(picture)
     }) {
         return hit.evidence.clone();
     }
@@ -423,7 +442,7 @@ fn evidence(
     entries.push(Entry {
         picture: Arc::downgrade(picture),
         generation,
-        rows,
+        region,
         evidence: evidence.clone(),
     });
     evidence
@@ -438,7 +457,7 @@ fn fingerprint(frame: TapFrame, from: f64) -> Option<[u8; 32]> {
     else {
         return None;
     };
-    *evidence(&picture, generation, from, 1.)
+    *evidence(&picture, generation, Region::rows(from, 1.))
         .sha
         .get_or_init(|| hash_rows(&picture, from))
 }
@@ -452,7 +471,7 @@ fn hash_rows(picture: &Picture, from: f64) -> Option<[u8; 32]> {
         picture.bit_depth_chroma,
     ]);
     let mut bytes = Vec::new();
-    visit_rows(picture, from, 1., |row| {
+    visit_rows(picture, Region::rows(from, 1.), |row| {
         bytes.clear();
         bytes.extend(row.iter().flat_map(|sample| sample.to_le_bytes()));
         digest.update(&bytes);
@@ -461,10 +480,22 @@ fn hash_rows(picture: &Picture, from: f64) -> Option<[u8; 32]> {
 }
 
 pub(super) fn mark(frame: TapFrame) -> Option<FrameMark> {
-    mark_between(frame, crate::control::TOP_EDGE, 1.)
+    mark_region(frame, Region::rows(crate::control::TOP_EDGE, 1.))
 }
 
-pub(super) fn mark_between(frame: TapFrame, from: f64, to: f64) -> Option<FrameMark> {
+// The normal app mark omits the sharing indicator. During AC selection
+// check every pinned control on this same output, even above TOP_EDGE.
+pub(super) fn guarded_mark(
+    frame: TapFrame,
+    toolbar: Option<&snapshot::Toolbar>,
+) -> Option<FrameMark> {
+    if toolbar.is_some_and(|guard| !guard.matches(&frame)) {
+        return None;
+    }
+    mark(frame)
+}
+
+pub(super) fn mark_region(frame: TapFrame, region: Region) -> Option<FrameMark> {
     let TapFrame::Current {
         generation,
         picture,
@@ -473,12 +504,12 @@ pub(super) fn mark_between(frame: TapFrame, from: f64, to: f64) -> Option<FrameM
     else {
         return None;
     };
-    *evidence(&picture, generation, from, to)
+    *evidence(&picture, generation, region)
         .mark
-        .get_or_init(|| hash_mark(&picture, generation, from, to))
+        .get_or_init(|| hash_mark(&picture, generation, region))
 }
 
-fn hash_mark(picture: &Picture, generation: u64, from: f64, to: f64) -> Option<FrameMark> {
+fn hash_mark(picture: &Picture, generation: u64, region: Region) -> Option<FrameMark> {
     let (x, y, width, height) = picture.crop;
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let mut digest = KEY.build_hasher();
@@ -491,7 +522,7 @@ fn hash_mark(picture: &Picture, generation: u64, from: f64, to: f64) -> Option<F
         picture.bit_depth_chroma,
     )
         .hash(&mut digest);
-    visit_rows(picture, from, to, |row| row.hash(&mut digest))?;
+    visit_rows(picture, region, |row| row.hash(&mut digest))?;
     Some(FrameMark {
         generation,
         pixels: digest.finish(),
@@ -499,7 +530,7 @@ fn hash_mark(picture: &Picture, generation: u64, from: f64, to: f64) -> Option<F
     })
 }
 
-fn visit_rows(picture: &Picture, from: f64, to: f64, mut visit: impl FnMut(&[u16])) -> Option<()> {
+fn visit_rows(picture: &Picture, region: Region, mut visit: impl FnMut(&[u16])) -> Option<()> {
     let (x, y, width, height) = picture.crop;
     if width == 0
         || height <= width
@@ -508,13 +539,21 @@ fn visit_rows(picture: &Picture, from: f64, to: f64, mut visit: impl FnMut(&[u16
     {
         return None;
     }
-    // The sharing indicator pulses even on a still screen. No
-    // coordinate in that strip is eligible for a cached tap.
-    if !(0.0..to).contains(&from) || to > 1. {
+    let Region {
+        left,
+        top,
+        right,
+        bottom,
+    } = region;
+    if !(0.0..right).contains(&left) || right > 1. || !(0.0..bottom).contains(&top) || bottom > 1. {
         return None;
     }
-    let top = y + (height as f64 * from).floor() as usize;
-    let bottom = y + (height as f64 * to).ceil() as usize;
+    // Round each protected rectangle out on both axes, including
+    // subsampled chroma shared with the display at any of its edges.
+    let left = x + (width as f64 * left).floor() as usize;
+    let right = x + (width as f64 * right).ceil() as usize;
+    let top = y + (height as f64 * top).floor() as usize;
+    let bottom = y + (height as f64 * bottom).ceil() as usize;
     for (i, plane) in picture.planes.iter().enumerate() {
         let (dx, dy) = match (i, picture.chroma_format_idc) {
             (0, _) | (_, 3) => (1, 1),
@@ -524,7 +563,7 @@ fn visit_rows(picture: &Picture, from: f64, to: f64, mut visit: impl FnMut(&[u16
             _ => return None,
         };
         let rows = top / dy..bottom.div_ceil(dy);
-        let columns = x / dx..(x + width).div_ceil(dx);
+        let columns = left / dx..right.div_ceil(dx);
         if rows.end > plane.height || columns.end > plane.width {
             return None;
         }
@@ -1066,8 +1105,8 @@ fn evidence_tracks_allocation_generation_and_cut() {
         for from in [0.07, 0.55, 0.07] {
             for generation in [1, 2] {
                 assert!(
-                    mark_between(frame(&pic, generation), from, 1.)
-                        == hash_mark(&pic, generation, from, 1.)
+                    mark_region(frame(&pic, generation), Region::rows(from, 1.))
+                        == hash_mark(&pic, generation, Region::rows(from, 1.))
                 );
                 assert_eq!(
                     fingerprint(frame(&pic, generation), from),
@@ -1080,5 +1119,34 @@ fn evidence_tracks_allocation_generation_and_cut() {
         assert!(weak.upgrade().is_none());
         assert_ne!(fingerprint(frame(&pic, 1), 0.55), before);
         assert_eq!(Arc::strong_count(&pic), 1);
+    }
+}
+
+#[test]
+fn display_edges_keep_shared_chroma_on_both_sides() {
+    // The display starts and ends halfway through chroma samples.
+    let left = Region {
+        right: 9. / 32.,
+        ..Region::rows(0.25, 0.5)
+    };
+    let right = Region {
+        left: 23. / 32.,
+        ..Region::rows(0.25, 0.5)
+    };
+    let picture = Picture::new(32, 64, 1, 10, 10);
+    let sides = |picture| {
+        let frame = TapFrame::Current {
+            picture: std::sync::Arc::new(picture),
+            generation: 1,
+            came: Instant::now(),
+        };
+        [left, right].map(|region| mark_region(frame.clone(), region).unwrap())
+    };
+    let original = sides(picture.clone());
+    for (x, expected) in [(4, [true, false]), (7, [false, false]), (11, [false, true])] {
+        let mut changed = picture.clone();
+        changed.planes[1].row_mut(9)[x] = 1;
+        let now = sides(changed);
+        assert_eq!([now[0] != original[0], now[1] != original[1]], expected);
     }
 }

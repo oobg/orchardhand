@@ -9,6 +9,16 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(super) enum FrameWait<'a> {
+    Launch {
+        deadline: Instant,
+    },
+    Clear {
+        toolbar: Option<&'a snapshot::Toolbar>,
+        successor_until: Option<Instant>,
+    },
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Layout {
@@ -863,9 +873,17 @@ impl<C: Connect> Worker<C> {
             if self.await_launch_picture(&opening).await? {
                 // Recheck both after waiting, even if the listener and
                 // pixels would otherwise allow a silent switch or turn.
-                let way = self.orientation_now().await;
-                self.pin_direction(way)?;
-                self.ask_for(expect).await?;
+                let deadline = opening.settle_by.min(self.deadline);
+                tokio::time::timeout_at(deadline, async {
+                    let way = self.orientation_now().await;
+                    self.pin_direction(way)?;
+                    self.ask_for_until(expect, deadline).await
+                })
+                .await
+                .map_err(|_| Reason::ScreenMoved)??;
+                if Instant::now() >= deadline {
+                    return Err(Reason::ScreenMoved);
+                }
             }
         }
         Ok(())
@@ -879,12 +897,15 @@ impl<C: Connect> Worker<C> {
         let frame = opening.frame;
         let video = &Some((opening.scene, opening.stream.clone()));
         let deadline = self.deadline.min(opening.settle_by);
-        let mut until = self.deadline.min(Instant::now() + seen::PAD_QUIET);
+        let mut until = deadline.min(Instant::now() + seen::PAD_QUIET);
         let mut draining = None;
         let mut waited = false;
         loop {
             self.check_prepared_view()?;
             if !self.same_video(None, video) {
+                return Err(Reason::ScreenMoved);
+            }
+            if waited && Instant::now() >= deadline {
                 return Err(Reason::ScreenMoved);
             }
             if let Some((start, _)) = draining {
@@ -901,6 +922,9 @@ impl<C: Connect> Worker<C> {
                     if let Some((start, _)) = draining
                         && self.completed_result() != Some((frame, start))
                     {
+                        return Err(Reason::ScreenMoved);
+                    }
+                    if waited && Instant::now() >= deadline {
                         return Err(Reason::ScreenMoved);
                     }
                     return Ok(waited);
@@ -948,7 +972,7 @@ impl<C: Connect> Worker<C> {
                 && start < until
                 && start <= Instant::now()
                 && self
-                    .finish_marked_frame(frame, video, start, None)
+                    .finish_marked_frame(frame, video, start, FrameWait::Launch { deadline })
                     .await?
                     .is_some()
             {
@@ -967,10 +991,17 @@ impl<C: Connect> Worker<C> {
         frame: seen::FrameMark,
         video: &Option<(Scene, Changes)>,
         mut start: Instant,
-        mut clear_until: Option<Instant>,
+        wait: FrameWait<'_>,
     ) -> Result<Option<Instant>, Reason> {
         use crate::control::TapFrame;
-        let until = self.deadline.min(start + seen::PAD_QUIET);
+        let (deadline, toolbar, mut clear_until) = match wait {
+            FrameWait::Launch { deadline } => (deadline, None, None),
+            FrameWait::Clear {
+                toolbar,
+                successor_until,
+            } => (self.deadline, toolbar, successor_until),
+        };
+        let until = deadline.min(start + seen::PAD_QUIET);
         while Instant::now() < until {
             self.check_prepared_view()?;
             if !self.same_video(None, video) {
@@ -995,11 +1026,11 @@ impl<C: Connect> Worker<C> {
             }
             match device.tap_frame() {
                 picture @ TapFrame::Current { came, .. } => {
-                    if came > start || seen::mark(picture) != Some(frame) {
+                    if came > start || seen::guarded_mark(picture, toolbar) != Some(frame) {
                         return Ok(None);
                     }
                     if came == start {
-                        return Ok((self.completed_result() == Some((frame, start))
+                        return Ok((self.completed_result_with(toolbar) == Some((frame, start))
                             && Instant::now() < until)
                             .then_some(start));
                     }
