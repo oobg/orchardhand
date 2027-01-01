@@ -449,9 +449,56 @@ async fn device550_repeat_before_down_animated() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_repeat_during_orientation_requires_a_new_direction_before_contact() {
+    for turn in [false, true] {
+        let (phone, folder, log) = on_canvas();
+        let mut session = start(&phone, &folder);
+        assert!(ask(&mut session, Request::Screen).await.capture.is_some());
+        sleep(Duration::from_millis(11_500)).await;
+        phone.at().picture = canvas(60, true);
+        phone.at().next_picture = Some(canvas(100, true));
+        phone.at().during_arm = Some(Box::new(move |p| {
+            p.during_direction = Some(Box::new(move |p| {
+                repeat_front(&log);
+                let before = p.captures;
+                p.picture = canvas(150, true);
+                p.next_picture = Some(canvas(210, true));
+                // Only the second direction reply can reveal the turn.
+                p.during_direction = Some(Box::new(move |p| {
+                    assert!(p.touches.is_empty());
+                    assert!(p.captures >= before + 2);
+                    if turn {
+                        p.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+                    }
+                }));
+            }));
+        }));
+        let answer = ask(&mut session, image_dismiss()).await;
+        assert!(phone.at().during_arm.is_none());
+        assert!(phone.at().during_direction.is_none());
+        if turn {
+            assert_refused(&answer, "stopped");
+            assert!(phone.at().touches.is_empty());
+            let timing = serde_json::json!(answer.skips);
+            assert_eq!(timing["stop_kind"], "direction");
+            assert_eq!(timing["stop_stage"], "pre_down");
+        } else {
+            assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+            assert_eq!(phone.taps(), 1);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn device550_repeat_during_comparison_arm_or_canvas() {
     for stage in [
-        "compare2", "compare3", "arm", "canvas1", "canvas2", "pending",
+        "compare2",
+        "compare3",
+        "arm",
+        "canvas1",
+        "canvas2",
+        "pending",
+        "pending touch",
     ] {
         let (phone, folder, log) = on_canvas();
         let mut session = start(&phone, &folder);
@@ -479,7 +526,9 @@ async fn device550_repeat_during_comparison_arm_or_canvas() {
             let pending = log.clone();
             phone.at().during_arm = Some(Box::new(move |p| match stage {
                 "arm" => trigger(p),
-                "pending" => pending.app_state(Front::App(APP.into()), true, false),
+                "pending" | "pending touch" => {
+                    pending.app_state(Front::App(APP.into()), true, false)
+                }
                 _ => {
                     p.picture = canvas(75, true);
                     p.next_picture = Some(canvas(115, true));
@@ -494,14 +543,23 @@ async fn device550_repeat_during_comparison_arm_or_canvas() {
             }));
         }
         let reconcile = async {
-            if stage == "pending" {
+            if matches!(stage, "pending" | "pending touch") {
                 wait_while!(phone.at().during_arm.is_some());
                 sleep(Duration::from_millis(400)).await;
+                assert!(phone.at().touches.is_empty());
+                if stage == "pending touch" {
+                    log.changed(true);
+                }
                 log.record(&Front::App(APP.into()));
                 log.reconciled();
             }
         };
         let (answer, ()) = tokio::join!(ask(&mut session, image_dismiss()), reconcile);
+        if stage == "pending touch" {
+            assert_refused(&answer, "stopped");
+            assert!(phone.at().touches.is_empty());
+            continue;
+        }
         assert_eq!(answer.outcome, Ending::Sent, "{stage}: {answer:?}");
         assert_eq!(phone.taps(), 1, "{stage}");
         assert!(phone.at().during_arm.is_none());
