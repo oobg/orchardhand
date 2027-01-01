@@ -2170,6 +2170,8 @@ async fn a_process_that_never_ends_uses_the_iphone() {
 /// is closed.
 #[tokio::test]
 async fn a_server_that_stops_lets_a_read_end() {
+    // Drawing the fixture is not part of the in-flight read.
+    crate::fake::full_size();
     let pace = crate::fake::Pace {
         front: Duration::ZERO,
         ready: Duration::ZERO,
@@ -2181,8 +2183,7 @@ async fn a_server_that_stops_lets_a_read_end() {
     };
     let both = both(Fake::at_pace(pace)).await;
     let stop = async {
-        wait_while!(both.desk.live().working().is_none());
-        sleep(Duration::from_millis(100)).await;
+        wait_while!(both.server.phone.looks() == 0);
         both.desk.close().await
     };
     let (seen, released) = tokio::join!(both.ask(Request::Screen), stop);

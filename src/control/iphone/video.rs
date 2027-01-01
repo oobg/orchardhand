@@ -1503,8 +1503,14 @@ mod tests {
                 let TapFrame::Current { came, picture, .. } = output else {
                     panic!()
                 };
-                assert_eq!(came, previous);
-                assert_eq!(picture.poc + 1, decoded as i32);
+                // The live decoder can publish the last marked picture
+                // before this task wakes. Check the POC of either sample.
+                if came == phone.now {
+                    assert_eq!(picture.poc, decoded as i32);
+                } else {
+                    assert_eq!(came, previous);
+                    assert_eq!(picture.poc + 1, decoded as i32);
+                }
                 tokio::time::sleep_until(at).await;
             }
             phone.reel.sender_report_at(second, end + 3, bytes, at);

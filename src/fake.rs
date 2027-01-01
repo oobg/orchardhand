@@ -106,6 +106,8 @@ struct State {
     trouble: Trouble,
     front: Front,
     next_front: Option<Front>,
+    #[cfg(test)]
+    after_lift: Option<Front>,
     /// What reading the screen gives, instead of [`elements`].
     tree: Option<RawTree>,
     /// Something shows for a moment during the next picture.
@@ -230,6 +232,8 @@ impl Default for Fake {
             trouble: Trouble::None,
             front: Front::App("com.example.orchard".into()),
             next_front: None,
+            #[cfg(test)]
+            after_lift: None,
             tree: None,
             flashes: false,
             actions: Vec::new(),
@@ -587,6 +591,12 @@ impl Fake {
         self.state().next_front = Some(front);
     }
 
+    /// Changes apps as soon as the next tap ends.
+    #[cfg(test)]
+    pub fn show_after_lift(&self, front: Front) {
+        self.state().after_lift = Some(front);
+    }
+
     /// What reading its screen gives from now on.
     pub fn shows(&self, tree: RawTree) {
         self.state().tree = Some(tree);
@@ -919,9 +929,9 @@ impl Device for Fake {
     async fn finish(&mut self) {}
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        self.state().looks += 1;
         self.takes(|pace| pace.picture).await;
         let mut state = self.state();
-        state.looks += 1;
         if let Some(next) = state.next_front.take() {
             state.front = next;
         }
@@ -1258,6 +1268,10 @@ impl Device for Fake {
                     }
                 }
                 state.is_dark = !state.is_dark;
+                #[cfg(test)]
+                if let Some(front) = state.after_lift.take() {
+                    state.front = front;
+                }
                 drop(state);
                 self.moves();
                 Ok(())
