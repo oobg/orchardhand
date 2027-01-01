@@ -336,17 +336,9 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
         if !retained || !last_queued || complete {
             continue;
         }
-        let tail = handle.block_on(async {
-            tokio::select! {
-                _ = frames.changed() => None,
-                picture = async {
-                    tokio::time::sleep(super::OVERTAKEN).await;
-                    let (reply, result) = oneshot::channel();
-                    replay.send_modify(|group| group.get_mut().unwrap().finish = Some(reply));
-                    result.await.ok()
-                } => picture,
-            }
-        });
+        let Ok(tail) = wait_for_tail(&handle, frames.clone(), replay.clone()) else {
+            return;
+        };
         if let Some(picture) = tail
             && matches!(frames.has_changed(), Ok(false))
         {
@@ -356,6 +348,62 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
                 picture,
             });
         }
+    }
+}
+
+// The blocking decoder can outlive the time driver. Let the runtime own
+// and cancel the timer task, even if the input sender is still alive.
+fn wait_for_tail(
+    handle: &tokio::runtime::Handle,
+    mut frames: Frames,
+    replay: watch::Sender<Mutex<Group>>,
+) -> Result<Option<Arc<rusty_h265::Picture>>, tokio::task::JoinError> {
+    let until = Instant::now() + super::OVERTAKEN;
+    handle.block_on(handle.spawn(async move {
+        tokio::select! {
+            biased;
+            _ = frames.changed() => None,
+            picture = async {
+                tokio::time::sleep_until(until).await;
+                let (reply, result) = oneshot::channel();
+                replay.send_modify(|group| group.get_mut().unwrap().finish = Some(reply));
+                result.await.ok()
+            } => picture,
+        }
+    }))
+}
+
+#[test]
+fn device565_shutdown_cancels_the_tail_without_panicking() {
+    // A detached spawn_blocking panic does not fail a test. Join the
+    // worker and release it only after the time driver has shut down.
+    let observer = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for turn in 0..250 {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let (input, frames) = watch::channel(Mutex::new(Pending::default()));
+        let (replay, group) = watch::channel(Mutex::new(Group::default()));
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let worker = runtime.spawn_blocking(move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+            wait_for_tail(&tokio::runtime::Handle::current(), frames, replay)
+        });
+        ready.recv().unwrap();
+        let _keep_open = (turn % 2 == 0).then_some(input);
+        runtime.shutdown_background();
+        release.send(()).unwrap();
+        let result = observer.block_on(worker).expect("decoder panicked");
+        assert!(
+            matches!(result, Err(error) if error.is_cancelled()),
+            "turn {turn}"
+        );
+        assert!(group.borrow().lock().unwrap().finish.is_none());
     }
 }
 
