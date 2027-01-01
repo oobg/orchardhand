@@ -247,6 +247,7 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
     decoder.max_luma_samples = 4096 * 2160;
     let mut start = None;
     let mut group = Vec::new();
+    let mut replay = None;
     let mut bytes = 0;
     let handle = tokio::runtime::Handle::current();
     loop {
@@ -302,46 +303,102 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
             latest.send_replace(picture);
         }
 
-        // flush() would discard the live decoder's references. Keep only
-        // a bounded group of compressed access units for a separate drain
-        // when a marker is followed by silence. Never hold up the reader.
+        // flush() would discard the live decoder's references. Keep a
+        // separate decoder warm between packets so silence does not put
+        // the entire group on the critical path of a permission check.
         if frame.key {
             group.clear();
             bytes = 0;
+            replay = None;
         }
-        if !frame.marked
-            || bytes + frame.data.len() > super::MOST_BYTES
-            || group.len() >= MAX_FRAMES
-        {
+        // Bound the replay index and compressed data by bytes. A long
+        // group of small P pictures can far outlast the input queue.
+        let cost = frame.data.len() + size_of::<Sample>();
+        if !frame.marked || bytes + cost > super::MOST_BYTES {
             group.clear();
+            replay = None;
         } else if frame.key || !group.is_empty() {
-            bytes += frame.data.len();
+            bytes += cost;
             group.push(frame);
         }
-        if last_queued && !group.is_empty() {
-            let idle = tokio::time::timeout(super::OVERTAKEN, frames.changed());
-            if handle.block_on(idle).is_ok() {
+        if !last_queued
+            || group.is_empty()
+            || unique && output.count > prior && output.complete(&decoder, pts)
+        {
+            continue;
+        }
+        let until = Instant::now() + super::OVERTAKEN;
+        let tail = replay.get_or_insert_with(Replay::new);
+        match tail.catch_up(&group, &frames) {
+            Ok(true) => {}
+            // A packet interrupts work between pictures. Keep the prefix.
+            Ok(false) => continue,
+            Err(()) => {
+                group.clear();
+                replay = None;
                 continue;
             }
-            if let Some(picture) = drain_stationary(
-                &group,
-                &frames,
-                unique && output.count > prior && output.complete(&decoder, pts),
-            ) && let Some(last) = group.last()
-                && matches!(frames.has_changed(), Ok(false))
-            {
-                latest.send_replace(TapFrame::Current {
-                    came: last.began,
-                    generation,
-                    picture,
-                });
-            }
+        }
+        if handle
+            .block_on(tokio::time::timeout_at(until, frames.changed()))
+            .is_ok()
+        {
+            continue;
+        }
+        if let Some(picture) = replay.take().and_then(Replay::finish)
+            && let Some(last) = group.last()
+            && matches!(frames.has_changed(), Ok(false))
+        {
+            latest.send_replace(TapFrame::Current {
+                came: last.began,
+                generation,
+                picture,
+            });
         }
     }
 }
 
-// Interrupted, incomplete and reordered tails cannot attest to the last
-// packet. The main decoder stays intact for the next inter-coded picture.
+struct Replay {
+    decoder: Decoder,
+    next: usize,
+}
+
+impl Replay {
+    fn new() -> Self {
+        let mut decoder = Decoder::new();
+        decoder.max_luma_samples = 4096 * 2160;
+        Self { decoder, next: 0 }
+    }
+
+    fn catch_up(&mut self, group: &[Sample], frames: &Frames) -> Result<bool, ()> {
+        for sample in &group[self.next..] {
+            if !matches!(frames.has_changed(), Ok(false)) {
+                return Ok(false);
+            }
+            let tail = &mut self.decoder;
+            if tail
+                .push_annexb(&sample.data, Some(self.next as i64))
+                .is_err()
+                || tail.stats.errors != 0
+                || tail.stats.generated_refs != 0
+            {
+                return Err(());
+            }
+            while tail.next_frame().is_ok() {}
+            self.next += 1;
+        }
+        Ok(true)
+    }
+
+    // A trailing B picture can precede an earlier packet in display order.
+    fn finish(mut self) -> Option<Arc<rusty_h265::Picture>> {
+        self.decoder.flush();
+        let last = std::iter::from_fn(|| self.decoder.next_frame().ok()).last()?;
+        (last.pts == Some(self.next as i64 - 1)).then_some(last.picture)
+    }
+}
+
+#[cfg(test)]
 fn drain_stationary(
     group: &[Sample],
     frames: &Frames,
@@ -350,21 +407,12 @@ fn drain_stationary(
     if complete {
         return None;
     }
-    let mut tail = Decoder::new();
-    tail.max_luma_samples = 4096 * 2160;
-    for (i, sample) in group.iter().enumerate() {
-        if !matches!(frames.has_changed(), Ok(false)) {
-            return None;
-        }
-        tail.push_annexb(&sample.data, Some(i as i64)).ok()?;
-        if tail.stats.errors != 0 || tail.stats.generated_refs != 0 {
-            return None;
-        }
-        while tail.next_frame().is_ok() {}
-    }
-    tail.flush();
-    let last = std::iter::from_fn(|| tail.next_frame().ok()).last()?;
-    (last.pts == Some(group.len() as i64 - 1)).then_some(last.picture)
+    let mut replay = Replay::new();
+    replay
+        .catch_up(group, frames)
+        .ok()?
+        .then(|| replay.finish())
+        .flatten()
 }
 
 #[test]

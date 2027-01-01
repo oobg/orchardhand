@@ -4698,3 +4698,164 @@ async fn device563_last_marker_overtakes_display_close() {
         );
     }
 }
+
+#[tokio::test]
+async fn device564_quiet_replaykit_launch_display_and_clear() {
+    use crate::control::iphone::Reel;
+    let lag = Reel::stopped_animation().await;
+    tokio::time::pause();
+    let store = temporary();
+    for cold in [true, false] {
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        let device = phone.clone();
+        let once = std::sync::Once::new();
+        let control = control.asking_first(move || {
+            if cold && device.state().front == Front::App(CALCULATOR.into()) {
+                once.call_once(|| {
+                    // Foreground and orientation take 370 ms after permission.
+                    let marker = Instant::now() - 76 * MS;
+                    let (reel, _) = Reel::quiet_key(marker);
+                    let mut state = device.state();
+                    state.frozen_frame = Some(marker - lag);
+                    state.reel = Some(Box::new(reel));
+                    drop(state);
+                    let tapped = device.clone();
+                    device.during_input(move || {
+                        let mut state = tapped.state();
+                        state.frozen_frame = None;
+                        state.reel = None;
+                    });
+                });
+            }
+            Ok(())
+        });
+        let mut scenes = phone.state().screen.subscribe();
+        // Each settled picture has a matching report 46 ms later. Only
+        // unchanged sender totals follow until another actual redraw.
+        let reports = async {
+            loop {
+                scenes.changed().await.unwrap();
+                let scene = *scenes.borrow_and_update();
+                if !scene.is_still {
+                    continue;
+                }
+                let came = scene.changed.unwrap() + phone.state().pace.unwrap().settle;
+                tokio::time::sleep_until(came + 46 * MS).await;
+                if scenes.has_changed().unwrap() {
+                    continue;
+                }
+                let (reel, bytes) = Reel::quiet_key(came);
+                phone.state().reel = Some(Box::new(reel));
+                for second in 10.. {
+                    tokio::select! {
+                        _ = scenes.changed() => {
+                            scenes.mark_changed();
+                            break;
+                        },
+                        _ = sleep(1000 * MS) => {
+                            let mut state = phone.state();
+                            if state.frozen_frame.is_some() { break; }
+                            state.reel.as_mut().unwrap().sender_report(second, 1664, bytes);
+                        }
+                    }
+                }
+            }
+        };
+        let run = async {
+            let began = Instant::now();
+            let report = control.taps_with_result(open_sum()).await;
+            let trace = calls.since(began);
+            assert_eq!(calls.skips().permit_why, None);
+            assert_eq!(calls.skips().video_skip, None);
+            assert_eq!(report.done.len(), 11, "{:?} {trace:?}", report.stopped);
+            assert_eq!(lag, Duration::ZERO);
+            let first = trace.iter().find(|c| c.call == "touch").unwrap().at_ms;
+            assert_eq!(
+                trace
+                    .iter()
+                    .filter(|c| c.call == "read elements" && c.at_ms < first)
+                    .count(),
+                usize::from(cold)
+            );
+            assert_eq!(
+                phone
+                    .actions()
+                    .iter()
+                    .filter(|a| a.starts_with("down "))
+                    .count(),
+                10
+            );
+            assert!(cold || first < 1000);
+            assert!(store.dir().join("fixed-layout.json").is_file());
+            eprintln!("cold={cold} lag={lag:?} first={first}ms");
+            // Read during silence and let another SR cross the two ACs.
+            sleep(612 * MS).await;
+            let how = read_result(&phone, &control, &calls, true).await;
+            assert_eq!(calls.skips().display_skip, None);
+            for expected in [
+                crate::control::Change::Changed,
+                crate::control::Change::Same,
+            ] {
+                calls.clear();
+                let start = Instant::now();
+                let touched = phone.clone();
+                phone.during_input(move || touched.state().display_pixel = 255);
+                let done = clear_once(&control, how.clone()).await;
+                let trace = calls.since(start);
+                assert_eq!(done.outcome, Outcome::Sent, "{done:?} {trace:?}");
+                assert_eq!(done.change, expected);
+                assert!(!trace.iter().any(|c| c.call.starts_with("read element")));
+                assert!(start.elapsed() < 1000 * MS);
+                eprintln!("AC {expected:?} {:?} AX=0", start.elapsed());
+            }
+            assert!(store.dir().join("fixed-layout.json").is_file());
+        };
+        tokio::select! {
+            () = run => (),
+            () = reports => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device564_silent_launch_needs_a_matching_advancing_report() {
+    use crate::control::{PermitWhy, VideoSkip, iphone::Reel};
+    for case in ["absent", "repeated", "backwards", "pixels", "touch"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        let device = phone.clone();
+        let control = control.asking_first(move || {
+            if device.state().front == Front::App(CALCULATOR.into()) {
+                let came = Instant::now() - 92 * MS;
+                let (mut reel, bytes) = Reel::quiet_key(came);
+                let mut state = device.state();
+                match case {
+                    "absent" => reel = Reel::still_key(came),
+                    "repeated" => reel.sender_report(9, 1664, bytes),
+                    "backwards" => reel.sender_report(8, 1664, bytes),
+                    "pixels" => state.display_pixel = 255,
+                    "touch" => state.log.changed(true),
+                    _ => unreachable!(),
+                }
+                state.reel = Some(Box::new(reel));
+                state.frozen_frame = Some(came);
+            }
+            Ok(())
+        });
+        let began = Instant::now();
+        let report = control.taps_with_result(open_sum()).await;
+        assert!(report.stopped.is_some(), "{case}");
+        assert!(
+            !phone.actions().iter().any(|a| a.starts_with("down ")),
+            "{case}"
+        );
+        assert!(!store.dir().join("fixed-layout.json").exists());
+        if matches!(case, "absent" | "repeated" | "backwards") {
+            assert_eq!(began.elapsed(), 2710 * MS);
+            assert_eq!(calls.skips().video_skip, Some(VideoSkip::StaleAge));
+            assert_eq!(calls.skips().permit_why, Some(PermitWhy::Launch));
+        }
+    }
+}

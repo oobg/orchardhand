@@ -686,6 +686,9 @@ impl Scene {
 
 pub type Changes = watch::Receiver<Scene>;
 
+// A picture older than this needs independent evidence of stillness.
+const PAD_QUIET: Duration = Duration::from_millis(150);
+
 pub type TapObserver = Box<dyn Fn() -> Option<(TapFrame, FrontRevision)> + Send>;
 
 /// Local comparison only. A missing frame on a video device must not start a slow RPC.
