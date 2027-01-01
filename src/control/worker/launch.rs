@@ -321,11 +321,9 @@ impl<C: Connect> Worker<C> {
             return None;
         };
         let device = self.device.as_ref()?;
-        let is_last = came.elapsed() < seen::PAD_QUIET
-            || device.stationary_frame(*came)
-            || device.video_span().is_some_and(|(from, through)| {
-                from <= *came && through >= *came && through.elapsed() <= PICTURE_AFTER
-            });
+        // Packets that go on coming say nothing about that. The decoder may
+        // not have got to them yet.
+        let is_last = came.elapsed() < seen::PAD_QUIET || device.stationary_frame(*came);
         is_last.then_some(frame)
     }
 

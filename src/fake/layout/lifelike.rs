@@ -73,6 +73,8 @@ struct World {
     reads: Vec<Instant>,
     taps: u16,
     streaming: Instant,
+    /// The decoder goes no further than this, while packets still come.
+    decoded: Option<TapFrame>,
     script: Vec<(u32, Box<dyn FnOnce(&Lifelike) + Send>)>,
 }
 
@@ -111,6 +113,7 @@ impl Lifelike {
                 reads: vec![],
                 taps: 0,
                 streaming: Instant::now(),
+                decoded: None,
                 script: vec![],
             })),
         }
@@ -176,6 +179,9 @@ impl Lifelike {
 
     fn frame(&self) -> TapFrame {
         let world = self.world();
+        if let Some(frame) = &world.decoded {
+            return frame.clone();
+        }
         let now = Instant::now();
         let mut picture = rusty_h265::Picture::new(40, 64, 1, 8, 8);
         let scene = *world.scene.borrow();
@@ -224,6 +230,15 @@ impl Lifelike {
         if told {
             self.phone.change(5, app, 8);
         }
+    }
+
+    fn falls_behind(&self) {
+        let frame = self.frame();
+        self.world().decoded = Some(frame);
+    }
+
+    fn catches_up(&self) {
+        self.world().decoded = None;
     }
 
     fn locks(&self) {
@@ -650,6 +665,32 @@ async fn keys_that_move_are_read_again_or_not_tapped() {
         phone.world().content = 255
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_tap_goes_by_the_current_picture() {
+    // A decoder that catches up in time costs nothing.
+    let plain = cold(DEVICE, None, &[], |_| ()).await;
+    let ran = cold(DEVICE, None, &[], |phone| {
+        phone.then(1200, Lifelike::falls_behind);
+        phone.then(2100, Lifelike::catches_up);
+    })
+    .await;
+    assert_eq!((ran.downs(), ran.wrong()), (10, 0));
+    assert_eq!(ran.first(), plain.first());
+    let down = plain.first().unwrap() as u32 - DEVICE.launch;
+    for until in [200, 400, 900, 9000] {
+        // A picture counts as the current one for 150 ms.
+        for ms in (1300..down - 150).step_by(90) {
+            let ran = cold(DEVICE, None, &[], |phone| {
+                phone.then(ms - 20, Lifelike::falls_behind);
+                phone.then(ms, |phone| phone.world().content = 255);
+                phone.then(ms + until, Lifelike::catches_up);
+            })
+            .await;
+            assert_eq!(ran.wrong(), 0, "{until} at {ms} of {down}");
+        }
+    }
 }
 
 /// The next commands on the same phone, each in a process of its own.
