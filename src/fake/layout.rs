@@ -3886,6 +3886,10 @@ async fn device561_replaced_key_above_clear_blocks_contact() {
             done.outcome
         );
         assert_eq!((ax, ids), (1, 0));
+        assert_eq!(
+            calls.skips().display_why,
+            Some(crate::control::DisplayWhy::KeypadChanged)
+        );
         assert!(!store.dir().join("fixed-layout.json").exists());
         assert_eq!(done.outcome, Outcome::NotSent);
         assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
@@ -4307,5 +4311,270 @@ async fn device562_launch_requires_exact_rtcp_packet_counts() {
             }
             tokio::time::resume();
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device563_home_indicator_fades_through_the_display_read() {
+    let store = temporary();
+    for cold in [true, false] {
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        let began = Instant::now();
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        let trace = calls.since(began);
+        let first = trace.iter().find(|c| c.call == "touch").unwrap().at_ms;
+        let scans = trace
+            .iter()
+            .filter(|c| c.call == "read elements" && c.at_ms < first)
+            .count();
+        eprintln!("cold={cold} first={first} preTouchAX={scans}");
+        assert_eq!(scans, usize::from(cold));
+        if !cold {
+            assert_eq!(first, 930);
+        }
+        let fade = async {
+            sleep(170 * MS).await;
+            for n in 1..=80 {
+                let mut frame = phone.tap_frame();
+                let crate::control::TapFrame::Current { picture, .. } = &mut frame else {
+                    panic!()
+                };
+                Arc::make_mut(picture).planes[0].row_mut(63)[16] = n;
+                {
+                    let mut state = phone.state();
+                    state.burst = Some(Ok(frame));
+                    state.pulsing = true;
+                    state.frozen_frame = Some(Instant::now());
+                    state.pending_marker = state.frozen_frame;
+                }
+                sleep(20 * MS).await;
+            }
+        };
+        let start = Instant::now();
+        let (how, trace) = tokio::select! {
+            result = read_result_calls(&phone, &control, &calls, true) => result,
+            () = fade => panic!("display fell back: {:?}", *calls.skips()),
+        };
+        eprintln!("{trace:?} {:?}", *calls.skips());
+        assert!(
+            trace
+                .iter()
+                .find(|c| c.call == "read element identifier")
+                .unwrap()
+                .at_ms
+                < 1000
+        );
+        assert_eq!(calls.skips().display_skip, None);
+        assert!(start.elapsed() < 2000 * MS);
+        calls.clear();
+        let device = phone.clone();
+        phone.during_input(move || {
+            let mut state = device.state();
+            state.burst = None;
+            state.pulsing = false;
+            state.frozen_frame = None;
+            state.pending_marker = None;
+            state.display_pixel = 255;
+        });
+        for _ in 0..2 {
+            let began = Instant::now();
+            let done = clear_once(&control, how.clone()).await;
+            assert_eq!(done.outcome, Outcome::Sent, "{done:?}");
+            let trace = calls.since(began);
+            eprintln!("AC {:?} {trace:?}", began.elapsed());
+            assert!(!trace.iter().any(|c| c.call == "read elements"));
+            assert!(began.elapsed() < 1000 * MS);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device563_final_frame_between_selection_and_permission() {
+    for case in ["complete", "fragment", "marked"] {
+        early_clear(case).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device563_permit_timeout_preserves_the_saved_pad() {
+    early_clear("timeout").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn device563_stationary_promotion_cannot_cross_a_veto() {
+    for case in [
+        "digit",
+        "key",
+        "generation",
+        "revoked",
+        "replacement",
+        "turn",
+        "switch",
+        "lock",
+        "touch",
+        "moving",
+        "stop",
+        "close",
+        "takeover",
+    ] {
+        early_clear(case).await;
+    }
+}
+
+async fn early_clear(case: &'static str) {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    let how = read_result(&phone, &control, &calls, true).await;
+    let path = store.dir().join("fixed-layout.json");
+    let saved = fs::read(&path).unwrap();
+    calls.clear();
+    phone.state().actions.clear();
+    let device = phone.clone();
+    phone.during_input(move || {
+        let mut state = device.state();
+        state.pulsing = false;
+        state.frozen_frame = None;
+        state.pending_marker = None;
+        state.display_pixel = 255;
+    });
+    phone.state().ready = false;
+    phone.state().pace.as_mut().unwrap().ready = 10 * MS;
+    tokio::time::advance(std::time::Duration::from_micros(150)).await;
+    let began = Instant::now();
+    let packet = async {
+        sleep(25 * MS).await;
+        {
+            let mut state = phone.state();
+            state.frozen_frame = Some(Instant::now());
+            state.pulsing = case != "timeout";
+            if !matches!(case, "timeout" | "marked") {
+                state.pending_marker = state.frozen_frame;
+            }
+        }
+        if case == "fragment" {
+            sleep(20 * MS).await;
+            let mut state = phone.state();
+            state.pending_marker = Some(Instant::now());
+            state.frozen_frame = state.pending_marker;
+            state.decoding_until = Some(Instant::now() + 75 * MS);
+            return;
+        }
+        if matches!(case, "complete" | "marked" | "timeout") {
+            return;
+        }
+        sleep(65 * MS).await;
+        match case {
+            "digit" => phone.state().display_pixel = 1,
+            "key" => phone.state().keypad = Some(1),
+            "generation" => {
+                let mut frame = phone.tap_frame();
+                let crate::control::TapFrame::Current { generation, .. } = &mut frame else {
+                    panic!()
+                };
+                *generation += 1;
+                phone.state().burst = Some(Ok(frame));
+            }
+            "revoked" => phone.state().pending_marker = None,
+            "replacement" => phone.state().pending_marker = Some(Instant::now()),
+            "turn" => {
+                phone.state().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+            }
+            "switch" => {
+                let mut state = phone.state();
+                state.listener_front = Some(state.front.clone());
+                state.front = Front::App("other.calculator".into());
+            }
+            "lock" => phone.state().front = Front::Locked,
+            "touch" => phone.state().log.changed(true),
+            "moving" => phone.moves(),
+            "stop" => assert!(control.stop().await),
+            "close" => assert!(control.close().await),
+            "takeover" => assert!(control.hand_over("test").await.lifted),
+            _ => unreachable!(),
+        }
+    };
+    let (done, ()) = tokio::join!(clear_once(&control, how.clone()), packet);
+    let trace = calls.since(began);
+    eprintln!(
+        "{case} {:?} {:?} {trace:?} cache={}",
+        began.elapsed(),
+        *calls.skips(),
+        path.is_file()
+    );
+    // A failed direction check requests an observation, never another tap.
+    if case != "turn" {
+        assert!(!trace.iter().any(|c| c.call == "read elements"), "{case}");
+        assert!(began.elapsed() < 1000 * MS, "{case}");
+    }
+    if !matches!(case, "complete" | "marked" | "fragment") {
+        assert_eq!(done.outcome, Outcome::NotSent, "{case}");
+        assert!(
+            !phone.actions().iter().any(|a| a.starts_with("down")),
+            "{case}"
+        );
+        if case != "timeout" {
+            if matches!(case, "digit" | "key" | "generation") {
+                assert_eq!(
+                    calls.skips().permit_why,
+                    Some(crate::control::PermitWhy::FrameChanged)
+                );
+            }
+            assert!(!path.exists(), "{case}");
+            return;
+        }
+        assert_eq!(
+            calls.skips().permit_why,
+            Some(crate::control::PermitWhy::DeadlineDynamic)
+        );
+        assert_eq!(
+            calls.skips().taps_stop,
+            Some(crate::control::TapsStop::Permit)
+        );
+    } else {
+        assert_eq!(done.outcome, Outcome::Sent, "{done:?}");
+        let start = Instant::now();
+        let again = clear_once(&control, how).await;
+        assert_eq!(again.outcome, Outcome::Sent, "{again:?}");
+        assert!(!calls.since(start).iter().any(|c| c.call == "read elements"));
+        assert!(start.elapsed() < 1000 * MS);
+    }
+    assert_eq!(fs::read(path).unwrap(), saved);
+}
+
+#[tokio::test(start_paused = true)]
+async fn device563_last_marker_overtakes_display_close() {
+    for same in [true, false] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        let packet = async {
+            sleep(480 * MS).await;
+            let mut state = phone.state();
+            state.pending_marker = Some(Instant::now());
+            state.frozen_frame = state.pending_marker;
+            state.pulsing = true;
+            state.decoding_until = Some(Instant::now() + 110 * MS);
+            if !same {
+                state.keypad = Some(1);
+            }
+        };
+        let ((_, trace), ()) =
+            tokio::join!(read_result_calls(&phone, &control, &calls, same), packet);
+        assert_eq!(
+            trace.iter().filter(|c| c.call == "read elements").count(),
+            usize::from(!same),
+            "{trace:?}"
+        );
+        assert_eq!(
+            calls.skips().display_why,
+            (!same).then_some(crate::control::DisplayWhy::KeypadChanged)
+        );
     }
 }

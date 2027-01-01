@@ -3608,6 +3608,9 @@ fn answer_json(answer: &Answer, timing: bool) -> Result<serde_json::Value> {
 fn device27_diagnostics_are_only_visible_with_timing() {
     use crate::control::UnclearKind;
     let mut answer = Answer::new(answer::Ending::Failed, None);
+    let plain = answer_json(&answer, false).unwrap().to_string();
+    answer.skips.display_why = Some(crate::control::DisplayWhy::KeypadChanged);
+    answer.skips.permit_why = Some(crate::control::PermitWhy::DeadlineDynamic);
     answer.skips.video_skip = Some(crate::control::VideoSkip::RtcpOctets);
     answer.skips.stop_kind = Some(crate::control::StopKind::DispatchEpoch);
     answer.skips.stop_stage = Some(crate::control::StopStage::PreDown);
@@ -3620,6 +3623,9 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         answer.skips.unclear_kind = Some(kind);
         let with = answer_json(&answer, true).unwrap();
         let without = answer_json(&answer, false).unwrap();
+        assert_eq!(with["display_why"], "keypad_changed");
+        assert_eq!(with["permit_why"], "deadline_dynamic");
+        assert_eq!(without.to_string(), plain);
         assert_eq!(with["video_skip"], "rtcp_octets");
         assert_eq!(with["unclear_kind"], code);
         assert_eq!(with["stop_kind"], "dispatch_epoch");

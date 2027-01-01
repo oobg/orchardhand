@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     cli::times::LayoutFile,
-    control::{Batch, FrontRevision, Step},
+    control::{Batch, FrontRevision, PermitWhy, Step},
     elements::{self, CALCULATOR},
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,7 @@ pub(super) struct Contact {
     pub(super) isolated: bool,
     pub(super) stationary_since: Option<Instant>,
     pub(super) confirmed: Option<Confirmed>,
+    pub(super) timed_out: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -291,6 +292,10 @@ impl Cache {
         if let Some(file) = &self.file {
             file.discard();
         }
+        self.forget();
+    }
+
+    pub(super) fn forget(&mut self) {
         self.known = None;
         self.hit = false;
     }
@@ -826,6 +831,7 @@ impl<C: Connect> Worker<C> {
             isolated: stationary,
             stationary_since: stationary.then_some(selected),
             confirmed: None,
+            timed_out: false,
         });
         let cache = &mut self.reader.state.layouts;
         cache.known = Some(old);
@@ -905,7 +911,7 @@ impl<C: Connect> Worker<C> {
             ) && let Some(start) = device.launch_frame_start()
                 && start < until
                 && start <= Instant::now()
-                && self.finish_launch_frame(frame, video, start).await?
+                && self.finish_marked_frame(frame, video, start).await?
             {
                 return Ok(true);
             }
@@ -918,7 +924,7 @@ impl<C: Connect> Worker<C> {
     // that output or renew the wait for another access unit. The original
     // packet time limits both assembly and decoding, including time already
     // spent reconciling the foreground.
-    async fn finish_launch_frame(
+    pub(super) async fn finish_marked_frame(
         &mut self,
         frame: seen::FrameMark,
         video: &Option<(Scene, Changes)>,
@@ -962,18 +968,31 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         before: &BeforeDown,
     ) -> Result<(), Reason> {
+        let mut why = PermitWhy::Dispatch;
+        self.keypad_permit(expect, before, &mut why)
+            .await
+            .inspect_err(|_| self.skip(CalculatorSkip::Permit(why)))
+    }
+
+    async fn keypad_permit(
+        &mut self,
+        expect: &Expect,
+        before: &BeforeDown,
+        why: &mut PermitWhy,
+    ) -> Result<(), Reason> {
         let after = Instant::now();
         // A cached heartbeat can still name Calculator after FrontLog has
         // advanced. Compare the live epoch now and again in check_down.
         let latest = self.device.as_ref().and_then(Device::front_revision);
         self.check_dispatch(before, latest.as_ref())?;
+        *why = PermitWhy::NoContact;
         let contact = self.keypad_contact.as_ref().ok_or(Reason::Interrupted)?;
         let (frame, live, expected) = (contact.frame, contact.live, contact.screen.clone());
-        let stationary = contact.stationary_since;
+        let mut stationary = contact.stationary_since;
         let isolated = contact.isolated;
-        let until = contact.until;
-        self.check_prepared_view()?;
+        let mut until = contact.until;
         if live {
+            *why = PermitWhy::Surface;
             let (front, screen) = self
                 .device
                 .as_ref()
@@ -988,9 +1007,46 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::ScreenMoved);
             }
         }
+        let mut repeat = PermitWhy::RepeatEntry;
         loop {
+            *why = PermitWhy::Cancelled;
             self.go_on()?;
+            let assembling = matches!(
+                self.device.as_ref().map(Device::tap_frame),
+                Some(crate::control::TapFrame::Missing)
+            );
+            if stationary.is_none()
+                && self.tracks.batch.is_none()
+                && after < until
+                && (Instant::now() >= until || assembling)
+            {
+                *why = PermitWhy::IncompleteFrame;
+                if let Some(contact) = self.settle_selected_clear(until, why).await? {
+                    stationary = contact.stationary_since;
+                    until = contact.until;
+                    self.keypad_contact = Some(contact);
+                }
+            }
+            *why = repeat;
+            self.check_prepared_view()?;
             if Instant::now() >= until {
+                *why = if stationary.is_some() {
+                    PermitWhy::DeadlineStatic
+                } else {
+                    PermitWhy::DeadlineDynamic
+                };
+                // Only a missed picture deadline can leave the disk record
+                // intact. Recheck the original selection, surface and epoch.
+                if self
+                    .button
+                    .as_ref()
+                    .and_then(snapshot::Button::result_clear)
+                    .is_some()
+                    && self.check_layout().is_ok()
+                    && let Some(contact) = &mut self.keypad_contact
+                {
+                    contact.timed_out = true;
+                }
                 return Err(Reason::Interrupted);
             }
             if let Some(since) = stationary {
@@ -999,6 +1055,11 @@ impl<C: Connect> Worker<C> {
                 }
             } else if let Some(mark) = self.calculator_frame_after(Some(after)) {
                 if mark != frame || Instant::now() >= until {
+                    *why = if mark != frame {
+                        PermitWhy::FrameChanged
+                    } else {
+                        PermitWhy::DeadlineDynamic
+                    };
                     return Err(Reason::ScreenMoved);
                 }
                 break;
@@ -1012,8 +1073,9 @@ impl<C: Connect> Worker<C> {
             } else {
                 NOTICE
             };
+            *why = PermitWhy::Cancelled;
             self.hold(poll.min(left)).await?;
-            self.check_prepared_view()?;
+            repeat = PermitWhy::RepeatPoll;
         }
         if !live || stationary.is_some() {
             // An isolated identifier carries no bundle identity. A lock
@@ -1021,15 +1083,18 @@ impl<C: Connect> Worker<C> {
             // switch. Overlap a post-permission process query with rotation
             // unless an independent local surface already names the app.
             let independent = isolated || stationary.is_some() && self.contact_mark().is_some();
+            *why = PermitWhy::Foreground;
             let question = (independent && !live)
                 .then(|| self.question())
                 .transpose()?;
             // The native direction request overlaps the listener's next
             // lock heartbeat. Both must follow permission. If notifications
             // and video both lag, even a new beat can still name the old app.
+            *why = PermitWhy::Direction;
             self.recheck_direction(expect).await?;
             let beat_by = after + Duration::from_millis(400);
             loop {
+                *why = PermitWhy::RepeatPoll;
                 self.check_prepared_view()?;
                 if self
                     .news()
@@ -1037,12 +1102,14 @@ impl<C: Connect> Worker<C> {
                 {
                     break;
                 }
+                *why = PermitWhy::Heartbeat;
                 if Instant::now() >= beat_by {
                     return Err(Reason::Interrupted);
                 }
                 self.hold(NOTICE).await?;
             }
             if let Some(question) = question {
+                *why = PermitWhy::Foreground;
                 // Retries share the original permission's freshness deadline.
                 let (front, _) = Box::pin(
                     self.foreground(ForegroundCheck::Permit(question), after + self.limits.fresh),
@@ -1050,6 +1117,7 @@ impl<C: Connect> Worker<C> {
                 .await?;
                 self.judge(front, expect)?;
                 self.saw(expected_front(expect), after);
+                *why = PermitWhy::RepeatPoll;
                 self.check_prepared_view()?;
             }
         }
@@ -1058,16 +1126,21 @@ impl<C: Connect> Worker<C> {
         // picture or a lost stream spends the contact immediately.
         if let Some(since) = stationary {
             while !self.stationary_contact(since, after, frame) {
+                *why = PermitWhy::RepeatPoll;
                 self.check_prepared_view()?;
-                if Instant::now() >= until
-                    || self.result_frame() != Some(frame) && !self.pending_clear_frame(frame)
-                {
+                *why = PermitWhy::DeadlineStatic;
+                if Instant::now() >= until {
+                    return Err(Reason::Interrupted);
+                }
+                *why = PermitWhy::IncompleteFrame;
+                if self.result_frame() != Some(frame) && !self.pending_clear_frame(frame) {
                     return Err(Reason::Interrupted);
                 }
                 self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                     .await?;
             }
         }
+        *why = PermitWhy::Layout;
         self.keypad_contact
             .as_mut()
             .ok_or(Reason::Interrupted)?

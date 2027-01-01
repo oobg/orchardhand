@@ -2,6 +2,7 @@
 //! screen and the separate candidate for a repeated button.
 
 use super::*;
+use crate::control::PermitWhy;
 
 // The isolated reply is never a reusable screen. Only a previously
 // identified All Clear with unchanged keypad pixels can be offered once.
@@ -12,6 +13,27 @@ pub(super) struct Clear {
     pixels: seen::FrameMark,
     stream: Changes,
     reported: bool,
+}
+
+impl Clear {
+    // Compare every control against the original scan, including buttons
+    // above AC. Only the system strip below all controls can fade while
+    // reading the identifier. Input continues to use the full frame mark.
+    pub(super) fn display_mark(
+        &self,
+        frame: crate::control::TapFrame,
+        stream: &Changes,
+    ) -> Result<seen::FrameMark, crate::control::DisplayWhy> {
+        use crate::control::DisplayWhy;
+        if !stream.same_channel(&self.stream) {
+            return Err(DisplayWhy::ChannelChanged);
+        }
+        if seen::mark_between(frame.clone(), self.top, self.bottom) != Some(self.pixels) {
+            return Err(DisplayWhy::KeypadChanged);
+        }
+        seen::mark_between(frame, self.top.min(crate::control::TOP_EDGE), self.bottom)
+            .ok_or(DisplayWhy::NoSample)
+    }
 }
 
 pub(super) struct Button {
@@ -173,6 +195,7 @@ impl Button {
             isolated: self.clear_only,
             stationary_since: self.stationary.then_some(self.screen.began),
             confirmed: None,
+            timed_out: false,
         })
     }
 }
@@ -738,16 +761,124 @@ impl<C: Connect> Worker<C> {
         }
         // Static reuse requires either a caught-up decoder or continuous
         // dated coverage. A frozen decoder alone never qualifies.
-        if Instant::now() >= until {
-            if self.tracks.batch.is_some()
-                || button.result_clear().is_none()
-                || !matches!(self.device.as_ref().map(Device::tap_frame), Some(crate::control::TapFrame::Current { came, .. }) if came <= after)
+        let assembling = matches!(
+            self.device.as_ref().map(Device::tap_frame),
+            Some(crate::control::TapFrame::Missing)
+        ) && self
+            .device
+            .as_ref()
+            .and_then(Device::launch_frame_start)
+            .is_some();
+        if Instant::now() >= until || assembling {
+            if self.tracks.batch.is_some() || button.result_clear().is_none() {
+                return Ok(false);
+            }
+            if matches!(self.device.as_ref().map(Device::tap_frame), Some(crate::control::TapFrame::Current { came, .. }) if came <= after)
+            {
+                button.stationary = true;
+                if self.can_repeat(button) {
+                    return Ok(true);
+                }
+            }
+            // The last frame may still be younger than the quiet interval
+            // when AC immediately follows delivery of the display.
+            // This check precedes permission and emits no permit diagnostics.
+            let mut why = PermitWhy::IncompleteFrame;
+            if self
+                .settle_clear_frame(button, until, None, &mut why)
+                .await?
+                .is_none()
             {
                 return Ok(false);
             }
-            button.stationary = true;
         }
         Ok(self.can_repeat(button))
+    }
+
+    // The first post-selection frame can also be the last. If it began
+    // inside the dynamic window, let that one picture prove stillness.
+    // Never renew a moving selection or extend a batch or launch permit.
+    pub(super) async fn settle_selected_clear(
+        &mut self,
+        until: Instant,
+        why: &mut PermitWhy,
+    ) -> Result<Option<layout::Contact>, Reason> {
+        let Some(mut button) = self.button.take() else {
+            return Ok(None);
+        };
+        // Keep the button out of check_prepared_view while the decoder
+        // catches up. The original scene and stream stay pinned below.
+        let selected = button.selected_at;
+        let result = self
+            .settle_clear_frame(&mut button, until, selected, why)
+            .await;
+        self.button = Some(button);
+        result
+    }
+
+    async fn settle_clear_frame(
+        &mut self,
+        button: &mut Button,
+        until: Instant,
+        after: Option<Instant>,
+        why: &mut PermitWhy,
+    ) -> Result<Option<layout::Contact>, Reason> {
+        let Some(contact) = button.result_clear() else {
+            return Ok(None);
+        };
+        let marker = self.device.as_ref().and_then(Device::launch_frame_start);
+        let Some(start) = marker
+            .or_else(|| self.completed_result().map(|(_, came)| came))
+            .filter(|at| {
+                Some(*at) > after
+                    && *at < until
+                    && *at <= Instant::now()
+                    && at.elapsed() < seen::PAD_QUIET
+            })
+        else {
+            return Ok(None);
+        };
+        let video = &button.screen.video;
+        if marker.is_some()
+            && !self
+                .finish_marked_frame(contact.frame, video, start)
+                .await?
+        {
+            return Err(Reason::Interrupted);
+        }
+        let quiet = start + seen::PAD_QUIET;
+        loop {
+            *why = PermitWhy::Cancelled;
+            self.go_on()?;
+            *why = PermitWhy::RepeatPoll;
+            self.check_prepared_view()?;
+            if !self.same_video(None, video) {
+                return Err(Reason::Interrupted);
+            }
+            *why = PermitWhy::IncompleteFrame;
+            if marker.is_some()
+                && self.device.as_ref().and_then(Device::launch_frame_start) != marker
+            {
+                return Err(Reason::Interrupted);
+            }
+            let (mark, came) = self.completed_result().ok_or(Reason::Interrupted)?;
+            if mark != contact.frame || came != start {
+                *why = PermitWhy::FrameChanged;
+                return Err(Reason::Interrupted);
+            }
+            if Instant::now() >= quiet {
+                button.stationary = true;
+                let mut contact = button.result_clear().ok_or(Reason::Interrupted)?;
+                contact.confirmed = Some(layout::Confirmed {
+                    came: start,
+                    checked: Instant::now(),
+                });
+                return Ok(Some(contact));
+            }
+            *why = PermitWhy::Cancelled;
+            self.hold(NOTICE.min(quiet.saturating_duration_since(Instant::now())))
+                .await?;
+        }
     }
 
     /// The listener can still say Calculator at both ends of an AX scan
