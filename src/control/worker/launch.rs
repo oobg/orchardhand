@@ -7,7 +7,7 @@
 //! again after permission. How long the launch took never decides a tap. Old
 //! evidence is replaced instead.
 use super::{seen::FrameMark, *};
-use crate::control::{LaunchTrace, OpenedBy, PadKept, TapFrame};
+use crate::control::{FrontRevision, LaunchTrace, NoUse, OpenedBy, PadKept, TapFrame};
 
 /// The direct list can name the app that was left for a moment.
 const ASK_AGAIN: Duration = POLL;
@@ -30,6 +30,13 @@ pub(super) struct Cold {
     answered: Option<(Front, Instant, Option<(u64, u64, u64)>)>,
     watch: Option<Watch>,
     last: Option<FrameMark>,
+    /// What the listener knew when the question went out and when it was
+    /// answered. Only tells why an answer was of no use.
+    asked_on: Option<FrontRevision>,
+    /// Where the log of the listener began for this launch. Only tells what
+    /// came in between when the launch stops.
+    pub(super) since: Option<batch::TapEvents>,
+    heard_on: Option<FrontRevision>,
     /// What the chosen points were read from.
     pub(super) pad: Option<Box<layout::Pad>>,
     pub(super) trace: LaunchTrace,
@@ -62,6 +69,14 @@ impl Cold {
     pub(super) fn begin(&mut self, replied: Instant, settle_by: Instant) {
         self.replied = Some(replied);
         self.settle_by = Some(settle_by);
+        self.trace.dropped.get_or_insert(0);
+        self.trace.redraws.get_or_insert(0);
+        self.trace.app_asked.get_or_insert(0);
+        self.trace.app_unused.get_or_insert_default();
+    }
+
+    fn no_use(&mut self, why: NoUse) {
+        self.trace.app_unused.get_or_insert_default().add(why);
     }
 
     pub(super) fn has_begun(&self) -> bool {
@@ -115,8 +130,42 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) fn tell_launch(&self) {
-        if let Some(cold) = &self.cold {
-            self.skip(CalculatorSkip::Launch(cold.trace));
+        let trace = self.cold.as_ref().map(|cold| cold.trace).or(self.warm);
+        if let Some(trace) = trace {
+            self.skip(CalculatorSkip::Launch(trace));
+        }
+    }
+
+    /// A launch that ended before the first tap, whatever the stage.
+    pub(super) fn tell_stopped_launch(&self, reason: Option<&Reason>) {
+        self.tell_launch();
+        if let Some(since) = self.cold.as_ref().and_then(|cold| cold.since.as_ref())
+            && reason == Some(&Reason::Interrupted)
+        {
+            let rev = self.device.as_ref().and_then(Device::front_revision);
+            let app = Expect::App(crate::elements::CALCULATOR.into());
+            let broken = rev.and_then(|rev| since.broken_by(&rev, &app));
+            self.skip(CalculatorSkip::Again(broken.map(|(why, _)| why), false));
+        }
+    }
+
+    pub(super) fn launch_trace(&mut self) -> &mut LaunchTrace {
+        match &mut self.cold {
+            Some(cold) => &mut cold.trace,
+            None => self.warm.get_or_insert_default(),
+        }
+    }
+
+    /// An answer to one of the questions after permission.
+    pub(super) fn asks_in_launch(&mut self) {
+        if let Some(cold) = &mut self.cold {
+            *cold.trace.app_asked.get_or_insert(0) += 1;
+        }
+    }
+
+    pub(super) fn no_use_in_launch(&mut self, why: NoUse) {
+        if let Some(cold) = &mut self.cold {
+            cold.no_use(why);
         }
     }
 
@@ -140,7 +189,12 @@ impl<C: Connect> Worker<C> {
         {
             cold.trace.listener_ms = cold.since();
         }
-        let epoch = self.front_epoch();
+        let revision = self.device.as_ref().and_then(Device::front_revision);
+        let epoch = revision.as_ref().map(FrontRevision::epoch);
+        let since = |old: &Option<FrontRevision>| match (old, &revision) {
+            (Some(old), Some(now)) => now.no_use_since(old),
+            _ => NoUse::Listener,
+        };
         let Some(cold) = &mut self.cold else {
             return Ok(None);
         };
@@ -149,13 +203,16 @@ impl<C: Connect> Worker<C> {
         if is_old && cold.question.is_none() && cold.ask_at.is_none() {
             cold.answered = None;
             cold.ask_at = Some(now);
+            cold.no_use(since(&cold.heard_on));
         }
         if cold.ask_at.is_some_and(|at| at <= now) {
             cold.ask_at = None;
             let question = self.question()?;
             if let Some(cold) = &mut self.cold {
                 cold.question = Some((question, now));
+                cold.asked_on.clone_from(&revision);
             }
+            self.asks_in_launch();
             return Ok(None);
         }
         let Some((mut question, asked)) = cold.question.take_if(|(q, _)| q.is_finished()) else {
@@ -169,6 +226,7 @@ impl<C: Connect> Worker<C> {
             Some(Ok(front)) if is_expected(&front, expect) => {
                 cold.at_home = false;
                 cold.answered = Some((front.clone(), asked, epoch));
+                cold.heard_on = revision;
                 Ok(Some(front))
             }
             Some(Ok(front)) => {
@@ -181,15 +239,25 @@ impl<C: Connect> Worker<C> {
                 {
                     cold.ask_at = Some(now + ASK_AGAIN);
                     cold.at_home = true;
+                    cold.no_use(NoUse::Home);
                     return Ok(None);
                 }
                 Ok(Some(front))
             }
             Some(Err(Fault::ForegroundChanged)) | None => {
                 cold.ask_at = Some(now + NOTICE);
+                cold.no_use(match since(&cold.asked_on) {
+                    // Nothing but this answer tells of it.
+                    NoUse::Old => NoUse::News,
+                    why => why,
+                });
                 Ok(None)
             }
-            Some(Err(Fault::Slow | Fault::Failed(_))) if !cold.retried => {
+            Some(Err(fault @ (Fault::Slow | Fault::Failed(_)))) if !cold.retried => {
+                cold.no_use(match fault {
+                    Fault::Slow => NoUse::Slow,
+                    _ => NoUse::Failed,
+                });
                 cold.retried = true;
                 cold.ask_at = Some(now);
                 Ok(None)
@@ -286,10 +354,15 @@ impl<C: Connect> Worker<C> {
             }
             self.keypad_beat(until).await?;
         }
+        let moved = self.scene().and_then(|scene| scene.last_moved());
         if let Some(cold) = &mut self.cold
             && cold.trace.still_ms.is_none()
         {
             cold.trace.still_ms = cold.since();
+            cold.trace.stopped_ms = moved.and_then(|at| {
+                let ms = at.saturating_duration_since(cold.replied?).as_millis();
+                u32::try_from(ms).ok()
+            });
         }
         Ok(())
     }
@@ -456,6 +529,7 @@ impl<C: Connect> Worker<C> {
                 }
                 if let Some(cold) = &mut self.cold {
                     cold.ask_at = Some(Instant::now());
+                    cold.no_use(NoUse::Early);
                 }
             }
             let now = Instant::now();

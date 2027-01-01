@@ -3616,6 +3616,11 @@ fn device27_diagnostics_are_only_visible_with_timing() {
     answer.skips.video_skip = Some(crate::control::VideoSkip::RtcpOctets);
     answer.skips.stop_kind = Some(crate::control::StopKind::DispatchEpoch);
     answer.skips.stop_stage = Some(crate::control::StopStage::PreDown);
+    answer.skips.broken_by = Some(crate::control::Break::Gap);
+    answer.skips.read_again = Some(true);
+    answer.skips.repeat_why = Some(crate::control::RepeatWhy::NoPicture);
+    answer.skips.pad_gone = Some(crate::control::PadGone::ClearTimeout);
+    answer.skips.pad_file = Some(crate::control::PadFile::SizeOnly);
     for (kind, code) in [
         (UnclearKind::NoMarker, "no_marker"),
         (UnclearKind::MultiApp, "multi_app"),
@@ -3633,7 +3638,22 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         assert_eq!(with["unclear_kind"], code);
         assert_eq!(with["stop_kind"], "dispatch_epoch");
         assert_eq!(with["stop_stage"], "pre_down");
-        for name in ["video_skip", "unclear_kind", "stop_kind", "stop_stage"] {
+        assert_eq!(with["broken_by"], "gap");
+        assert_eq!(with["read_again"], true);
+        assert_eq!(with["repeat_why"], "no_picture");
+        assert_eq!(with["pad_gone"], "clear_timeout");
+        assert_eq!(with["pad_file"], "size_only");
+        for name in [
+            "video_skip",
+            "unclear_kind",
+            "stop_kind",
+            "stop_stage",
+            "broken_by",
+            "read_again",
+            "repeat_why",
+            "pad_gone",
+            "pad_file",
+        ] {
             assert!(without.get(name).is_none());
         }
     }

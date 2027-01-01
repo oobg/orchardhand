@@ -2026,10 +2026,12 @@ async fn timing_reports_only_fixed_codes_and_resets_between_commands() {
             "display_skip": "handle",
             "front_changed": 1,
             "launch": {
-                "home_ms": 0, "home": "not_needed",
+                "before_ms": 0, "home_ms": 0, "home": "not_needed",
                 "opened_ms": 75, "opened_by": "notice",
-                "still_ms": 300, "listener_ms": 600, "text_ms": 300,
-                "chosen_ms": 1910, "checked_ms": 2280,
+                "stopped_ms": 50, "still_ms": 300, "listener_ms": 600,
+                "app_asked": 4, "app_unused": { "all": 1, "news": 1 },
+                "text_ms": 300, "dropped": 0,
+                "chosen_ms": 1910, "checked_ms": 2280, "redraws": 0,
                 "late": false, "pad": "yes"
             }
         })
@@ -5171,6 +5173,14 @@ async fn early_clear(case: &'static str, dir: &Path) {
             !phone.actions().iter().any(|a| a.starts_with("down")),
             "{case}"
         );
+        use crate::control::{PadFile, PadGone};
+        let skips = *calls.skips();
+        // Only the timeout costs the saved points.
+        let gone = match case {
+            "timeout" => (PadGone::ClearTimeout, PadFile::SizeOnly),
+            _ => (PadGone::Clear, PadFile::Kept),
+        };
+        assert_eq!(skips.pad_gone.zip(skips.pad_file), Some(gone), "{case}");
         if case != "timeout" {
             if matches!(case, "digit" | "key" | "generation") {
                 assert_eq!(

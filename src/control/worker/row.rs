@@ -105,12 +105,18 @@ impl<C: Connect> Worker<C> {
         self.show_keyboard().await;
         self.trust_events = true;
         let since = self.opened.clone().filter(|_| after_open);
+        if let Some(cold) = &mut self.cold {
+            cold.since.clone_from(&since);
+        }
         let chosen = Box::pin(self.choose_sequence(steps, &expect, after_open, false)).await;
         if matches!(chosen, Err(Reason::Interrupted))
             && let Some(since) = since
             && let Some(events) = self.may_start_over(&since, &expect)
         {
             self.start_over(events, &expect).await?;
+            if let Some(cold) = &mut self.cold {
+                cold.since.clone_from(&self.opened);
+            }
             return Box::pin(self.choose_sequence(steps, &expect, after_open, true)).await;
         }
         chosen
@@ -187,15 +193,21 @@ impl<C: Connect> Worker<C> {
                 && !again
                 && let Some((ground, points)) = Box::pin(self.try_layout(steps, expect))
                     .await
-                    .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Layout)))?
+                    .inspect_err(|_| {
+                        self.skip(CalculatorSkip::Taps(TapsStop::Layout));
+                        self.tell_launch();
+                    })?
             {
+                self.tell_launch();
                 // Display handles belong only to the scan that produced them.
                 return Ok((ground, points, None));
             }
             if !overlaps && self.reader.managed && self.reader.state.layouts.collecting() {
                 // The saved pad was of no use, so this is a cold launch.
                 let mut cold = launch::Cold::default();
+                cold.trace = self.warm.take().unwrap_or_default();
                 cold.begin(timing.replied, timing.settle_by);
+                cold.since.clone_from(&self.opened);
                 self.cold = Some(Box::new(cold));
             }
         }

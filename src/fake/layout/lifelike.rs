@@ -915,3 +915,61 @@ async fn a_second_try_is_checked_like_the_first() {
         }
     }
 }
+
+/// Where the time of a launch went, and why something from it did not count.
+#[tokio::test(start_paused = true)]
+async fn a_launch_tells_what_it_waited_for() {
+    let store = temporary();
+    let line = Timeline {
+        exact: Some(0),
+        ..DEVICE
+    };
+    for run in 0..3 {
+        // The last one has another picture than the saved pad.
+        let phone = Lifelike::new(line);
+        phone.world().content = if run == 2 { 255 } else { 0 };
+        let (control, calls) = start(&phone, store.dir());
+        let ran = launch(phone, &control, &calls, &[]).await;
+        ran.tell(&format!("run {run}"));
+        assert_eq!(ran.downs(), 10, "{run}");
+        let trace = ran.skips.launch.unwrap();
+        let begun = ran.calls.iter().find(|c| c.call == "launch").unwrap().at_ms;
+        let before = u64::from(trace.before_ms.unwrap());
+        assert!(before > 0 && before <= begun, "{before} of {begun}");
+        // The detector needs a moment to be sure that nothing moves.
+        let (stopped, still) = (trace.stopped_ms.unwrap(), trace.still_ms.unwrap());
+        assert!(stopped + 150 <= still, "{stopped} {still}");
+        assert_eq!((trace.dropped, trace.redraws), (Some(0), Some(0)));
+        assert!(trace.app_asked.unwrap() >= 2);
+        assert_eq!(trace.pad_match, [None, Some(true), Some(false)][run]);
+    }
+    // An answer that news came after is of no use, and neither is a slow one.
+    let ran = cold(DEVICE, None, &[], |phone| {
+        phone.then(2000, |phone| phone.phone.change(3, CALC, 8));
+    })
+    .await;
+    let trace = ran.skips.launch.unwrap();
+    let unused = trace.app_unused.unwrap();
+    assert!(unused.all >= 1 && unused.news >= 1, "{unused:?}");
+    let sum = unused.news + unused.layout + unused.listener + unused.home;
+    let rest = unused.slow + unused.failed + unused.early + unused.old;
+    assert_eq!(unused.all, sum + rest);
+    assert!(trace.app_asked.unwrap() > unused.all);
+    // What stopped it is told in every stage before the first tap.
+    for (ms, what, why) in [
+        (
+            2000,
+            (|phone| phone.phone.touched()) as fn(&Lifelike),
+            Break::Touch,
+        ),
+        (3700, |phone| phone.phone.touched(), Break::Touch),
+        (3000, |phone| phone.phone.delay_sign(900 * MS), Break::Gap),
+    ] {
+        let ran = cold(DEVICE, None, &[], |phone| phone.then(ms, what)).await;
+        let skips = ran.skips;
+        assert_eq!(ran.downs(), 0, "{ms} {skips:?}");
+        assert_eq!(skips.broken_by, Some(why), "{ms} {skips:?}");
+        assert_eq!(skips.read_again, Some(false), "{ms} {skips:?}");
+        assert!(skips.launch.is_some(), "{ms} {skips:?}");
+    }
+}

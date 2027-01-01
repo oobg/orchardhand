@@ -199,7 +199,7 @@ impl<C: Connect> Worker<C> {
         let mut pad = Tree::new(raw, true, Some(&reading.view.front));
         if !self.reader.state.layouts.matches_pad(&pad) {
             self.skip(CalculatorSkip::Display(SkipReason::Keypad));
-            self.reader.state.layouts.invalidate();
+            self.reader.state.layouts.invalidate(PadGone::Keys);
             return Ok(None);
         }
         // The reconciled launch and the same listener cover this entire

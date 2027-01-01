@@ -353,6 +353,55 @@ pub enum CalculatorSkip {
     /// What came in between, and whether everything was read and checked anew.
     Again(Option<Break>, bool),
     Repeat(RepeatWhy),
+    /// Why the saved pad was no longer gone by, and what became of its file.
+    Pad(PadGone, PadFile),
+}
+
+/// Why a pad that was known or saved did not stay. Never tells where a key is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PadGone {
+    /// A reading has other keys, or has them somewhere else.
+    Keys,
+    /// Another version of the app, or none was told.
+    Version,
+    /// The app is one to keep out of view.
+    KeptOut,
+    /// The run did not get to its end.
+    Unfinished,
+    /// The listener was not sure of the app.
+    Monitor,
+    /// The file has another pad than this process knows.
+    File,
+    /// The arrival of the app was not seen, or something else was.
+    News,
+    Bounds,
+    /// The pixels of the app are not the same.
+    Pixels,
+    /// No picture came in time to compare.
+    Picture,
+    /// Something spoke against everything that was known about the screen.
+    Veto,
+    /// The result could not be read.
+    Result,
+    /// A Clear key was not pressed.
+    Clear,
+    /// The same, because no picture came in time.
+    ClearTimeout,
+    /// The launch ended at Home.
+    Home,
+    /// Everything was read once more.
+    ReadAgain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PadFile {
+    /// Only this process forgot it.
+    Kept,
+    /// The size of the screen stays in it, but no key.
+    SizeOnly,
+    Deleted,
 }
 
 /// Why a result on the screen no longer vouched for its Clear key.
@@ -380,6 +429,9 @@ pub enum RepeatWhy {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LaunchTrace {
+    /// From the start of this step until the iPhone was asked to open the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_ms: Option<u32>,
     /// Spent before the launch on a settled Home, and how that ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub home_ms: Option<u32>,
@@ -390,12 +442,21 @@ pub struct LaunchTrace {
     pub opened_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opened_by: Option<OpenedBy>,
-    /// The detector saw the screen stop moving, which was noticed then.
+    /// The last motion before the screen counted as still, and when that was
+    /// noticed. Motion from before the reply counts as 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub still_ms: Option<u32>,
     /// The listener had reconciled Calculator by then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listener_ms: Option<u32>,
+    /// How often the iPhone was asked for the app in front, and why an
+    /// answer was of no use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_asked: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_unused: Option<Unused>,
     /// The reading that the points came from began.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_ms: Option<u32>,
@@ -415,9 +476,74 @@ pub struct LaunchTrace {
     /// The launch window had closed, so nothing seen before counted for the tap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub late: Option<bool>,
+    /// Whether the screen had the same pixels as the saved pad.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pad_match: Option<bool>,
     /// Whether the pad could be kept for the next run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pad: Option<PadKept>,
+}
+
+/// Answers about the app in front that did not count, by reason.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Unused {
+    /// All of them. The others are only there when they are not 0.
+    pub all: u32,
+    /// The iPhone told of an app meanwhile or right after it.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub news: u32,
+    /// Something else changed on the screen.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub layout: u32,
+    /// The listener was replaced, or lost a beat.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub listener: u32,
+    /// It still named Home.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub home: u32,
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub slow: u32,
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub failed: u32,
+    /// Asked before the reading had ended.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub early: u32,
+    /// It was too old when it came.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub old: u32,
+}
+
+fn is_none_of(count: &u32) -> bool {
+    *count == 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoUse {
+    News,
+    Layout,
+    Listener,
+    Home,
+    Slow,
+    Failed,
+    Early,
+    Old,
+}
+
+impl Unused {
+    fn add(&mut self, why: NoUse) {
+        self.all += 1;
+        *match why {
+            NoUse::News => &mut self.news,
+            NoUse::Layout => &mut self.layout,
+            NoUse::Listener => &mut self.listener,
+            NoUse::Home => &mut self.home,
+            NoUse::Slow => &mut self.slow,
+            NoUse::Failed => &mut self.failed,
+            NoUse::Early => &mut self.early,
+            NoUse::Old => &mut self.old,
+        } += 1;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1033,6 +1159,32 @@ impl FrontRevision {
 
     fn epoch(&self) -> (u64, u64, u64) {
         (self.source, self.changes, self.foreground_events)
+    }
+
+    /// What made an answer from `old` worthless. Only for `--timing`.
+    fn no_use_since(&self, old: &Self) -> NoUse {
+        let mut news = self.past.iter().filter(|(at, _)| {
+            // Everything from `old` on that is still known.
+            *at >= old.foreground_events
+        });
+        if self.source != old.source
+            || news.any(|(_, past)| {
+                matches!(
+                    past,
+                    Past::Broken(Break::Gap | Break::Lost | Break::Unnamed | Break::Unclear)
+                )
+            })
+        {
+            NoUse::Listener
+        } else if self.foreground_events != old.foreground_events
+            || self.app_changes != old.app_changes
+        {
+            NoUse::News
+        } else if self.changes != old.changes {
+            NoUse::Layout
+        } else {
+            NoUse::Old
+        }
     }
 
     // Even an identified departure cannot establish which app stayed.

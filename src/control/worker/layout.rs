@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     cli::times::LayoutFile,
-    control::{Batch, FrontRevision, HomeWait, PadKept, PermitWhy, Step},
+    control::{Batch, FrontRevision, HomeWait, PadFile, PadKept, PermitWhy, Step},
     elements::{self, CALCULATOR},
 };
 use serde::{Deserialize, Serialize};
@@ -209,6 +209,8 @@ pub(super) struct Cache {
     recheck: Option<Recheck>,
     pub(super) changed_result: bool,
     restore: bool,
+    /// Not told yet.
+    gone: Option<(PadGone, PadFile)>,
 }
 
 fn calculator_version(apps: &[App]) -> Option<&str> {
@@ -243,7 +245,7 @@ impl Cache {
 
     pub(super) fn check_pad(&mut self, tree: &Tree) -> bool {
         if self.known.is_some() && !self.matches_pad(tree) {
-            self.invalidate();
+            self.invalidate(PadGone::Keys);
             return false;
         }
         true
@@ -253,7 +255,7 @@ impl Cache {
         if let Some(old) = &self.known
             && calculator_version(apps) != Some(old.version.as_str())
         {
-            self.invalidate();
+            self.invalidate(PadGone::Version);
         }
     }
 
@@ -264,7 +266,7 @@ impl Cache {
             if old.layout.agrees(tree) && frame.geometry == old.frame.geometry {
                 old.frame = frame;
             } else {
-                self.invalidate();
+                self.invalidate(PadGone::Keys);
             }
         }
     }
@@ -290,7 +292,7 @@ impl Cache {
         self.hit = false;
         self.recheck = None;
         if blocked.iter().any(|id| id.eq_ignore_ascii_case(CALCULATOR)) {
-            self.invalidate();
+            self.invalidate(PadGone::KeptOut);
             self.file = None;
         } else if let Some(batch) = sequence {
             // Only Calculator sequences can validate or discard its saved pad.
@@ -305,17 +307,32 @@ impl Cache {
         }
     }
 
-    pub(super) fn invalidate(&mut self) {
-        if let Some(file) = &self.file {
+    pub(super) fn invalidate(&mut self, why: PadGone) {
+        let was_there = self.file.as_ref().is_some_and(|file| {
+            let was_there = file.exists();
             file.discard();
+            was_there
+        });
+        if was_there {
+            self.note_gone(why, PadFile::Deleted);
         }
-        self.forget();
+        self.forget(why);
     }
 
     /// The file stays. Every launch compares it with the screen anyway.
-    pub(super) fn forget(&mut self) {
+    pub(super) fn forget(&mut self, why: PadGone) {
+        if self.known.is_some() {
+            self.note_gone(why, PadFile::Kept);
+        }
         self.known = None;
         self.hit = false;
+    }
+
+    fn note_gone(&mut self, why: PadGone, file: PadFile) {
+        let was_kept = matches!(self.gone, Some((_, PadFile::Kept)));
+        if self.gone.is_none() || was_kept && file != PadFile::Kept {
+            self.gone = Some((why, file));
+        }
     }
 
     pub(super) fn before_launch(&mut self, rev: Option<&FrontRevision>, origin: &Front) {
@@ -365,19 +382,32 @@ impl Cache {
     // untried launch from Home can keep a reported pad, whose bounds are
     // independently checked. An AC that got no picture costs a new scan.
     pub(super) fn timeout(&mut self, stopped_at_home: bool) {
-        self.forget();
-        if let Some(file) = &self.file
-            && !file.update(|saved| match saved {
-                Saved::Pad(layout) if !stopped_at_home || !layout.reported => Some(Saved::Bounds {
+        let why = match stopped_at_home {
+            true => PadGone::Home,
+            false => PadGone::ClearTimeout,
+        };
+        self.forget(why);
+        let Some(file) = &self.file else {
+            return;
+        };
+        let mut left = None;
+        if !file.update(|saved| match saved {
+            Saved::Pad(layout) if !stopped_at_home || !layout.reported => {
+                left = Some(PadFile::SizeOnly);
+                Some(Saved::Bounds {
                     width: layout.width,
                     height: layout.height,
                     orientation: layout.orientation,
-                }),
-                _ => None,
-            })
-        {
+                })
+            }
+            _ => None,
+        }) {
             // A busy or unreadable record must not retain usable points.
+            left = file.exists().then_some(PadFile::Deleted);
             file.discard();
+        }
+        if let Some(left) = left {
+            self.note_gone(why, left);
         }
     }
 
@@ -393,7 +423,7 @@ impl Cache {
         }
         let hit = std::mem::take(&mut self.hit);
         if !ok {
-            self.invalidate();
+            self.invalidate(PadGone::Unfinished);
         } else if !hit && let Some(file) = &self.file {
             if let Some(new) = &self.known {
                 if !file.save(&new.layout) {
@@ -478,6 +508,17 @@ impl<C: Connect> Worker<C> {
         }
         self.waited_at_home(Some(began), how);
         Ok(())
+    }
+
+    fn compared_pad(&mut self, is_same: bool) {
+        self.launch_trace().pad_match = Some(is_same);
+    }
+
+    /// Before the answer of a command goes out.
+    pub(super) fn tell_pad(&mut self) {
+        if let Some((why, file)) = self.reader.state.layouts.gone.take() {
+            self.skip(CalculatorSkip::Pad(why, file));
+        }
     }
 
     fn waited_at_home(&mut self, began: Option<Instant>, how: HomeWait) {
@@ -639,7 +680,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
     ) -> Result<Option<(batch::Ground, Vec<Point>)>, Reason> {
         let cache = &mut self.reader.state.layouts;
-        cache.forget();
+        cache.forget(PadGone::File);
         let Some(Saved::Pad(layout)) = cache.file.as_ref().and_then(LayoutFile::load::<Saved>)
         else {
             return Ok(None);
@@ -670,7 +711,9 @@ impl<C: Connect> Worker<C> {
         let found = self.picture_now().and_then(|now| {
             let frame = seen::mark(now.clone())?;
             let pixels = seen::pad_digest(now, from, frame)?;
-            (layout.check == layout.checksum(&version, frame, pixels)).then_some(frame)
+            let is_same = layout.check == layout.checksum(&version, frame, pixels);
+            self.compared_pad(is_same);
+            is_same.then_some(frame)
         });
         let surface = self.device.as_ref().and_then(Device::input_surface);
         let fits = match &surface {
@@ -786,7 +829,7 @@ impl<C: Connect> Worker<C> {
         if self.reader.state.layouts.known.is_some() && self.monitored().is_none() {
             self.skip(CalculatorSkip::Layout(SkipReason::Bounds));
             let cache = &mut self.reader.state.layouts;
-            cache.invalidate();
+            cache.invalidate(PadGone::Monitor);
             cache.recheck = Some(Recheck::Stop);
             return Ok(None);
         }
@@ -845,6 +888,7 @@ impl<C: Connect> Worker<C> {
                     self.skip(CalculatorSkip::Frame(reason));
                     return Ok(None);
                 } else {
+                    self.compared_pad(false);
                     SkipReason::Pixels
                 };
                 self.skip(CalculatorSkip::Layout(why));
@@ -867,11 +911,18 @@ impl<C: Connect> Worker<C> {
             || self.reader.verify_front
             || self.switcher.is_some()
         {
-            cache.invalidate();
+            let why = if cache.version.as_ref() != Some(&old.version) {
+                PadGone::Version
+            } else if candidate.as_ref() != Some(&old.layout) {
+                PadGone::File
+            } else {
+                PadGone::Monitor
+            };
+            cache.invalidate(why);
             return Ok(None);
         }
         let Some(points) = candidate.and_then(|layout| layout.select(steps)) else {
-            cache.invalidate();
+            cache.invalidate(PadGone::Keys);
             return Ok(None);
         };
         if !self.reader.managed
@@ -888,9 +939,12 @@ impl<C: Connect> Worker<C> {
         let mut events = self.opened.clone().ok_or(Reason::Interrupted)?;
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let Some(rev) = rev.filter(|rev| events.saw_arrival(rev, expect)) else {
-            self.reader.state.layouts.invalidate();
+            self.reader.state.layouts.invalidate(PadGone::News);
             return Ok(None);
         };
+        if let Some(frame) = frame {
+            self.compared_pad(frame == old.frame);
+        }
         let view = self.monitored();
         let current = self.device.as_ref().and_then(Device::input_surface);
         if let Some((front, _)) = &current {
@@ -904,15 +958,14 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .is_some_and(|(_, screen)| *screen != old.layout.screen());
         if contradiction || (old.surface && current.is_none()) || frame != Some(old.frame) {
-            self.skip(CalculatorSkip::Layout(
-                if contradiction || old.surface && current.is_none() {
-                    SkipReason::Bounds
-                } else {
-                    SkipReason::Pixels
-                },
-            ));
+            let (skip, why) = if contradiction || old.surface && current.is_none() {
+                (SkipReason::Bounds, PadGone::Bounds)
+            } else {
+                (SkipReason::Pixels, PadGone::Pixels)
+            };
+            self.skip(CalculatorSkip::Layout(skip));
             let cache = &mut self.reader.state.layouts;
-            cache.invalidate();
+            cache.invalidate(why);
             if view.is_none() || (contradiction && frame == Some(old.frame)) {
                 cache.recheck = Some(Recheck::Stop);
             } else if current.is_none() {
@@ -927,7 +980,7 @@ impl<C: Connect> Worker<C> {
                 .news()
                 .is_none_or(|h| !is_expected(&h.front, expect) || h.asked <= h.since)
         {
-            self.reader.state.layouts.invalidate();
+            self.reader.state.layouts.invalidate(PadGone::News);
             return Ok(None);
         }
         if self.prepared_view.is_none() {
@@ -974,7 +1027,11 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Frame(
                 latest.err().unwrap_or(VideoSkip::Mismatch),
             ));
-            self.reader.state.layouts.invalidate();
+            let why = match latest {
+                Ok(_) => PadGone::Pixels,
+                Err(_) => PadGone::Picture,
+            };
+            self.reader.state.layouts.invalidate(why);
             return Ok(None);
         }
         let rev = self.device.as_ref().and_then(Device::front_revision);
@@ -1101,7 +1158,7 @@ impl<C: Connect> Worker<C> {
         if let Some((front, screen)) = surface {
             self.judge(front, expect)?;
             if screen != contact.screen {
-                self.reader.state.layouts.invalidate();
+                self.reader.state.layouts.invalidate(PadGone::Bounds);
                 self.recheck_direction(expect).await?;
                 return Err(Reason::ScreenMoved);
             }

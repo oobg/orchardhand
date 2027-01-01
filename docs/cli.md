@@ -1436,6 +1436,13 @@ When `taps_stop=permit`, `permit_why` distinguishes `deadline_dynamic` and `dead
 from a failed repeat check at entry (`repeat_entry`) or during a wait (`repeat_poll`).
 Other codes are `dispatch`, `no_contact`, `surface`, `frame_changed`, `incomplete_frame`,
 `direction`, `heartbeat`, `foreground`, `layout`, `cancelled` and `launch`.
+`broken_by` names what came between a launch, or a result on the screen, and the tap that depends on it: `other_app`,
+`home`, `left`, `lock`, `touch`, `covered`, `unnamed`, `lost`, `layout`, `gap`, `unclear` or `listed_home`.
+`repeat_why` tells why a result no longer vouched for its clear key: `unsure`, `view`, `age`, `channel`, `scene`,
+`picture`, `no_picture` or `bounds`. `read_again` tells whether everything was read and checked once more after that.
+`pad_gone` tells why a known or saved layout was not gone by any more, and `pad_file` what became of its file:
+`kept`, `size_only` or `deleted`. The reasons are `keys`, `version`, `kept_out`, `unfinished`, `monitor`, `file`, `news`,
+`bounds`, `pixels`, `picture`, `veto`, `result`, `clear`, `clear_timeout`, `home` and `read_again`.
 These fields appear only with `--timing`. Codes contain no screen text, identifiers or paths.
 
 For a sequence result, `app_changed` requires a direct check that found a different app.
@@ -1452,23 +1459,34 @@ direction, the app and the lock, then the picture once more right before the fir
 what they show, because the encoder can go on refining a screen that stands still. A launch that takes long is
 not refused for that. It is refused when one of these checks finds something else, or cannot be made.
 
+Sometimes nobody knows whether anything happened: a sign of life from the iPhone came late, or the picture was restless
+before a clear key. As long as nothing was tapped, the screen is read once more then, and every check is made again
+from the start. That happens once. Another app, Home, a lock or a touch always ends the request, and so does
+anything that comes after the first tap.
+
 With `--timing`, `launch` tells how the launch went. Times are in milliseconds since the iPhone answered the launch.
 
 | Field | Meaning |
 | --- | --- |
-| `home_ms`, `home` | The wait for a confirmed Home screen before the launch, and how it ended |
+| `before_ms` | From the start of this step until the iPhone was asked to open Calculator, so before the launch |
+| `home_ms`, `home` | The part of it that was spent on the wait for a confirmed Home screen before the launch, and how it ended |
 | `opened_ms`, `opened_by` | When Calculator was first known to be open, from a `notice` or an `answer` |
-| `still_ms` | When the screen had stopped moving |
+| `stopped_ms` | The last motion before the screen counted as still, or 0 if that was before the answer |
+| `still_ms` | When that was noticed |
 | `listener_ms` | When the foreground watch had confirmed Calculator |
+| `app_asked` | How often the iPhone was asked which app is in front |
+| `app_unused` | How many of these answers did not count (`all`), and why: `news`, `layout`, `listener`, `home`, `slow`, `failed`, `early` or `old` |
 | `text_ms` | When the scan that gave the tap points began |
 | `dropped` | How many scans were dropped because the screen moved |
 | `chosen_ms`, `checked_ms` | When the points were ready, and when the checks after permission were done |
 | `redraws`, `redrawn_ms` | How often single pixels changed between two looks, and when they last did |
 | `late` | The scan ended after the launch window had closed |
+| `pad_match` | Whether the screen had the same pixels as the saved layout, in the same version of the app. Missing when they were not compared, for example without a picture |
 | `pad` | Whether the layout was kept for the next run (`yes`), came from an earlier one (`reused`), or why not |
 
-A layout is only kept when no pixel changed during the last checks. The next run uses it only when the screen shows
-exactly the same pixels. Otherwise it scans as usual.
+A layout is only kept when no pixel changed during the last checks. Every later launch looks for it, also in the same
+process, and uses it only when the screen shows exactly the same pixels. Otherwise it scans as usual. A clear key that
+was not tapped does not delete the layout. If no picture came in time for it, only the size of the screen stays.
 The result screen cannot prove where the keys were before the first tap.
 
 With `--image -` the picture is the only thing on standard

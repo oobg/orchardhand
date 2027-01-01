@@ -1114,6 +1114,9 @@ impl<C: Connect> Worker<C> {
             {
                 self.skip(CalculatorSkip::Layout(reason));
             }
+            self.tell_pad();
+            let stopped = report.stopped.as_ref();
+            self.tell_stopped_launch(stopped.and_then(|stop| stop.report.reason.as_ref()));
         }
         if sequence
             && report.stopped.is_none()

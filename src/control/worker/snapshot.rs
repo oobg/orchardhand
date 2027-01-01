@@ -590,7 +590,7 @@ impl<C: Connect> Worker<C> {
                             ResultBounds::Reported
                         }
                         Some(_) => {
-                            self.reader.state.layouts.invalidate();
+                            self.reader.state.layouts.invalidate(PadGone::Bounds);
                             return;
                         }
                         None => ResultBounds::Monitored,

@@ -19,11 +19,11 @@ use tokio::{
 use super::{
     App, Ask, Avoid, Basis, Button, CalculatorSkip, Candidate, Change, Changes, Connect, Device,
     Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job,
-    Key, KeyPress, KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS,
-    Method, Moves, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, ResultIssue,
-    RowWhy, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, StopKind, StopStage,
-    Swipe, Tap, TapRead, TapsStop, Target, Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type,
-    Typed, VideoSkip, Wait,
+    Key, KeyPress, KnownApps, Launch, LaunchTrace, Limits, Link, Listing, Look, MAX_FINGERS,
+    MOST_SCREENS, Method, Moves, NoUse, Outcome, PadGone, Permit, Pick, Power, Powering, Press,
+    Reason, Report, ResultIssue, RowWhy, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId,
+    SkipReason, StopKind, StopStage, Swipe, Tap, TapRead, TapsStop, Target, Ticket, Touch, Tracks,
+    TreeReading, TreeUse, Turn, Type, Typed, VideoSkip, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -595,6 +595,8 @@ pub(super) struct Worker<C: Connect> {
     repeat_why: Option<super::RepeatWhy>,
     // From a Calculator launch to the first finger down after it.
     cold: Option<Box<launch::Cold>>,
+    /// What was measured of a launch that may go by a saved pad at once.
+    warm: Option<LaunchTrace>,
     // A picture tap needs a new foreground reply after arming, before permission.
     verify_point: bool,
     // First contact from a learned row or a delivered All Clear result.
@@ -770,6 +772,7 @@ impl<C: Connect> Worker<C> {
             again: None,
             repeat_why: None,
             cold: None,
+            warm: None,
             verify_point: false,
             keypad_contact: None,
             point_watch: None,
@@ -1424,6 +1427,7 @@ impl<C: Connect> Worker<C> {
         self.again = None;
         self.repeat_why = None;
         self.cold = None;
+        self.warm = None;
         self.verify_point = false;
         self.choice_watch = None;
         self.trust_events = false;
@@ -1549,7 +1553,7 @@ impl<C: Connect> Worker<C> {
                     (TreeUse::Screen, Some(end)) if how.is_result && !how.quick && !how.is_part => {
                         let result = self.read_sequence_result(how, end).await;
                         if result.is_err() {
-                            self.reader.state.layouts.invalidate();
+                            self.reader.state.layouts.invalidate(PadGone::Result);
                         }
                         result
                     }
@@ -1581,6 +1585,7 @@ impl<C: Connect> Worker<C> {
                     .refused_cover
                     .take()
                     .filter(|_| matches!(tree, Err(Unread::Refused(Reason::ScreenMoved))));
+                self.tell_pad();
                 let _ = tx.send((tree, cover, self.result_issue.take()));
             }
             Ask::Capture(front, compare, tx) => {
@@ -1641,7 +1646,7 @@ impl<C: Connect> Worker<C> {
                         } else {
                             // A key that did not go out says nothing about the
                             // pad. The next launch still compares every pixel.
-                            self.reader.state.layouts.forget();
+                            self.reader.state.layouts.forget(PadGone::Clear);
                         }
                     }
                     self.button = None;
@@ -1844,6 +1849,7 @@ impl<C: Connect> Worker<C> {
 
     async fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
         let result = self.explain(result).await;
+        self.tell_pad();
         let _ = tx.send(self.conclude(result));
     }
 
@@ -3478,9 +3484,13 @@ impl<C: Connect> Worker<C> {
     async fn ask_for_until(&mut self, expect: &Expect, until: Instant) -> Result<(), Reason> {
         // The first answer may be slow only because its service had to be opened.
         for _ in 0..2 {
+            self.asks_in_launch();
             let (front, asked) =
                 match Box::pin(self.foreground(ForegroundCheck::Direct, until)).await {
-                    Err(Reason::Phone(Fault::Slow)) => continue,
+                    Err(Reason::Phone(Fault::Slow)) => {
+                        self.no_use_in_launch(NoUse::Slow);
+                        continue;
+                    }
                     answer => answer?,
                 };
             self.judge(front, expect)?;
@@ -3488,6 +3498,7 @@ impl<C: Connect> Worker<C> {
             if asked.elapsed() <= self.limits.fresh {
                 return self.still_wanted();
             }
+            self.no_use_in_launch(NoUse::Old);
         }
         Err(Reason::TooSlow)
     }
@@ -6754,6 +6765,7 @@ impl<C: Connect> Worker<C> {
             device.resume_screen_events();
         }
         self.cold = self.starts_cold(&app).then(Default::default);
+        let entered = Instant::now();
         // Whoever asked for it has often just asked this too. Where the screen is
         // watched, it must not have moved since, as it does when the phone locks.
         // Otherwise a lock in that short time is not noticed here, and the phone is
@@ -6858,7 +6870,11 @@ impl<C: Connect> Worker<C> {
             && self.reader.state.layouts.may_reuse()
             && launch_events.watched_origin()
         {
-            self.cold = None;
+            self.warm = self.cold.take().map(|cold| cold.trace);
+        }
+        if self.cold.is_some() || self.warm.is_some() {
+            let ms = entered.elapsed().as_millis();
+            self.launch_trace().before_ms = u32::try_from(ms).ok();
         }
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));

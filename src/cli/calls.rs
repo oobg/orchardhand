@@ -13,8 +13,8 @@ use tokio::time::Instant;
 use super::times::Observer;
 use crate::control::{
     Asking, Button, CalculatorSkip, Changes, Connect, Device, Fault, Fronts, Input, Launch,
-    Listing, Naming, Powering, Reading, Say, SkipReason, StopKind, StopStage, TapsStop, Touch,
-    TreeReading, Turning, UnclearKind, VideoSkip, watching::Film,
+    Listing, Naming, PadFile, Powering, Reading, Say, SkipReason, StopKind, StopStage, TapsStop,
+    Touch, TreeReading, Turning, UnclearKind, VideoSkip, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -71,6 +71,10 @@ pub struct Skips {
     pub repeat_why: Option<crate::control::RepeatWhy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_again: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_gone: Option<crate::control::PadGone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_file: Option<crate::control::PadFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<crate::control::LaunchTrace>,
 }
@@ -437,6 +441,13 @@ impl<D: Device> Device for Measured<D> {
             }
             CalculatorSkip::Repeat(why) => {
                 skips.repeat_why.get_or_insert(why);
+            }
+            CalculatorSkip::Pad(why, file) => {
+                // What ended the file matters more than what came before.
+                let was_kept = skips.pad_file == Some(PadFile::Kept);
+                if skips.pad_gone.is_none() || was_kept && file != PadFile::Kept {
+                    (skips.pad_gone, skips.pad_file) = (Some(why), Some(file));
+                }
             }
             CalculatorSkip::Launch(trace) => skips.launch = Some(trace),
         };

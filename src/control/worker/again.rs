@@ -53,7 +53,7 @@ impl<C: Connect> Worker<C> {
     fn forget_evidence(&mut self) {
         self.interruption = None;
         self.discard_view();
-        self.reader.state.layouts.forget();
+        self.reader.state.layouts.forget(PadGone::ReadAgain);
         self.prepared_view = None;
         self.prepared_direction = None;
         self.reading_view = None;
