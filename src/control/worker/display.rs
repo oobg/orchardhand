@@ -24,6 +24,7 @@ impl Drop for Pending {
 
 pub(super) struct Display {
     handle: Vec<u8>,
+    frame: tree::Frame,
     clear: Option<snapshot::Clear>,
     settled: Option<(seen::FrameMark, bool)>,
     view: snapshot::View,
@@ -81,6 +82,7 @@ impl Display {
             return None;
         }
         Some(Self {
+            frame,
             clear: None,
             settled: None,
             handle: display
@@ -235,7 +237,7 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Display(reason));
             return None;
         };
-        display.clear = self.clear_evidence(tree, picture);
+        display.clear = self.clear_evidence(tree, picture, Some(display.frame));
         if display.clear.is_none() {
             self.skip(CalculatorSkip::Ac(SkipReason::Keypad));
         }

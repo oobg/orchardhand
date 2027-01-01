@@ -4730,7 +4730,7 @@ impl<C: Connect> Worker<C> {
                 .then(|| button.result_clear())
                 .flatten();
                 let renew = (clear.is_some() && tap.wait == Wait::Seen && !button.renewed)
-                    .then(|| self.clear_evidence(&mut button.screen.tree, None))
+                    .then(|| self.clear_evidence(&mut button.screen.tree, None, None))
                     .flatten();
                 self.button = previous.take();
                 if let Some(mut contact) = clear {

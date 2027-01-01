@@ -9,6 +9,16 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(super) enum FrameWait<'a> {
+    Launch {
+        deadline: Instant,
+    },
+    Clear {
+        toolbar: Option<&'a snapshot::Toolbar>,
+        successor_until: Option<Instant>,
+    },
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Layout {
@@ -183,7 +193,7 @@ pub(super) struct Cache {
     scope: Option<u64>,
     known: Option<Box<Verified>>,
     // A newly learned layout is provisional through its first actual down.
-    pub(super) learning: Option<(Scene, Changes)>,
+    pub(super) learning: Option<seen::Opening>,
     version: Option<String>,
     listing: Option<Instant>,
     sequence: bool,
@@ -466,12 +476,8 @@ impl<C: Connect> Worker<C> {
         tree: &Tree,
         opening: seen::Opening,
     ) -> Result<(), Reason> {
-        let seen::Opening {
-            frame,
-            scene,
-            stream,
-        } = opening;
-        let video = Some((scene, stream));
+        let frame = opening.frame;
+        let video = Some((opening.scene, opening.stream.clone()));
         // A cold app list may finish during AX. Never wait for it or use a
         // previous launch's answer to authorize this one.
         let version = match self.reader.state.layouts.version.take() {
@@ -492,7 +498,7 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Frame(VideoSkip::Mismatch));
             return Err(Reason::ScreenMoved);
         }
-        self.await_launch_picture(frame, &video).await?;
+        self.await_launch_picture(&opening).await?;
         let Some(version) = version else {
             self.skip(CalculatorSkip::Layout(SkipReason::Version));
             return Ok(());
@@ -514,7 +520,7 @@ impl<C: Connect> Worker<C> {
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let history = batch::TapEvents::before_launch(rev.as_ref(), Some(view.front));
         self.verify_launch |= !layout.reported;
-        self.reader.state.layouts.learning = video;
+        self.reader.state.layouts.learning = Some(opening);
         self.reader.state.layouts.known = Some(Box::new(Verified {
             surface: layout.reported,
             layout,
@@ -852,25 +858,55 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) async fn verify_launch_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
-        // A late listener or missing video cannot rule out a silent
-        // half-turn during permission. Keep the AX direction pinned.
-        if self.reader.managed
-            || matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad))
-        {
-            let way = self.orientation_now().await;
-            self.pin_direction(way)?;
-        }
-        self.ask_for(expect).await?;
         let cache = &self.reader.state.layouts;
-        if let Some(video) = cache.learning.clone() {
-            let frame = cache.known.as_ref().ok_or(Reason::Interrupted)?.frame;
-            if self.await_launch_picture(frame, &Some(video)).await? {
-                // Recheck both after waiting, even if the listener and
-                // pixels would otherwise allow a silent switch or turn.
+        let opening = cache.learning.clone();
+        if opening.is_some() && cache.known.is_none() {
+            return Err(Reason::Interrupted);
+        }
+        // A marker can finish decoding during the first direct query.
+        // Bound that query too. An ordinary AX reconciliation with no
+        // marker or decoder wait retains its own foreground timeout.
+        if let Some(opening) = &opening
+            && self
+                .device
+                .as_ref()
+                .and_then(Device::launch_frame_start)
+                .is_some()
+        {
+            self.confirm_launch(expect, opening.settle_by).await?;
+        } else {
+            // A late listener or missing video cannot rule out a silent
+            // half-turn during permission. Keep the AX direction pinned.
+            if self.reader.managed
+                || matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad))
+            {
                 let way = self.orientation_now().await;
                 self.pin_direction(way)?;
-                self.ask_for(expect).await?;
             }
+            self.ask_for(expect).await?;
+        }
+        if let Some(opening) = opening
+            && self.await_launch_picture(&opening).await?
+        {
+            self.confirm_launch(expect, opening.settle_by).await?;
+        }
+        Ok(())
+    }
+
+    async fn confirm_launch(&mut self, expect: &Expect, settle_by: Instant) -> Result<(), Reason> {
+        let deadline = self.deadline.min(settle_by);
+        if Instant::now() >= deadline {
+            return Err(Reason::ScreenMoved);
+        }
+        tokio::time::timeout_at(deadline, async {
+            let way = self.orientation_now().await;
+            self.pin_direction(way)?;
+            self.ask_for_until(expect, deadline).await
+        })
+        .await
+        .map_err(|_| Reason::ScreenMoved)??;
+        if Instant::now() >= deadline {
+            return Err(Reason::ScreenMoved);
         }
         Ok(())
     }
@@ -878,43 +914,96 @@ impl<C: Connect> Worker<C> {
     // Reconciliation can outlast the freshness of the last decoded picture.
     // A fragmented unit can also hide the decoder until its last packet.
     // Only finish a specific, already arriving picture on the same chain.
-    async fn await_launch_picture(
-        &mut self,
-        frame: seen::FrameMark,
-        video: &Option<(Scene, Changes)>,
-    ) -> Result<bool, Reason> {
-        let until = self.deadline.min(Instant::now() + seen::PAD_QUIET);
+    async fn await_launch_picture(&mut self, opening: &seen::Opening) -> Result<bool, Reason> {
+        use crate::control::TapFrame;
+        let frame = opening.frame;
+        let video = &Some((opening.scene, opening.stream.clone()));
+        let deadline = self.deadline.min(opening.settle_by);
+        let mut until = deadline.min(Instant::now() + seen::PAD_QUIET);
+        let mut draining = None;
         let mut waited = false;
         loop {
             self.check_prepared_view()?;
             if !self.same_video(None, video) {
                 return Err(Reason::ScreenMoved);
             }
+            if waited && Instant::now() >= deadline {
+                return Err(Reason::ScreenMoved);
+            }
+            if let Some((start, _)) = draining {
+                let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
+                if device.launch_frame_start() != Some(start)
+                    || !device.stationary_frame(start)
+                    || Instant::now() >= until
+                {
+                    return Err(Reason::ScreenMoved);
+                }
+            }
             let reason = match self.calculator_layout_frame(None) {
-                Ok(now) if now == frame => return Ok(waited),
+                Ok(now) if now == frame => {
+                    if let Some((start, _)) = draining
+                        && self.completed_result() != Some((frame, start))
+                    {
+                        return Err(Reason::ScreenMoved);
+                    }
+                    if Instant::now() >= deadline
+                        && (waited
+                            || self
+                                .device
+                                .as_ref()
+                                .and_then(Device::launch_frame_start)
+                                .is_some())
+                    {
+                        return Err(Reason::ScreenMoved);
+                    }
+                    return Ok(waited);
+                }
                 Ok(_) => VideoSkip::Mismatch,
                 Err(reason) => reason,
             };
             let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
             if reason == VideoSkip::StaleAge
                 && Instant::now() < until
-                && let Some(mark) = seen::mark(device.tap_frame())
+                && let picture @ TapFrame::Current { came, .. } = device.tap_frame()
             {
-                if mark != frame {
+                if seen::mark(picture) != Some(frame) {
                     return Err(Reason::ScreenMoved);
+                }
+                // Only advancing output behind one already SR-covered
+                // marker buys more time. Neither a new packet, an open
+                // fragment nor a heartbeat can renew this deadline.
+                if let Some(start) = device.launch_frame_start()
+                    && came < start
+                    && start.elapsed() >= seen::PAD_QUIET
+                    && device.stationary_frame(start)
+                {
+                    if let Some((_, previous)) = draining {
+                        if came < previous {
+                            return Err(Reason::ScreenMoved);
+                        }
+                        if came > previous {
+                            until = deadline.min(Instant::now() + seen::PAD_QUIET);
+                        }
+                    }
+                    draining = Some((start, came));
                 }
                 waited = true;
                 self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                     .await?;
                 continue;
             }
-            if matches!(
-                reason,
-                VideoSkip::StaleAge | VideoSkip::NoKeyframe | VideoSkip::Decoding
-            ) && let Some(start) = device.launch_frame_start()
+            if draining.is_none()
+                && matches!(
+                    reason,
+                    VideoSkip::StaleAge | VideoSkip::NoKeyframe | VideoSkip::Decoding
+                )
+                && let Some(start) = device.launch_frame_start()
                 && start < until
                 && start <= Instant::now()
-                && self.finish_marked_frame(frame, video, start).await?
+                && self
+                    .finish_marked_frame(frame, video, start, FrameWait::Launch { deadline })
+                    .await?
+                    .is_some()
             {
                 return Ok(true);
             }
@@ -923,44 +1012,65 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    // The decoder may first resume with its previous output. Never use
-    // that output or renew the wait for another access unit. The original
-    // packet time limits both assembly and decoding, including time already
-    // spent reconciling the foreground.
+    // The decoder may first resume with its previous output. Check that
+    // output too, but only the pinned marker can finish the comparison.
+    // Never renew the original packet's assembly and decode deadline.
     pub(super) async fn finish_marked_frame(
         &mut self,
         frame: seen::FrameMark,
         video: &Option<(Scene, Changes)>,
-        start: Instant,
-    ) -> Result<bool, Reason> {
+        mut start: Instant,
+        wait: FrameWait<'_>,
+    ) -> Result<Option<Instant>, Reason> {
         use crate::control::TapFrame;
-        let until = self.deadline.min(start + seen::PAD_QUIET);
+        let (deadline, toolbar, mut clear_until) = match wait {
+            FrameWait::Launch { deadline } => (deadline, None, None),
+            FrameWait::Clear {
+                toolbar,
+                successor_until,
+            } => (self.deadline, toolbar, successor_until),
+        };
+        let until = deadline.min(start + seen::PAD_QUIET);
         while Instant::now() < until {
             self.check_prepared_view()?;
             if !self.same_video(None, video) {
-                return Ok(false);
+                return Ok(None);
             }
             let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
-            if device.launch_frame_start() != Some(start) {
-                return Ok(false);
+            let Some(marker) = device.launch_frame_start() else {
+                return Ok(None);
+            };
+            if marker != start {
+                // An AC fragment can finish with one more picture already
+                // queued inside the same selection. Only accept a complete
+                // successor before that window closes, never chase a stream.
+                if marker <= start
+                    || clear_until.take().is_none_or(|end| marker >= end)
+                    || marker > Instant::now()
+                    || !device.stationary_frame(marker)
+                {
+                    return Ok(None);
+                }
+                start = marker;
             }
             match device.tap_frame() {
                 picture @ TapFrame::Current { came, .. } => {
-                    if came > start || seen::mark(picture) != Some(frame) {
-                        return Ok(false);
+                    if came > start || seen::guarded_mark(picture, toolbar)? != frame {
+                        return Ok(None);
                     }
                     if came == start {
-                        return Ok(self.completed_result() == Some((frame, start))
-                            && Instant::now() < until);
+                        return Ok((self.completed_result_with(toolbar)? == (frame, start)
+                            && Instant::now() < until)
+                            .then_some(start));
                     }
                 }
                 TapFrame::Missing => (),
-                TapFrame::Unsupported => return Ok(false),
+                TapFrame::Unsupported => return Ok(None),
             }
             self.hold((NOTICE / 4).min(until.saturating_duration_since(Instant::now())))
                 .await?;
         }
-        Ok(false)
+        Ok(None)
     }
 
     // The permission callback can block while both streams lag behind the
@@ -1172,9 +1282,9 @@ impl<C: Connect> Worker<C> {
 
     pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
-        if let Some((scene, stream)) = &cache.learning {
+        if let Some(opening) = &cache.learning {
             let frame = cache.known.as_ref().ok_or(Reason::Interrupted)?.frame;
-            let video = Some((*scene, stream.clone()));
+            let video = Some((opening.scene, opening.stream.clone()));
             if !self.same_video(None, &video) || self.calculator_frame() != Some(frame) {
                 return Err(Reason::ScreenMoved);
             }
