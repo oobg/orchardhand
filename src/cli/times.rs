@@ -273,6 +273,22 @@ pub(crate) fn scope(dir: Option<&Path>, reader: &str, takes: u64) -> Option<u64>
 }
 
 const LAYOUT: &str = "fixed-layout.json";
+const DISCARD: &str = "fixed-layout.invalid";
+
+// Don't rely on the last copy of an open file description being closed
+// promptly (for instance while another thread is spawning a process).
+struct LayoutLock(fs::File);
+
+impl Drop for LayoutLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn remove_layout(dir: &Path) -> Result<()> {
+    remove(&dir.join(LAYOUT))?;
+    remove(&dir.join(DISCARD))
+}
 
 /// A record belongs to the same recording period as the in-memory hint.
 /// The reader, period and app version never go into the file.
@@ -294,9 +310,27 @@ impl LayoutFile {
         })
     }
 
-    fn allowed(&self) -> Option<fs::File> {
+    fn lock(&self) -> Option<LayoutLock> {
         let lock = saved::open_lock(&self.dir, "fixed-layout.json.lock").ok()?;
-        lock.try_lock().ok()?;
+        // Cover a brief handoff without waiting for the CLI's seconds-long
+        // lock timeout on the input worker.
+        let until = std::time::Instant::now() + Duration::from_millis(5);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Some(LayoutLock(lock)),
+                Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn allowed(&self) -> Option<LayoutLock> {
+        let lock = self.lock()?;
+        if self.dir.join(DISCARD).try_exists().ok()? {
+            remove_layout(&self.dir).ok()?;
+        }
         (scope(Some(&self.dir), self.reader, self.takes) == Some(self.period)
             && !rules(&self.dir).ok()?.protects(crate::elements::CALCULATOR))
         .then_some(lock)
@@ -319,18 +353,21 @@ impl LayoutFile {
     }
 
     pub(crate) fn discard(&self) {
-        if let Ok(lock) = saved::open_lock(&self.dir, "fixed-layout.json.lock")
-            && lock.try_lock().is_ok()
+        if let Some(_lock) = self.lock()
+            && remove_layout(&self.dir).is_ok()
         {
-            let _ = remove(&self.dir.join(LAYOUT));
+            return;
         }
+        // A concurrent writer may still publish the old pad. Leave an empty
+        // marker so the next reader or writer must finish this discard first.
+        let _ = saved::write_new(&self.dir.join(DISCARD), b"");
     }
 }
 
 pub(super) fn clear_layout(dir: &Path) -> Result<()> {
-    let _lock = saved::lock(dir, LAYOUT)?;
+    let _lock = LayoutLock(saved::lock(dir, LAYOUT)?);
     saved::sweep(&dir.join(LAYOUT));
-    remove(&dir.join(LAYOUT))
+    remove_layout(dir)
 }
 
 /// The app that was used last comes last. Also removes what the owner protects now.
@@ -572,6 +609,28 @@ mod tests {
 
     fn note(dir: &Path, address: &Address, sample: &Sample) -> Result<()> {
         super::note(dir, address, sample, SystemTime::now())
+    }
+
+    #[test]
+    fn device560_a_busy_discard_cannot_restore_invalidated_coordinates() {
+        let store = temporary();
+        let dir = store.dir();
+        let layout = LayoutFile::new(dir, "cli", 0).unwrap();
+        assert!(layout.save(&42));
+        let lock = layout.lock().unwrap();
+        // Keep another descriptor alive past the writer's critical section.
+        // Closing one descriptor alone would still leave the file locked.
+        #[cfg(unix)]
+        let _copy = lock.0.try_clone().unwrap();
+        layout.discard();
+        assert!(dir.join(DISCARD).is_file());
+        drop(lock);
+        let reopened = LayoutFile::new(dir, "cli", 0).unwrap();
+        assert_eq!(reopened.load::<u32>(), None);
+        assert!(!dir.join(LAYOUT).exists());
+        assert!(!dir.join(DISCARD).exists());
+        assert!(reopened.save(&17));
+        assert_eq!(reopened.load::<u32>(), Some(17));
     }
 
     #[test]

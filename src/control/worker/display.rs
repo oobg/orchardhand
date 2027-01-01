@@ -303,9 +303,9 @@ impl<C: Connect> Worker<C> {
         // by more than the highlight interval. Wait for the actual picture,
         // never extend the lifetime of a pre-lift frame or dated span.
         let budget = if decoded && display {
-            // A final highlight can end just before the last decode.
-            // Leave room to verify that picture over the full interval.
-            PICTURE_CALM + seen::PAD_QUIET
+            // Allow the decoder to catch up after the last key redraw
+            // and still require a full interval of equal app pixels.
+            PICTURE_CALM + 2 * seen::PAD_QUIET
         } else {
             Duration::from_millis(650)
         };
@@ -326,24 +326,17 @@ impl<C: Connect> Worker<C> {
             // than 150 ms forever. Require identical app pixels over that
             // interval, or a single retained, fully decoded final picture.
             let flicker = self.is_flickering();
-            let complete = flicker.then(|| self.completed_result()).flatten();
-            let stable = if let Some((mark, came)) = complete {
-                let sample = (scene, mark);
-                let (old, since) = first.get_or_insert((sample, came));
-                if *old != sample {
-                    (*old, *since) = (sample, came);
+            let sample = flicker.then(|| self.result_sample()).flatten();
+            let stable = if let Some((mark, came, complete)) = sample {
+                let current = (scene, mark);
+                let (old, since) = first.get_or_insert((current, came));
+                if *old != current || came < *since {
+                    (*old, *since) = (current, came);
                 }
-                since.elapsed() >= seen::PAD_QUIET
-            } else if flicker {
-                // The next packet can arrive before the next decode.
-                // Identical post-lift pixels can preserve the interval,
-                // but only a fully caught-up picture can finish it.
-                first = first
-                    .filter(|((old, mark), _)| *old == scene && self.result_frame() == Some(*mark));
-                false
+                complete && since.elapsed() >= seen::PAD_QUIET
             } else {
                 first = None;
-                !decoded || self.result_frame().is_some()
+                !flicker && (!decoded || self.result_frame().is_some())
             };
             if scene.is_still
                 && stable
@@ -355,7 +348,7 @@ impl<C: Connect> Worker<C> {
                     .is_none_or(|clear| self.same_keypad(clear))
             {
                 if let Ok(Some(display)) = &mut end.display {
-                    display.settled = complete.map(|(mark, _)| mark);
+                    display.settled = sample.map(|(mark, _, _)| mark);
                 }
                 return Ok(());
             }

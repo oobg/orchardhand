@@ -123,11 +123,11 @@ impl<C: Connect> Worker<C> {
         };
         let stream = stream.ok_or(Reason::ScreenMoved)?;
         let mut scene = *stream.borrow();
-        // A zoom can keep replacing complete pictures for a second.
-        // Budget the final quiet interval separately, still inside launch.
-        let until = settle_by
-            .min(self.deadline)
-            .min(began + PICTURE_CALM + PAD_QUIET);
+        // Budget silence from the last redraw, not from the first sampled
+        // picture. Only a new usable picture can buy another quiet interval.
+        // Neither a stalled decoder nor a redraw extends the launch itself.
+        let deadline = settle_by.min(self.deadline);
+        let mut until = deadline.min(began + PICTURE_CALM + PAD_QUIET);
         while quiet.is_none_or(|first| first.elapsed() < PAD_QUIET) {
             if Instant::now() >= until {
                 // No coordinates or AX data have been selected.
@@ -168,8 +168,9 @@ impl<C: Connect> Worker<C> {
             if next.generation != frame.generation || next.geometry != frame.geometry {
                 return Err(Reason::ScreenMoved);
             }
-            // Launch motion before AX restarts only the quiet interval.
-            // It cannot extend the deadline or replace the video stream.
+            if scene != now || frame != next {
+                until = deadline.min(Instant::now() + PICTURE_CALM + PAD_QUIET);
+            }
             if quiet.is_none() || scene != now || frame != next {
                 scene = now;
                 frame = next;
@@ -231,12 +232,19 @@ impl<C: Connect> Worker<C> {
     // A fully received, decoded picture can also be the newest of a
     // continuous series. Keep its original receipt time for comparison.
     pub(super) fn completed_result(&mut self) -> Option<(FrameMark, Instant)> {
+        let (mark, came, complete) = self.result_sample()?;
+        complete.then_some((mark, came))
+    }
+
+    // A newer packet can be in flight while the previous decoded picture
+    // is being sampled. It can start a comparison, never finish one.
+    pub(super) fn result_sample(&mut self) -> Option<(FrameMark, Instant, bool)> {
         let frame = self.result_picture()?;
         let TapFrame::Current { came, .. } = frame else {
             return None;
         };
-        self.stationary_picture(came).then_some(())?;
-        Some((mark(frame)?, came))
+        let complete = self.stationary_picture(came);
+        Some((mark(frame)?, came, complete))
     }
 
     pub(super) fn stationary_mark(&mut self) -> Option<FrameMark> {

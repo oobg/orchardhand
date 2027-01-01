@@ -650,7 +650,13 @@ impl<C: Connect> Worker<C> {
         if button.stationary {
             return button.result_clear().is_some()
                 && self.current_since(&button.screen, None)
-                && (self
+                && (self.keypad_contact.as_ref().is_some_and(|contact| {
+                    // During permission only, a packet may overtake the
+                    // decoder. current_since still checks every pixel, the
+                    // scene and both channels. check_layout requires a
+                    // complete picture again before the actual down.
+                    contact.confirmed.is_some() && Some(contact.frame) == button.screen.frame
+                }) || self
                     .contact_mark()
                     .is_some_and(|mark| Some(mark) == button.screen.frame)
                     || self.same_video(Some(button.screen.began), &button.screen.video));
