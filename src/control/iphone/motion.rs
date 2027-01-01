@@ -191,6 +191,9 @@ pub struct Motion {
     small: VecDeque<usize>,
     small_in_a_row: u32,
     scene: Scene,
+    // Only a scene inferred from a matching sender report is revoked
+    // on the first fragment, even if it is too small to show a spike.
+    silent: bool,
     /// When a key frame was asked for that has not come yet.
     asked: Option<Instant>,
     /// The frames are not back to normal after that.
@@ -217,6 +220,8 @@ impl Motion {
             self.break_coverage();
             return None;
         };
+        let before = self.scene;
+        self.silent_since(None, now);
         self.video_span = self.coverage.packet(
             packet.ssrc,
             packet.sequence_number,
@@ -225,8 +230,9 @@ impl Motion {
             datagram[1] & 0x80 != 0,
             now,
         );
-        let kind = unit_kind(packet.payload)?;
-        let before = self.scene;
+        let Some(kind) = unit_kind(packet.payload) else {
+            return (before != self.scene).then_some(self.scene);
+        };
         if self
             .frame
             .as_ref()
@@ -279,6 +285,7 @@ impl Motion {
     pub fn asks_for_key(&mut self, now: Instant) -> Option<Scene> {
         let before = self.scene;
         self.break_coverage();
+        self.silent = false;
         self.asked = Some(now);
         self.is_unsure = true;
         self.awaiting_spike = self.scene.is_still;
@@ -300,6 +307,40 @@ impl Motion {
         smallest
             .zip(largest)
             .is_some_and(|(smallest, largest)| largest - smallest > FLICKER)
+    }
+
+    pub(super) fn silent_since(&mut self, proof: Option<Instant>, now: Instant) -> Option<Scene> {
+        if self.silent && proof.is_none() {
+            self.silent = false;
+            self.scene.is_still = false;
+            self.scene.changed = Some(now);
+            return Some(self.scene);
+        }
+        let began = proof?;
+        if self.scene.is_still
+            || now < began + crate::control::PAD_QUIET
+            || self.scene.last_moved().is_some_and(|at| at > began)
+            || self
+                .asked
+                .is_some_and(|at| at > began || !self.frame.as_ref().is_some_and(|f| f.is_key))
+        {
+            return None;
+        }
+        // Do not finish this frame a second time on the next timestamp,
+        // or carry its run of small frames across a break in coverage.
+        self.frame = None;
+        self.same = 0;
+        self.small_in_a_row = 0;
+        self.asked = None;
+        self.awaiting_spike = false;
+        self.is_unsure = false;
+        self.silent = true;
+        self.scene = Scene {
+            is_still: true,
+            changed: Some(began),
+            settled: Some(began),
+        };
+        Some(self.scene)
     }
 
     fn finish(&mut self, bytes: usize, now: Instant) {
@@ -413,6 +454,39 @@ mod tests {
     /// Sizes from a phone: a still calculator, and the start of a tap on it.
     const STILL: [usize; 10] = [647, 647, 646, 646, 647, 657, 656, 650, 649, 649];
     const TAP: [usize; 9] = [743, 1427, 3465, 4006, 2781, 3530, 2910, 1485, 2284];
+
+    #[test]
+    fn a_report_can_settle_a_stopped_animation_or_requested_key_until_the_next_fragment() {
+        for key in [false, true] {
+            let mut motion = Motion::default();
+            count(&mut motion, &STILL);
+            if key {
+                motion.asks_for_key(Instant::now());
+                let mut idr = packet(900_000, &[19 << 1, 1], 30_000);
+                idr[1] |= 128;
+                motion.take(&idr, Instant::now());
+            } else {
+                count(&mut motion, &TAP.repeat(5));
+                count(&mut motion, &[647; 3]);
+            }
+            let began = Instant::now();
+            let later = began + Duration::from_millis(900);
+            assert!(!motion.scene.is_still);
+            assert!(
+                motion
+                    .silent_since(Some(began), began + Duration::from_millis(100))
+                    .is_none()
+            );
+            assert!(motion.silent_since(None, later).is_none());
+            let still = motion.silent_since(Some(began), later).unwrap();
+            assert!(still.is_still);
+            assert_eq!(still.last_moved(), Some(began));
+            let changed = motion.take(&packet(900_001, &PLAIN, 3), later).unwrap();
+            assert!(!changed.is_still);
+            assert_eq!(changed.changed, Some(later));
+            assert!(motion.silent_since(Some(began), later).is_none());
+        }
+    }
 
     #[test]
     fn a_tap_on_a_still_screen_is_one_change() {

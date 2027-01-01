@@ -3261,7 +3261,7 @@ impl<C: Connect> Worker<C> {
         let result = tokio::select! {
             biased;
             () = over => return Err(self.why(Reason::Interrupted)),
-            result = timeout(wait, question) => result,
+            result = self.watch_clear(timeout(wait, question)) => result?,
         };
         let Ok(result) = result else {
             return Ok(None);
@@ -4720,77 +4720,104 @@ impl<C: Connect> Worker<C> {
             if let Some(button) = &mut previous
                 && let Some((point, place)) = self.repeat_point(button, &how, &mut pick)
                 && let Front::App(app) = &view.front
-                && (!from_map || self.map_ready(button).await?)
             {
-                let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
-                let way = self.pin_direction(button.screen.tree.screen.orientation)?;
-                let clear = (from_map
+                let allow_clear = from_map
                     && matches!(tap.wait, Wait::Sent | Wait::Seen)
-                    && self.tracks.batch.is_none())
-                .then(|| button.result_clear())
-                .flatten();
-                let renew = (clear.is_some() && tap.wait == Wait::Seen && !button.renewed)
+                    && self.tracks.batch.is_none()
+                    && button.map_clear(Instant::now()).is_some();
+                let expected = expect.clone().unwrap_or_else(|| Expect::App(app.clone()));
+                let target = button.id.clone();
+                for retry in [false, true] {
+                    let button = previous.as_mut().ok_or(Reason::Interrupted)?;
+                    if retry {
+                        self.go_on()?;
+                        self.check_prepared_view()?;
+                        button.id = None;
+                        button.selected_at = None;
+                        button.stationary = false;
+                        if self.repeat_point(button, &how, &mut pick) != Some((point, place))
+                            || button.id != target
+                        {
+                            return Err(Reason::Interrupted);
+                        }
+                    }
+                    // A delivered result has already been compared with the
+                    // original controls. On retry require a new picture after
+                    // permission, inside a new selection's own 60 ms window.
+                    let selected = if retry && button.is_result() {
+                        Instant::now()
+                    } else {
+                        if from_map && !self.map_ready(button).await? {
+                            if !retry && allow_clear && self.missed_clear_frame(button) {
+                                continue;
+                            }
+                            break;
+                        }
+                        button.selected_at.unwrap_or_else(Instant::now)
+                    };
+                    let way = self.pin_direction(button.screen.tree.screen.orientation)?;
+                    let clear = if allow_clear {
+                        let mut contact = button.map_clear(selected).ok_or(Reason::Interrupted)?;
+                        // An identical picture cannot attest to logical bounds
+                        // or a silent switch after the direct app sample.
+                        contact.live |= retry;
+                        Some(contact)
+                    } else {
+                        None
+                    };
+                    let renew = (clear.is_some()
+                        && tap.wait == Wait::Seen
+                        && !button.renewed
+                        && button.is_result())
                     .then(|| self.clear_evidence(&mut button.screen.tree, None, None))
                     .flatten();
-                self.button = previous.take();
-                if let Some(mut contact) = clear {
-                    self.get_ready(&expect, tap.press, None, None).await?;
-                    let surface = self.device.as_ref().and_then(Device::input_surface);
-                    if contact.live && surface.is_none() {
-                        return Err(Reason::Interrupted);
-                    }
-                    if let Some((front, screen)) = surface {
-                        self.judge(front, &expect)?;
-                        if screen != contact.screen {
-                            self.reader.state.layouts.invalidate();
-                            self.recheck_direction(&expect).await?;
-                            return Err(Reason::ScreenMoved);
-                        }
-                        contact.live = true;
-                    }
-                    if contact.stationary_since.is_some()
-                        && let Some((frame, came)) = self.completed_result()
-                        && frame == contact.frame
-                        && came.elapsed() >= seen::PAD_QUIET
+                    self.button = previous.take();
+                    if let Some(contact) = clear {
+                        Box::pin(self.prepare_clear(&expected, tap.press, way, contact)).await?;
+                    } else if let Some(report) = self
+                        .ready_for_reading(&how, &expected, tap.press, None)
+                        .await?
                     {
-                        contact.confirmed = Some(layout::Confirmed {
-                            came,
-                            checked: Instant::now(),
-                        });
+                        return Ok(report);
                     }
-                    self.keypad_contact = Some(contact);
-                    // Confirm again after permission, including a direct
-                    // orientation request if there is no local display feed.
-                    self.prepared_direction = Some(way);
-                } else if let Some(report) = self
-                    .ready_for_reading(&how, &expect, tap.press, None)
-                    .await?
-                {
+                    // Do not request a key frame or break the coverage that
+                    // authorizes this contact.
+                    let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
+                    self.basis = Some(Basis::Tree);
+                    let report = self
+                        .press_at(
+                            &expected,
+                            TapPoint::Direct(point),
+                            tap.press,
+                            None,
+                            after,
+                            before,
+                        )
+                        .await;
+                    if !retry
+                        && !self.touched
+                        && matches!(report, Err(Reason::Interrupted))
+                        && self.keypad_contact.as_ref().is_some_and(|c| {
+                            c.clear && c.live && c.timed_out && c.stationary_since.is_none()
+                        })
+                    {
+                        // No contact began. Discard all permission evidence,
+                        // including the earlier frame and its deadline.
+                        previous = self.button.take();
+                        self.keypad_contact = None;
+                        continue;
+                    }
+                    let report = report?;
+                    if report.change == Change::Changed
+                        && let Some(clear) = renew
+                    {
+                        self.renew_clear(clear, &how);
+                    }
+                    if self.tracks.batch.is_none() && self.requires_direct() {
+                        self.last_button = Some((how.reader.clone(), view.front.clone(), place));
+                    }
                     return Ok(report);
                 }
-                // Do not request a key frame or break the coverage that
-                // authorizes this contact.
-                let before = Box::pin(self.baseline(after, &view.front, point, None)).await;
-                self.basis = Some(Basis::Tree);
-                let report = self
-                    .press_at(
-                        &expect,
-                        TapPoint::Direct(point),
-                        tap.press,
-                        None,
-                        after,
-                        before,
-                    )
-                    .await?;
-                if report.change == Change::Changed
-                    && let Some(clear) = renew
-                {
-                    self.renew_clear(clear, &how);
-                }
-                if self.tracks.batch.is_none() && self.requires_direct() {
-                    self.last_button = Some((how.reader.clone(), view.front.clone(), place));
-                }
-                return Ok(report);
             }
             if from_map {
                 check_map = previous;

@@ -53,7 +53,7 @@ pub(super) struct Contact {
     pub(super) after: Instant,
     pub(super) until: Instant,
     pub(super) live: bool,
-    pub(super) isolated: bool,
+    pub(super) clear: bool,
     pub(super) stationary_since: Option<Instant>,
     pub(super) confirmed: Option<Confirmed>,
     pub(super) timed_out: bool,
@@ -837,7 +837,7 @@ impl<C: Connect> Worker<C> {
             after: selected,
             until,
             live: old.surface,
-            isolated: stationary,
+            clear: false,
             stationary_since: stationary.then_some(selected),
             confirmed: None,
             timed_out: false,
@@ -1086,6 +1086,67 @@ impl<C: Connect> Worker<C> {
         Ok(None)
     }
 
+    pub(super) async fn prepare_clear(
+        &mut self,
+        expect: &Expect,
+        press: Press,
+        way: Orientation,
+        mut contact: Contact,
+    ) -> Result<(), Reason> {
+        self.get_ready(expect, press, None, None).await?;
+        let surface = self.device.as_ref().and_then(Device::input_surface);
+        if contact.live && surface.is_none() {
+            return Err(Reason::Interrupted);
+        }
+        if let Some((front, screen)) = surface {
+            self.judge(front, expect)?;
+            if screen != contact.screen {
+                self.reader.state.layouts.invalidate();
+                self.recheck_direction(expect).await?;
+                return Err(Reason::ScreenMoved);
+            }
+            contact.live = true;
+        }
+        if contact.stationary_since.is_some()
+            && let Some((frame, came)) = self.completed_result()
+            && frame == contact.frame
+            && came.elapsed() >= seen::PAD_QUIET
+        {
+            contact.confirmed = Some(layout::Confirmed {
+                came,
+                checked: Instant::now(),
+            });
+        }
+        self.keypad_contact = Some(contact);
+        // Ask for direction and app together after permission.
+        self.prepared_direction = Some(way);
+
+        Ok(())
+    }
+
+    // Both the direction and the process reply can outlast a transient
+    // redraw. Keep the original checks active while either is outstanding.
+    pub(super) async fn watch_clear<T>(
+        &mut self,
+        reply: impl Future<Output = T>,
+    ) -> Result<T, Reason> {
+        if self.touched || !self.keypad_contact.as_ref().is_some_and(|c| c.clear) {
+            return Ok(reply.await);
+        }
+        tokio::pin!(reply);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut reply => return Ok(result),
+                () = sleep(NOTICE) => {
+                    self.go_on()?;
+                    self.check_prepared_view()?;
+                    self.check_layout_surface()?;
+                }
+            }
+        }
+    }
+
     // The permission callback can block while both streams lag behind the
     // foreground. A frame already in flight when it returned is not proof.
     // A delayed first poll renews permission and must pass this gate again.
@@ -1115,7 +1176,7 @@ impl<C: Connect> Worker<C> {
         let contact = self.keypad_contact.as_ref().ok_or(Reason::Interrupted)?;
         let (frame, live, expected) = (contact.frame, contact.live, contact.screen.clone());
         let mut stationary = contact.stationary_since;
-        let isolated = contact.isolated;
+        let clear = contact.clear;
         let mut until = contact.until;
         if live {
             *why = PermitWhy::Surface;
@@ -1147,7 +1208,8 @@ impl<C: Connect> Worker<C> {
                 && (Instant::now() >= until || assembling)
             {
                 *why = PermitWhy::IncompleteFrame;
-                if let Some(contact) = self.settle_selected_clear(until, why).await? {
+                if let Some(mut contact) = self.settle_selected_clear(until, why).await? {
+                    contact.live |= live;
                     stationary = contact.stationary_since;
                     until = contact.until;
                     self.keypad_contact = Some(contact);
@@ -1163,12 +1225,10 @@ impl<C: Connect> Worker<C> {
                 };
                 // Only a missed picture deadline can retain a bounds veto.
                 // Recheck the original selection, surface and epoch.
-                if self
-                    .button
-                    .as_ref()
-                    .and_then(snapshot::Button::result_clear)
-                    .is_some()
-                    && self.check_layout().is_ok()
+                if clear
+                    && self.button.is_some()
+                    && self.check_layout_surface().is_ok()
+                    && self.calculator_frame() == Some(frame)
                     && let Some(contact) = &mut self.keypad_contact
                 {
                     contact.timed_out = true;
@@ -1203,14 +1263,12 @@ impl<C: Connect> Worker<C> {
             self.hold(poll.min(left)).await?;
             repeat = PermitWhy::RepeatPoll;
         }
-        if !live || stationary.is_some() {
-            // An isolated identifier carries no bundle identity. A lock
-            // heartbeat and unchanged pixels can both survive a silent
-            // switch. Overlap a post-permission process query with rotation
-            // unless an independent local surface already names the app.
-            let independent = isolated || stationary.is_some() && self.contact_mark().is_some();
+        if clear || !live || stationary.is_some() {
+            // Identical pixels and a lock heartbeat can outlast a silent
+            // switch. Every AC needs a post-permission process answer,
+            // including complete AX maps and locally reported bounds.
             *why = PermitWhy::Foreground;
-            let question = (independent && !live)
+            let question = (clear || !live && stationary.is_some())
                 .then(|| self.question())
                 .transpose()?;
             // The native direction request overlaps the listener's next
@@ -1222,6 +1280,9 @@ impl<C: Connect> Worker<C> {
             loop {
                 *why = PermitWhy::RepeatPoll;
                 self.check_prepared_view()?;
+                if clear {
+                    self.check_layout_surface()?;
+                }
                 if self
                     .news()
                     .is_some_and(|h| h.asked > after && is_expected(&h.front, expect))
@@ -1306,7 +1367,7 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
+    fn check_layout_surface(&mut self) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
         if let Some(opening) = &cache.learning {
             let frame = cache.known.as_ref().ok_or(Reason::Interrupted)?.frame;
@@ -1342,6 +1403,11 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::Interrupted);
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
+        self.check_layout_surface()?;
         if let Some(contact) = &self.keypad_contact {
             let (after, frame, result) = (contact.after, contact.frame, contact.stationary_since);
             let current = match result {

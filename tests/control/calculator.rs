@@ -3718,6 +3718,19 @@ async fn delayed_clear_switch(received: u64, switched: u64, decoded: u64) -> Opt
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_silent_switch_during_the_first_clear_window_blocks_every_down() {
+    for received in [2, 5, 10, 20, 30, 40] {
+        for delay in [10, 15, 20, 30, 40, 50] {
+            assert_eq!(
+                delayed_clear_switch(received, received + 5, received + delay).await,
+                None,
+                "received at {received} ms, decoded {delay} ms later"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn delayed_clear_switch_in_the_second_and_fourth_windows() {
     let early = delayed_clear_switch(65, 70, 95).await;
     let late = delayed_clear_switch(185, 190, 215).await;
@@ -3744,8 +3757,8 @@ async fn a_quiet_result_needs_a_current_picture_and_a_new_one_before_the_deadlin
     let ms = Duration::from_millis;
     for (age, delay, extra) in [
         (50, 10, 0),
-        (50, 60, 1),
-        (50, 95, 1),
+        (50, 60, 0),
+        (50, 95, 0),
         (50, 215, 1),
         (400, 10, 1),
     ] {
@@ -3766,7 +3779,7 @@ async fn a_quiet_result_needs_a_current_picture_and_a_new_one_before_the_deadlin
         assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
         assert_eq!(
             (p.tree_requests, p.questions, p.orientation_requests),
-            (1 + extra, questions + extra, 1),
+            (1 + extra, questions + 1, 1),
             "initial age {age} ms, new frame at {delay} ms"
         );
         assert_eq!(p.downs.len(), 1);
@@ -3893,7 +3906,7 @@ async fn a_cached_clear_waits_for_matching_pixels_and_checks_them_through_permis
         let p = at(&phone);
         if case == "fresh" {
             assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
-            assert_eq!((p.tree_requests, p.questions), (1, questions));
+            assert_eq!((p.tree_requests, p.questions), (1, questions + 1));
             assert_eq!(p.orientation_requests, 1);
             assert_eq!(p.downs.len(), 1);
             assert!((ms(45)..ms(100)).contains(&(p.times[0] - began)));
@@ -3960,10 +3973,13 @@ async fn a_delivered_result_can_supply_a_quick_screen_and_one_clear() {
         if matches!(case, "direct" | "screen") {
             assert_eq!(
                 (p.tree_requests, p.questions, p.orientation_requests),
-                (2, 1, 2 + usize::from(case == "screen")),
+                (2, 2, 3 + usize::from(case == "screen")),
                 "{case}"
             );
-            assert!(p.times.last().unwrap().duration_since(began) < Duration::from_millis(100));
+            assert!(
+                p.times.last().unwrap().duration_since(began)
+                    < p.front_delay + Duration::from_millis(100)
+            );
         } else {
             assert!(p.tree_requests > 2, "{case}");
         }

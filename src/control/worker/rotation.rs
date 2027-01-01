@@ -293,11 +293,18 @@ impl<C: Connect> Worker<C> {
         began
     }
 
-    pub(super) async fn orientation_now(&mut self) -> Option<Orientation> {
+    fn ask_direction(&mut self) -> Option<crate::control::Turning> {
         let (send, ready) = oneshot::channel();
         let asking = self.device.as_mut()?.ask_orientation(ready);
         let _ = send.send(());
-        timeout(self.limits.call, asking).await.ok().flatten()
+        Some(asking)
+    }
+
+    pub(super) async fn orientation_now(&mut self) -> Option<Orientation> {
+        timeout(self.limits.call, self.ask_direction()?)
+            .await
+            .ok()
+            .flatten()
     }
 
     /// A batch keeps its first direction even after the picture is used.
@@ -340,7 +347,14 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
     ) -> Result<Orientation, Reason> {
-        let value = self.orientation_now().await;
+        let value = match self.ask_direction() {
+            Some(reply) => self
+                .watch_clear(timeout(self.limits.call, reply))
+                .await?
+                .ok()
+                .flatten(),
+            None => None,
+        };
         self.go_on()?;
         match self.pin_direction(value) {
             Ok(way) => Ok(way),

@@ -592,6 +592,10 @@ impl<A: Ask> Session<'_, A> {
                 }
             }
             if beat.is_none() && beat_at <= Instant::now() {
+                // If the previous reply took a whole period the next beat
+                // starts here without another select. Attach a queued check
+                // before sending, never to a beat already in flight.
+                let check = check.or_else(|| self.requests.try_recv().ok());
                 let (id, asked) = (self.next_id(), Instant::now());
                 beat_at = asked + BEAT;
                 send(stream, &dtx::question(id, SIGN)).await?;
@@ -1048,6 +1052,7 @@ mod tests {
         Say(Vec<u8>),
         Next(IdentifierReply),
         Hush,
+        Slow(Duration),
     }
 
     #[derive(Default)]
@@ -1115,6 +1120,7 @@ mod tests {
         }
         let mut inbox = Inbox::default();
         let mut is_hushed = false;
+        let mut slow = Duration::ZERO;
         let mut next = IdentifierReply::Value;
         loop {
             tokio::select! {
@@ -1148,6 +1154,9 @@ mod tests {
                             stream.write_all(&pieces).await.unwrap();
                         }
                     } else if message.wants_reply && !is_hushed {
+                        if !slow.is_zero() {
+                            sleep(slow).await;
+                        }
                         stream.write_all(&message.acknowledgement()).await.unwrap();
                     }
                 }
@@ -1155,6 +1164,7 @@ mod tests {
                     Do::Say(bytes) => stream.write_all(&bytes).await.unwrap(),
                     Do::Next(response) => next = response,
                     Do::Hush => is_hushed = true,
+                    Do::Slow(by) => slow = by,
                 },
             }
         }
@@ -1223,6 +1233,23 @@ mod tests {
             self.orders.send(order).ok().unwrap();
             sleep(Duration::from_millis(1)).await;
             self.front()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn checks_join_the_next_beat_even_when_the_last_reply_took_more_than_a_period() {
+        let s = setup().await;
+        s.orders
+            .send(Do::Slow(BEAT + Duration::from_millis(10)))
+            .ok()
+            .unwrap();
+        sleep(Duration::from_secs(3)).await;
+        for attempt in 1..=10 {
+            assert!(
+                s.listener.check().unwrap().await.is_some(),
+                "attempt {attempt}"
+            );
+            sleep(Duration::from_millis(137)).await;
         }
     }
 

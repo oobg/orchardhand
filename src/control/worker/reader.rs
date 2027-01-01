@@ -437,12 +437,12 @@ impl<C: Connect> Worker<C> {
     }
 
     // Missing coverage for a speculative refresh vetoes the view. A
-    // moving Calculator or a return to Home does not disprove the pad.
-    // A lock, policy veto, lost listener or conflicting app still does.
+    // confirmed foreground (including another allowed app) says nothing
+    // about the saved Calculator geometry. Locks, policy vetoes and
+    // conflicting or lost foreground evidence still invalidate it.
     fn discard_refresh(&mut self) {
         if self.news().is_some_and(|heard| {
-            (heard.front == Front::Home
-                || matches!(&heard.front, Front::App(id) if id == crate::elements::CALCULATOR))
+            matches!(heard.front, Front::Home | Front::App(_))
                 && self.allowed(&heard.front).is_ok()
                 && self
                     .device
@@ -587,6 +587,9 @@ impl<C: Connect> Worker<C> {
                         return None;
                     }
                     if actual != view.front {
+                        // An allowed app can still contradict the monitor.
+                        // Its stale revision cannot vouch for a saved pad.
+                        self.discard_screen();
                         return None;
                     }
                 }

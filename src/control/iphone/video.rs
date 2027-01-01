@@ -181,6 +181,18 @@ impl Reel {
         })
     }
 
+    // Measure quiet from the last fragment, but keep the first packet
+    // as the picture's identity. A report from before the quiet interval
+    // ended could have missed a lost tail.
+    pub(super) fn silent_since(&self, now: Instant) -> Option<Instant> {
+        let began = self.stationary()?;
+        let covered = self.covered?;
+        (covered >= self.last_rtp? + crate::control::PAD_QUIET
+            && covered <= now
+            && now - covered < CONFIRMED)
+            .then_some(began)
+    }
+
     /// Take a packet. Gives what to send back, a request for a key frame, but only when
     /// it `may_ask`. A tap never asks for one while waiting for feedback.
     pub fn take(&mut self, datagram: &[u8], now: Instant, may_ask: bool) -> Option<Vec<u8>> {
@@ -275,9 +287,11 @@ impl Reel {
         let new_sender = self.sender.replace(packet.ssrc) != Some(packet.ssrc);
         if new_sender {
             self.latest_ntp = None;
-            self.octet_basis = None;
         }
         if new_sender || expired {
+            // An empty interval after the new baseline cannot prove the
+            // preceding marker. Relearn the convention on actual traffic.
+            self.octet_basis = None;
             self.reported = None;
             self.received = Received::default();
             self.clock = Clock::default();
@@ -1372,6 +1386,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn marked_animation_matches_next_picture_decode_including_poc_wrap() {
+        use crate::control::TapFrame;
+        let (mut phone, film) = Phone::new();
+        let mut viewer = film.watch();
+        let current = phone.reel.for_taps();
+        let mut reference = rusty_h265::Decoder::new();
+        let mut previous = None;
+        for i in 0..=300 {
+            if i == 0 {
+                phone.animation(1);
+            } else {
+                phone.pictures(i..i + 1);
+            }
+            let frame = viewer.frames.try_recv().unwrap();
+            reference.push_annexb(&frame.data, Some(i as i64)).unwrap();
+            if let Some((stamp, TapFrame::Current { came, picture, .. })) = previous.take() {
+                let expected = reference.next_frame().unwrap();
+                assert_eq!(expected.pts, Some(i as i64 - 1));
+                assert_eq!((came, picture.poc), (stamp, expected.poc));
+                for (a, b) in picture.planes.iter().zip(&expected.picture.planes) {
+                    assert_eq!((a.width, a.height), (b.width, b.height));
+                    for row in 0..a.height {
+                        assert_eq!(a.row(row), b.row(row));
+                    }
+                }
+            } else {
+                assert_eq!(i, 0);
+            }
+            // No following RTP packet is available to release this frame.
+            previous = Some((phone.now, phone.decoded(&current).await));
+        }
+        assert_eq!(reference.stats.pictures, 300);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "wall-clock measurement at a simulated 11.6 ms per picture"]
+    async fn last_marker_latency_after_a_pause() {
+        for length in [30, 120, 240] {
+            let (mut phone, _) = Phone::new();
+            let current = phone.reel.for_taps();
+            phone.animation(1);
+            phone.reel.decoder.as_mut().unwrap().cost = Duration::from_micros(11_600);
+            for range in [1..length, length..length + 1, length + 1..length + 2] {
+                let period = Duration::from_micros(16_667);
+                phone.now = Instant::now() - period;
+                for i in range {
+                    tokio::time::sleep_until(phone.now + period).await;
+                    // Timestamp actual receipt, not the timer's scheduled wake.
+                    phone.now = Instant::now() - period;
+                    phone.pictures(i..i + 1);
+                }
+                let _ = phone.decoded(&current).await;
+                let lag = phone.now.elapsed();
+                eprintln!("{length} frames: {lag:?}");
+                assert!(lag < OVERTAKEN);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn device565_a_verified_marker_must_have_its_own_picture_at_permission() {
         assert_eq!(
             permission_lag(553, 332, 316, 255, 467).await,
@@ -1899,6 +1974,52 @@ mod tests {
             // A report cannot claim the next RR as part of its own body.
             bad.extend(rr);
             assert!(Report::parse(&bad).is_none());
+        }
+    }
+
+    impl Reel {
+        pub(crate) fn lost_tail_after_timeout(came: Instant, header: u32) -> Self {
+            let (mut phone, _) = Phone::new();
+            let _current = phone.reel.for_taps();
+            phone.lock_reports(came - super::super::STREAM_TIMEOUT, header);
+            phone.now = came;
+            let bytes = 500 + phone.marked_key() + 14 * header;
+            phone.next_frame();
+            // The next packet is sent but never received. The first report
+            // establishes a baseline, the second has two zero deltas.
+            let _lost = phone.packet(&[2, 1, 9]);
+            for second in 1..=2 {
+                phone.reel.sender_report_at(
+                    19 + second,
+                    15,
+                    bytes + 3 + header,
+                    came + Duration::from_secs(second.into()),
+                );
+                assert!(!phone.reel.marker().unwrap().proves(came));
+                assert_eq!(phone.reel.octet_basis, None);
+            }
+            phone.reel.decoder = None;
+            phone.reel
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_exact_report_after_the_last_fragment_proves_silence() {
+        use tokio::time::advance;
+        for (packets, extra) in [(14, 0), (15, 0), (14, 1)] {
+            let came = Instant::now();
+            let (mut reel, bytes) = Reel::reported_key(came, 0, false);
+            let silence = |reel: &Reel| reel.silent_since(Instant::now());
+            advance(Duration::from_millis(100)).await;
+            assert_eq!(silence(&reel), None);
+            reel.sender_report(1, 14, bytes);
+            advance(Duration::from_millis(800)).await;
+            assert_eq!(silence(&reel), None);
+            reel.sender_report(2, packets, bytes + extra);
+            let valid = packets == 14 && extra == 0;
+            assert_eq!(silence(&reel), valid.then_some(came));
+            advance(CONFIRMED).await;
+            assert_eq!(silence(&reel), None);
         }
     }
 
