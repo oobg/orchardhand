@@ -474,7 +474,7 @@ impl<C: Connect> Worker<C> {
     pub(super) async fn learn_layout(
         &mut self,
         tree: &Tree,
-        opening: seen::Opening,
+        mut opening: seen::Opening,
     ) -> Result<(), Reason> {
         let frame = opening.frame;
         let video = Some((opening.scene, opening.stream.clone()));
@@ -497,6 +497,15 @@ impl<C: Connect> Worker<C> {
         if tree.front.as_ref() != Some(&view.front) {
             self.skip(CalculatorSkip::Frame(VideoSkip::Mismatch));
             return Err(Reason::ScreenMoved);
+        }
+        // A fully settled picture can precede a slow AX scan just as it
+        // can precede the end of the launch window. Only the exact picture
+        // already confirmed before AX may cross that boundary.
+        if Instant::now() >= opening.settle_by
+            && let Some(came) = opening.confirmed
+        {
+            opening.retained = Some(came);
+            self.verify_launch = true;
         }
         self.await_launch_picture(&opening).await?;
         let Some(version) = version else {

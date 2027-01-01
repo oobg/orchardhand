@@ -107,6 +107,9 @@ pub(super) struct Opening {
     // Only for the ordinary AX fallback. This exact picture must already
     // have been quiet at the sender before the opening window closed.
     pub retained: Option<Instant>,
+    // A full quiet interval fit before AX. Keep the sender's proof in
+    // reserve in case the scan itself outlasts the launch window.
+    pub confirmed: Option<Instant>,
     pub frame: FrameMark,
     pub scene: Scene,
     pub stream: Changes,
@@ -115,6 +118,15 @@ pub(super) struct Opening {
 pub(super) const PAD_QUIET: Duration = crate::control::PAD_QUIET;
 
 impl<C: Connect> Worker<C> {
+    fn confirmed_launch_picture(&mut self, frame: FrameMark, until: Instant) -> Option<Instant> {
+        let (mark, came) = self.completed_result()?;
+        (frame == mark
+            && came.elapsed() >= PAD_QUIET
+            && self.device.as_ref().and_then(Device::launch_frame_start) == Some(came)
+            && Instant::now() < until)
+            .then_some(came)
+    }
+
     // The detector can report still during the last part of a launch.
     // Observe the same decoded app pixels throughout a short quiet period
     // before AX. Never substitute the closing picture for the opening one.
@@ -153,15 +165,8 @@ impl<C: Connect> Worker<C> {
             // A queued picture can reach us with less than 150 ms left.
             // Record a fully decoded, sender-confirmed final picture while
             // the window is open. A duplicate poll alone proves nothing.
-            if quiet.is_some_and(|since| since + PAD_QUIET > until)
-                && retained.is_none()
-                && let Some((mark, came)) = self.completed_result()
-                && frame == mark
-                && came.elapsed() >= PAD_QUIET
-                && self.device.as_ref().and_then(Device::launch_frame_start) == Some(came)
-                && Instant::now() < until
-            {
-                retained = Some(came);
+            if quiet.is_some_and(|since| since + PAD_QUIET > until) && retained.is_none() {
+                retained = self.confirmed_launch_picture(frame, until);
             }
             if Instant::now() >= until {
                 if let Some(came) = retained {
@@ -224,6 +229,11 @@ impl<C: Connect> Worker<C> {
         Ok(Some(Opening {
             settle_by: deadline,
             retained,
+            confirmed: if retained.is_none() {
+                self.confirmed_launch_picture(frame, until)
+            } else {
+                None
+            },
             frame,
             scene,
             stream,
