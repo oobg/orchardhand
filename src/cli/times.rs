@@ -404,9 +404,18 @@ pub fn list(dir: &Path) -> Result<Vec<App>> {
     Ok(times.apps)
 }
 
+fn forget_with(lock: &fs::File, dir: &Path) -> Result<()> {
+    begin_again(lock)?;
+    // The other one first, because a folder in the place of this one stops it.
+    tasks::delete(dir)?;
+    clear_layout(dir)?;
+    saved::sweep(&dir.join(FILE));
+    remove(&dir.join(FILE))
+}
+
 /// Writes down when, into the file that is the lock. What was under way by then is not
 /// noted any more.
-fn forget_with(mut lock: &fs::File, dir: &Path) -> Result<()> {
+fn begin_again(mut lock: &fs::File) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.unwrap_or_default().as_nanos().to_string();
     let mut write = || {
@@ -414,12 +423,7 @@ fn forget_with(mut lock: &fs::File, dir: &Path) -> Result<()> {
         lock.set_len(0)?;
         lock.write_all(now.as_bytes())
     };
-    write().map_err(|e: io::Error| Error::Invalid(format!("cannot change {FILE}.lock: {e}")))?;
-    // The other one first, because a folder in the place of this one stops it.
-    tasks::delete(dir)?;
-    clear_layout(dir)?;
-    saved::sweep(&dir.join(FILE));
-    remove(&dir.join(FILE))
+    write().map_err(|e: io::Error| Error::Invalid(format!("cannot change {FILE}.lock: {e}")))
 }
 
 fn was_forgotten(lock: &fs::File, began: SystemTime) -> bool {
@@ -441,12 +445,17 @@ pub fn forget(dir: &Path) -> Result<Forgotten> {
     Ok(Forgotten(lock))
 }
 
-/// Turning it off also deletes it, like the history.
+/// Turning it off also deletes it, like the history. What began while it was off is not
+/// noted later either.
 pub fn switch(dir: &Path, on: bool) -> Result<()> {
-    if on {
-        return remove(&dir.join(OFF));
+    if on && is_on(dir) {
+        return Ok(());
     }
     let lock = saved::lock(dir, FILE)?;
+    if on {
+        begin_again(&lock)?;
+        return remove(&dir.join(OFF));
+    }
     saved::write_private(&dir.join(OFF), b"")
         .map_err(|e| Error::Invalid(format!("cannot turn it off: {e}")))?;
     forget_with(&lock, dir)
@@ -856,8 +865,15 @@ mod tests {
         switch(dir, false).unwrap();
         add();
         assert!(!is_on(dir) && !dir.join(FILE).exists());
+        let began = SystemTime::now();
         switch(dir, true).unwrap();
-        add();
+        super::note(dir, &address, &sample(APP, 150), began).unwrap();
+        assert!(is_on(dir) && !dir.join(FILE).exists());
+        // When it was on already, nothing is lost.
+        let began = SystemTime::now();
+        switch(dir, true).unwrap();
+        super::note(dir, &address, &sample(APP, 150), began).unwrap();
+        switch(dir, true).unwrap();
         assert_eq!(count(), 1);
         let good = fs::read_to_string(dir.join(FILE)).unwrap();
         for bad in [
