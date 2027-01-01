@@ -703,6 +703,8 @@ pub struct FrontRevision {
     // Most recent observation different from the current definite value.
     different: u64,
     provisional: bool,
+    // The cached aggregate has named an app but no list has confirmed it.
+    notification_only: bool,
     // Only a direct question started after this channel closed can set this.
     after_end: Option<AfterEnd>,
     gaps: u64,
@@ -720,6 +722,9 @@ enum AppState {
     // A direct Home answer can race the listener's independent list.
     // Invalidate the view even if that list has already settled.
     PendingHome { settled: bool },
+    // The first list after a raw arrival still lists Home. A Home
+    // notification or a return from a reconciled app never qualifies.
+    ListedHome,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -802,7 +807,9 @@ impl FrontRevision {
             .iter()
             .rev()
             .find_map(|(_, state)| match state {
-                AppState::Foreground(_) | AppState::DirectFromHome(_) => Some(state),
+                AppState::Foreground(_) | AppState::DirectFromHome(_) | AppState::ListedHome => {
+                    Some(state)
+                }
                 AppState::Background(_) | AppState::PendingHome { .. } => None,
             })
     }
@@ -813,13 +820,18 @@ impl FrontRevision {
         self.last.as_deref() == Some(&Front::Home)
             && matches!(
                 self.last_foreground(),
-                Some(AppState::Foreground(Front::Home) | AppState::DirectFromHome(_))
+                Some(
+                    AppState::Foreground(Front::Home)
+                        | AppState::DirectFromHome(_)
+                        | AppState::ListedHome
+                )
             )
     }
 
     fn arrival(&self) -> Option<&Front> {
         match self.last_foreground()? {
             AppState::Foreground(front) | AppState::DirectFromHome(front) => Some(front),
+            AppState::ListedHome => Some(&Front::Home),
             _ => None,
         }
     }
@@ -911,6 +923,7 @@ impl Default for FrontLog {
             observed: 0,
             different: 0,
             provisional: false,
+            notification_only: false,
             after_end: None,
             gaps: 0,
             doubts: 0,
@@ -935,6 +948,7 @@ impl FrontLog {
     pub fn reconciled(&self) {
         let mut revision = self.0.lock().unwrap();
         revision.tracks_app = true;
+        revision.notification_only = false;
         revision.screen = Some(revision.changes);
     }
 
@@ -1160,6 +1174,14 @@ impl FrontLog {
             // event. An unclear full list can hide an unannounced second app.
             revision.note(None);
             revision.invalidate_screen();
+        } else if source == Publication::List
+            && *front == Front::Home
+            && revision.notification_only
+            && revision.screen.is_none()
+            && revision.arrival() == revision.last.as_deref()
+        {
+            revision.note(Some(AppState::ListedHome));
+            revision.interrupt(Interruption::List);
         } else if unclear || revision.last.as_deref().is_some_and(|last| last != front) {
             let from_screen = matches!(revision.last.as_deref(), Some(Front::Home | Front::App(_)));
             revision.invalidate(from_screen.then_some(front));
@@ -1172,6 +1194,11 @@ impl FrontLog {
         }
         if unclear && !revision.unclear {
             revision.doubts += 1;
+        }
+        if source != Publication::Cached || revision.last.as_deref() != Some(front) {
+            revision.notification_only = source == Publication::Cached
+                && matches!(front, Front::App(_))
+                && revision.arrival() == Some(front);
         }
         revision.unclear = unclear;
         if !unclear {

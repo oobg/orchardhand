@@ -293,18 +293,24 @@ impl Cache {
         self.version.is_some() || self.checking_version()
     }
 
-    pub(super) fn finish(&mut self, ok: bool) -> bool {
+    pub(super) fn finish(&mut self, ok: bool, launched: bool) -> Result<(), SkipReason> {
         self.learning = None;
-        let mut saved = true;
+        let hit = std::mem::take(&mut self.hit);
         if !ok {
             self.invalidate();
-        } else if !self.hit
-            && let (Some(file), Some(new)) = (&self.file, &self.known)
-        {
-            saved = file.save(&new.layout);
+        } else if !hit && let Some(file) = &self.file {
+            if let Some(new) = &self.known {
+                if !file.save(&new.layout) {
+                    return Err(SkipReason::Storage);
+                }
+            } else if launched {
+                // A completed row does not imply a verified pad. In
+                // particular a replacement AX reading has no opening proof.
+                // Preserve a more specific reason already recorded upstream.
+                return Err(SkipReason::Recheck);
+            }
         }
-        self.hit = false;
-        saved
+        Ok(())
     }
 }
 
@@ -865,8 +871,16 @@ impl<C: Connect> Worker<C> {
                 }
                 break;
             }
-            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
-                .await?;
+            // A 20 ms poll can sleep over the last complete access unit
+            // in a 60 ms selection. Sample that final interval more often
+            // without borrowing time or pixels from before permission.
+            let left = until.saturating_duration_since(Instant::now());
+            let poll = if stationary.is_none() && left <= NOTICE {
+                NOTICE / 4
+            } else {
+                NOTICE
+            };
+            self.hold(poll.min(left)).await?;
             self.check_prepared_view()?;
         }
         if !live || stationary.is_some() {
@@ -905,6 +919,19 @@ impl<C: Connect> Worker<C> {
                 self.judge(front, expect)?;
                 self.saw(expected_front(expect), after);
                 self.check_prepared_view()?;
+            }
+        }
+        // A new packet may have arrived during the lock or list reply.
+        // Wait only for an identical, already confirmed AC. A changed
+        // picture or a lost stream spends the contact immediately.
+        if let Some(since) = stationary {
+            while !self.stationary_contact(since, after, frame) {
+                self.check_prepared_view()?;
+                if Instant::now() >= until || self.result_frame() != Some(frame) {
+                    return Err(Reason::Interrupted);
+                }
+                self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                    .await?;
             }
         }
         self.keypad_contact
