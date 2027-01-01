@@ -8,14 +8,29 @@ use crate::control::PermitWhy;
 // identified All Clear with unchanged keypad pixels can be offered once.
 pub(super) struct Clear {
     pad: Tree,
-    top: f64,
-    bottom: f64,
-    pixels: seen::FrameMark,
+    keypad: Band,
+    toolbar: Option<Band>,
     stream: Changes,
     reported: bool,
 }
 
+struct Band {
+    top: f64,
+    bottom: f64,
+    pixels: seen::FrameMark,
+}
+
+impl Band {
+    fn matches(&self, frame: &crate::control::TapFrame) -> bool {
+        seen::mark_between(frame.clone(), self.top, self.bottom) == Some(self.pixels)
+    }
+}
+
 impl Clear {
+    fn matches(&self, frame: &crate::control::TapFrame) -> bool {
+        self.keypad.matches(frame) && self.toolbar.as_ref().is_none_or(|band| band.matches(frame))
+    }
+
     // Compare every control against the original scan, including buttons
     // above AC. A new button can appear below the original controls,
     // so the post-lift mark must extend to the bottom of the picture.
@@ -28,7 +43,7 @@ impl Clear {
         if !stream.same_channel(&self.stream) {
             return Err(DisplayWhy::ChannelChanged);
         }
-        if seen::mark_between(frame.clone(), self.top, self.bottom) != Some(self.pixels) {
+        if !self.matches(&frame) {
             return Err(DisplayWhy::KeypadChanged);
         }
         seen::mark(frame).ok_or(DisplayWhy::NoSample)
@@ -70,6 +85,9 @@ pub(super) struct Snapshot {
     // to a subsequent read, an input or another reader.
     pub(super) joined: Option<std::sync::Weak<Turn>>,
     result_bounds: Option<ResultBounds>,
+    // The standard app mark omits the sharing indicator. A toolbar
+    // extending into that strip must still match through dispatch.
+    toolbar: Option<Band>,
     view: View,
     reader: String,
     keep_out: Vec<String>,
@@ -302,6 +320,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         tree: &mut Tree,
         picture: Option<(crate::control::TapFrame, Changes)>,
+        mut display: Option<tree::Frame>,
     ) -> Option<Clear> {
         if !self.reader.managed || tree.screen.direction() != Ok(Orientation::Portrait) {
             return None;
@@ -319,16 +338,37 @@ impl<C: Connect> Worker<C> {
             .filter(|key| matches!(key.kind, tree::Kind::Key | tree::Kind::Button))
         {
             let Some(frame) = key.frame else {
+                display = None;
                 (top, bottom) = (0., 1.);
                 break;
             };
+            // Only the unique numeric display from this same scan may
+            // separate two bands. Even a partial overlap vetoes the cut.
+            display =
+                display.filter(|d| frame.y + frame.height <= d.y || frame.y >= d.y + d.height);
             top = top.min(frame.y / height).max(0.);
             bottom = bottom.max((frame.y + frame.height) / height).min(1.);
         }
-        let (pixels, stream) = match picture {
-            Some((frame, stream)) => (seen::mark_between(frame, top, bottom)?, stream),
-            None => (self.pad_pixels(top, bottom)?, self.watched_still()?.1),
+        let (picture, stream) = picture.or_else(|| self.pad_picture())?;
+        let band = |top, bottom| {
+            Some(Band {
+                top,
+                bottom,
+                pixels: seen::mark_between(picture.clone(), top, bottom)?,
+            })
         };
+        // Keep the toolbar even above TOP_EDGE. Round both bands out
+        // into the display so no shared chroma sample can hide a key.
+        let toolbar = if let Some(d) =
+            display.filter(|d| top < d.y / height && (d.y + d.height) / height < bottom)
+        {
+            let upper = band(top, d.y / height)?;
+            top = (d.y + d.height) / height;
+            Some(upper)
+        } else {
+            None
+        };
+        let keypad = band(top, bottom)?;
         let reported = match self.device.as_ref()?.input_surface() {
             Some((front, size)) if Some(&front) == tree.front.as_ref() && size == tree.screen => {
                 true
@@ -338,9 +378,8 @@ impl<C: Connect> Worker<C> {
         };
         Some(Clear {
             pad,
-            top,
-            bottom,
-            pixels,
+            keypad,
+            toolbar,
             stream,
             reported,
         })
@@ -352,8 +391,7 @@ impl<C: Connect> Worker<C> {
         self.watched_still()
             .is_some_and(|(_, live)| live.same_channel(&clear.stream))
             && self.result_picture().is_some_and(|picture| {
-                seen::mark(picture.clone()) == Some(expected)
-                    && seen::mark_between(picture, clear.top, clear.bottom) == Some(clear.pixels)
+                seen::mark(picture.clone()) == Some(expected) && clear.matches(&picture)
             })
     }
 
@@ -391,6 +429,7 @@ impl<C: Connect> Worker<C> {
                 return;
             }
         });
+        screen.toolbar = clear.toolbar;
         screen.tree.told = result.told.clone();
         self.button = Some(Button {
             screen,
@@ -405,7 +444,7 @@ impl<C: Connect> Worker<C> {
     // Only an explicit All Clear can earn one further selection. A new
     // post-lift picture must independently match the entire key region.
     // Never renew C, a sent-only tap, or a previous renewal.
-    pub(super) fn renew_clear(&mut self, clear: Clear, how: &Read) {
+    pub(super) fn renew_clear(&mut self, mut clear: Clear, how: &Read) {
         let Some(old) = self.button.take() else {
             return;
         };
@@ -423,6 +462,7 @@ impl<C: Connect> Worker<C> {
         let Some(frame) = self.stationary_mark() else {
             return;
         };
+        clear.toolbar = old.screen.toolbar.or(clear.toolbar);
         self.offer_clear(
             clear,
             &old.screen.tree,
@@ -617,6 +657,7 @@ impl<C: Connect> Worker<C> {
             refreshed: false,
             joined: None,
             result_bounds: None,
+            toolbar: None,
             view,
             reader: how.reader.clone(),
             keep_out: how.keep_out.clone(),
@@ -631,8 +672,19 @@ impl<C: Connect> Worker<C> {
         self.current_since(cached, None)
     }
 
+    fn same_toolbar(&self, screen: &Snapshot) -> bool {
+        screen.toolbar.as_ref().is_none_or(|band| {
+            self.device
+                .as_ref()
+                .is_some_and(|device| band.matches(&device.tap_frame()))
+        })
+    }
+
     fn current_since(&mut self, cached: &Snapshot, selected_at: Option<Instant>) -> bool {
         if self.look_after.is_some() || self.monitored_screen().as_ref() != Some(&cached.view) {
+            return false;
+        }
+        if !self.same_toolbar(cached) {
             return false;
         }
         // At selection this sends the delivered map to recheck_map for
@@ -794,8 +846,8 @@ impl<C: Connect> Worker<C> {
         Ok(self.can_repeat(button))
     }
 
-    // The first post-selection frame can also be the last. If it began
-    // inside the dynamic window, let that one picture prove stillness.
+    // A final picture already received inside the dynamic window
+    // can finish decoding and prove stillness after the window closes.
     // Never renew a moving selection or extend a batch or launch permit.
     pub(super) async fn settle_selected_clear(
         &mut self,
@@ -838,13 +890,13 @@ impl<C: Connect> Worker<C> {
             return Ok(None);
         };
         let video = &button.screen.video;
-        if marker.is_some()
-            && !self
-                .finish_marked_frame(contact.frame, video, start)
+        let start = if marker.is_some() {
+            self.finish_marked_frame(contact.frame, video, start, after.map(|_| until))
                 .await?
-        {
-            return Err(Reason::Interrupted);
-        }
+                .ok_or(Reason::Interrupted)?
+        } else {
+            start
+        };
         let quiet = start + seen::PAD_QUIET;
         loop {
             *why = PermitWhy::Cancelled;
@@ -856,7 +908,7 @@ impl<C: Connect> Worker<C> {
             }
             *why = PermitWhy::IncompleteFrame;
             if marker.is_some()
-                && self.device.as_ref().and_then(Device::launch_frame_start) != marker
+                && self.device.as_ref().and_then(Device::launch_frame_start) != Some(start)
             {
                 return Err(Reason::Interrupted);
             }
@@ -898,6 +950,20 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Ac(SkipReason::Frame));
             return Err(Reason::Interrupted);
         }
+        // The projected pad has no auxiliary controls. Its AX comparison
+        // cannot undo a pixel veto, even if the old picture returns.
+        let matches_result = |worker: &Self| {
+            worker.device.as_ref().is_some_and(|device| {
+                let picture = device.tap_frame();
+                button
+                    .screen
+                    .toolbar
+                    .as_ref()
+                    .is_none_or(|band| band.matches(&picture))
+                    && seen::mark(picture) == button.screen.frame
+            })
+        };
+        let unchanged = !button.clear_only || matches_result(self);
         self.ask_for(&Expect::App(crate::elements::CALCULATOR.into()))
             .await?;
         self.check_prepared_view()?;
@@ -911,6 +977,9 @@ impl<C: Connect> Worker<C> {
         };
         self.check_prepared_view()?;
         let comparison = if button.clear_only {
+            if !unchanged || !matches_result(self) {
+                return Err(Reason::Interrupted);
+            }
             clear_pad(&mut shown.tree)
         } else {
             public_copy(&mut shown.tree)

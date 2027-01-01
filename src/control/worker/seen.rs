@@ -95,7 +95,9 @@ pub(super) struct FrameMark {
     pub(super) geometry: [usize; 6],
 }
 
+#[derive(Clone)]
 pub(super) struct Opening {
+    pub settle_by: Instant,
     pub frame: FrameMark,
     pub scene: Scene,
     pub stream: Changes,
@@ -187,6 +189,7 @@ impl<C: Connect> Worker<C> {
             }
         }
         Ok(Some(Opening {
+            settle_by: deadline,
             frame,
             scene,
             stream,
@@ -332,12 +335,12 @@ impl<C: Connect> Worker<C> {
         Some(frame)
     }
 
-    pub(super) fn pad_pixels(&mut self, from: f64, to: f64) -> Option<FrameMark> {
+    pub(super) fn pad_picture(&mut self) -> Option<(TapFrame, Changes)> {
         // Include even the top strip if a control extends into it.
         // These pixels can veto a comparison, never select a target.
-        let (scene, _) = self.watched_still()?;
+        let (scene, stream) = self.watched_still()?;
         let frame = current(self.device.as_ref()?, scene).or_else(|| self.result_picture())?;
-        mark_between(frame, from, to)
+        Some((frame, stream))
     }
 
     // Unlike the per-process FrameMark, this evidence has to survive
