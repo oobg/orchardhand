@@ -109,6 +109,7 @@ impl TapEvents {
                     state,
                     crate::control::AppState::PendingHome { .. }
                         | crate::control::AppState::ListedHome
+                        | crate::control::AppState::CachedHome
                 ))
             .then_some(*at)
         });
@@ -172,8 +173,8 @@ impl TapEvents {
     }
 
     // A non-foreground state of the app being started is not an arrival.
-    // After the first arrival, leaving that app or seeing Home again is a
-    // veto even if a later notification or direct answer names it again.
+    // A real Home arrival or leaving a reconciled app is a veto even
+    // if a later notification or direct answer names the target again.
     fn covers_launch(&self, rev: &FrontRevision, expect: &Expect) -> bool {
         use crate::control::AppState;
         if self.foreground_events == rev.foreground_events {
@@ -188,12 +189,15 @@ impl TapEvents {
             return false;
         };
         let mut arrived = self.confirmed;
-        for (at, state) in runs.range(start..) {
+        let mut cached_home = false;
+        let mut events = runs.range(start..).peekable();
+        while let Some((at, state)) = events.next() {
             match state {
                 AppState::Foreground(front) | AppState::DirectFromHome(front)
                     if is_expected(front, expect) =>
                 {
                     arrived = true;
+                    cached_home = false;
                 }
                 // Only a Home launch can retry a direct list contradicting
                 // an already settled listener. A real return still vetoes it.
@@ -205,11 +209,29 @@ impl TapEvents {
                     if arrived
                         && *at < self.retry_home_through
                         && (!settled || self.origin == Some(Front::Home)) => {}
+                // The listener applies a background notification to its
+                // cached list before publishing Home. Consume just this pair
+                // after a direct Home answer, then require a new arrival.
+                AppState::Background(front)
+                    if arrived
+                        && !self.confirmed
+                        && self.watched_origin
+                        && self.origin == Some(Front::Home)
+                        && matches!(expect, Expect::App(id) if id == crate::elements::CALCULATOR)
+                        && is_expected(front, expect)
+                        && matches!(events.peek(), Some((next, AppState::CachedHome))
+                            if *next < self.retry_home_through) =>
+                {
+                    events.next();
+                    cached_home = true;
+                }
                 AppState::Foreground(front) if !arrived && self.origin.as_ref() == Some(front) => {}
                 AppState::Background(front)
                     if !is_expected(front, expect) && self.origin.as_ref() == Some(front) => {}
                 AppState::Background(front)
-                    if !arrived && self.origin.is_some() && is_expected(front, expect) => {}
+                    if (!arrived || cached_home)
+                        && self.origin.is_some()
+                        && is_expected(front, expect) => {}
                 _ => return false,
             }
         }
@@ -963,7 +985,19 @@ impl<C: Connect> Worker<C> {
                     .all(|r| r.outcome == Outcome::Sent && r.reason.is_none())
                 && report.front == Some(Front::App(crate::elements::CALCULATOR.into()));
             let launched = matches!(batch.steps.first(), Some(Step::Open(_)));
-            if let Err(reason) = self.reader.state.layouts.finish(ok, launched) {
+            let stopped_at_home = launched
+                && run.ground.is_none()
+                && report
+                    .stopped
+                    .as_ref()
+                    .and_then(|stop| stop.report.reason.as_ref()?.front())
+                    == Some(&Front::Home);
+            if let Err(reason) = self
+                .reader
+                .state
+                .layouts
+                .finish(ok, launched, stopped_at_home)
+            {
                 self.skip(CalculatorSkip::Layout(reason));
             }
         }
@@ -2735,6 +2769,60 @@ fn device560_only_an_unconfirmed_first_home_list_can_join_the_retry() {
         assert_eq!(
             events.opening(Some(&log.revision()), &expect).is_ok(),
             case == "lag",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn device561_cached_home_requires_an_unconfirmed_calculator_and_a_new_arrival() {
+    use crate::control::FrontLog;
+    let expect = Expect::App(crate::elements::CALCULATOR.into());
+    let target = expected_front(&expect);
+    for case in [
+        "launch",
+        "settled",
+        "notification",
+        "other",
+        "lock",
+        "gap",
+        "touch",
+        "replacement",
+    ] {
+        let mut log = FrontLog::default();
+        log.record(&Front::Home);
+        log.reconciled();
+        let mut events = TapEvents::before_launch(Some(&log.revision()), Some(Front::Home));
+        log.app_state(target.clone(), true, false);
+        log.record_cached(&target);
+        if case == "settled" {
+            log.reconciled();
+        }
+        log.app_state(target.clone(), false, false);
+        log.record_cached(&Front::Home);
+        log.app_state(target.clone(), false, false);
+        match case {
+            "notification" => log.app_state(Front::Home, true, false),
+            "other" => log.record(&Front::App("other.app".into())),
+            "lock" => log.record(&Front::Locked),
+            "gap" => log.gap(),
+            "touch" => log.interrupted(crate::control::Interruption::Touch),
+            "replacement" => log = FrontLog::default(),
+            _ => (),
+        }
+        log.answered(Some(&Front::Home));
+        assert_eq!(
+            events.retry_home(&log.revision(), &expect),
+            case == "launch",
+            "{case}"
+        );
+        assert!(!events.saw_arrival(&log.revision(), &expect));
+        log.app_state(target.clone(), true, false);
+        log.record(&target);
+        log.reconciled();
+        assert_eq!(
+            events.saw_arrival(&log.revision(), &expect),
+            case == "launch",
             "{case}"
         );
     }

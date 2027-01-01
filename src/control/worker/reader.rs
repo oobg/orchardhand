@@ -436,6 +436,26 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    // Missing coverage for a speculative refresh vetoes the view. A
+    // moving Calculator or a return to Home does not disprove the pad.
+    // A lock, policy veto, lost listener or conflicting app still does.
+    fn discard_refresh(&mut self) {
+        if self.news().is_some_and(|heard| {
+            (heard.front == Front::Home
+                || matches!(&heard.front, Front::App(id) if id == crate::elements::CALCULATOR))
+                && self.allowed(&heard.front).is_ok()
+                && self
+                    .device
+                    .as_ref()
+                    .and_then(Device::front_revision)
+                    .is_some_and(|rev| !rev.unclear && rev.last.as_deref() == Some(&heard.front))
+        }) {
+            self.discard_view();
+        } else {
+            self.discard_screen();
+        }
+    }
+
     /// Never count an unattended screen as seen. One scan is enough. If
     /// its provenance cannot be established, leave the next read to a caller.
     pub(super) async fn refresh_screen(
@@ -481,7 +501,7 @@ impl<C: Connect> Worker<C> {
             return;
         }
         let Some(view) = self.monitored_screen() else {
-            self.discard_screen();
+            self.discard_refresh();
             return;
         };
         if self.may_show().is_err()
@@ -590,18 +610,23 @@ impl<C: Connect> Worker<C> {
         // Deliberately do not update the foreground answers, input deadline,
         // known screen IDs or last caller's acknowledgement on this path.
         let Some((raw, previous)) = result else {
-            self.discard_screen();
+            self.discard_refresh();
             return;
         };
-        if (scope.rules)().as_ref() != Some(&how.keep_out)
-            || !self.same_video(Some(began), &video)
-            || self.monitored_screen().as_ref() != Some(&view)
-        {
+        if (scope.rules)().as_ref() != Some(&how.keep_out) {
             self.discard_screen();
             return;
         }
         let label = (view.source, view.app_changes, raw.app_mark());
         let mut tree = Tree::new(raw, true, Some(&view.front));
+        if matches!(&view.front, Front::App(id) if id == crate::elements::CALCULATOR) {
+            self.reader.state.layouts.check_pad(&tree);
+        }
+        if !self.same_video(Some(began), &video) || self.monitored_screen().as_ref() != Some(&view)
+        {
+            self.discard_refresh();
+            return;
+        }
         // A silent change found by the correction also vetoes the old
         // button. An unattended read can never select a replacement.
         self.button = previous.filter(|button| button.screen.agrees(&tree));

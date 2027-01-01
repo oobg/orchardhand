@@ -342,7 +342,25 @@ impl LayoutFile {
     }
 
     pub(crate) fn load<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
-        let _lock = self.allowed()?;
+        self.read_locked(&self.allowed()?)
+    }
+
+    // Hold the same lock from inspection through replacement. A failed
+    // launch must never overwrite a newer successful launch's record.
+    pub(crate) fn update<T>(&self, change: impl FnOnce(T) -> Option<T>) -> bool
+    where
+        T: serde::de::DeserializeOwned + Serialize,
+    {
+        let Some(lock) = self.allowed() else {
+            return false;
+        };
+        let Some(record) = self.read_locked(&lock) else {
+            return false;
+        };
+        change(record).is_none_or(|new| saved::replace_record(&self.dir.join(LAYOUT), &new).is_ok())
+    }
+
+    fn read_locked<T: serde::de::DeserializeOwned>(&self, _lock: &LayoutLock) -> Option<T> {
         let path = self.dir.join(LAYOUT);
         let meta = fs::symlink_metadata(&path).ok()?;
         if !meta.is_file() || meta.len() > 4096 {

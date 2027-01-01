@@ -8,6 +8,7 @@ use super::*;
 pub(super) struct Clear {
     pad: Tree,
     top: f64,
+    bottom: f64,
     pixels: seen::FrameMark,
     stream: Changes,
     reported: bool,
@@ -207,13 +208,15 @@ pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
 // Project the new reading exactly as we did for an isolated result.
 // This keeps the comparison of the app, bounds and every keypad key
 // without retaining display text or a device handle.
-fn clear_pad(tree: &mut Tree) -> Option<(Tree, f64)> {
+fn clear_pad(tree: &mut Tree) -> Option<Tree> {
     let key = tree
         .elements
         .iter()
         .find(|e| crate::elements::all_clear(tree, e))?;
     tree.point_of(key).ok()?;
-    let top = key.frame?.y / tree.screen.height?;
+    if !(crate::control::TOP_EDGE..1.).contains(&(key.frame?.y / tree.screen.height?)) {
+        return None;
+    }
     let key_id = key.id.clone();
     let mut pad = public_copy(tree)?;
     pad.elements
@@ -221,7 +224,7 @@ fn clear_pad(tree: &mut Tree) -> Option<(Tree, f64)> {
     for element in &mut pad.elements {
         element.identifier = None;
     }
-    Some((pad, top))
+    Some(pad)
 }
 
 impl<C: Connect> Worker<C> {
@@ -281,13 +284,28 @@ impl<C: Connect> Worker<C> {
         if !self.reader.managed || tree.screen.direction() != Ok(Orientation::Portrait) {
             return None;
         }
-        let (pad, top) = clear_pad(tree)?;
-        if !(crate::control::TOP_EDGE..1.).contains(&top) {
-            return None;
+        let pad = clear_pad(tree)?;
+        // AC need not be the first row. Bound every control in the
+        // original reading, before projection drops auxiliary buttons.
+        // Only an empty strip below them can redraw the Home indicator.
+        let height = tree.screen.height?;
+        let mut top = 1_f64;
+        let mut bottom = crate::control::BOTTOM_EDGE;
+        for key in tree
+            .elements
+            .iter()
+            .filter(|key| matches!(key.kind, tree::Kind::Key | tree::Kind::Button))
+        {
+            let Some(frame) = key.frame else {
+                (top, bottom) = (0., 1.);
+                break;
+            };
+            top = top.min(frame.y / height).max(0.);
+            bottom = bottom.max((frame.y + frame.height) / height).min(1.);
         }
         let (pixels, stream) = match picture {
-            Some((frame, stream)) => (seen::mark_from(frame, top)?, stream),
-            None => (self.pad_pixels(top)?, self.watched_still()?.1),
+            Some((frame, stream)) => (seen::mark_between(frame, top, bottom)?, stream),
+            None => (self.pad_pixels(top, bottom)?, self.watched_still()?.1),
         };
         let reported = match self.device.as_ref()?.input_surface() {
             Some((front, size)) if Some(&front) == tree.front.as_ref() && size == tree.screen => {
@@ -299,16 +317,22 @@ impl<C: Connect> Worker<C> {
         Some(Clear {
             pad,
             top,
+            bottom,
             pixels,
             stream,
             reported,
         })
     }
 
-    pub(super) fn same_keypad(&mut self, clear: &Clear) -> bool {
+    // Bind the post-lift comparison and the original pad comparison to
+    // one decoded picture, including its generation and receipt time.
+    pub(super) fn same_keypad(&mut self, clear: &Clear, expected: seen::FrameMark) -> bool {
         self.watched_still()
             .is_some_and(|(_, live)| live.same_channel(&clear.stream))
-            && self.pad_pixels(clear.top) == Some(clear.pixels)
+            && self.result_picture().is_some_and(|picture| {
+                seen::mark(picture.clone()) == Some(expected)
+                    && seen::mark_between(picture, clear.top, clear.bottom) == Some(clear.pixels)
+            })
     }
 
     pub(super) fn offer_clear(
@@ -328,7 +352,7 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Ac(SkipReason::Frame));
             return;
         };
-        if !self.same_keypad(&clear) {
+        if !self.same_keypad(&clear, frame) {
             self.skip(CalculatorSkip::Ac(SkipReason::Pixels));
             return;
         }
@@ -608,7 +632,10 @@ impl<C: Connect> Worker<C> {
                 && (self.calculator_frame_after(selected_at) == cached.frame
                     || cached.result_bounds.is_some()
                         && selected_at.is_none()
-                        && self.result_frame() == cached.frame)
+                        && (self.result_frame() == cached.frame
+                            || cached
+                                .frame
+                                .is_some_and(|frame| self.pending_clear_frame(frame))))
                 && self.same_video(None, &cached.video)
                 && self.monitored_screen().as_ref() == Some(&cached.view);
         }
@@ -754,7 +781,7 @@ impl<C: Connect> Worker<C> {
         };
         self.check_prepared_view()?;
         let comparison = if button.clear_only {
-            clear_pad(&mut shown.tree).map(|(pad, _)| pad)
+            clear_pad(&mut shown.tree)
         } else {
             public_copy(&mut shown.tree)
         };

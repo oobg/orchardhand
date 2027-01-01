@@ -725,6 +725,9 @@ enum AppState {
     // The first list after a raw arrival still lists Home. A Home
     // notification or a return from a reconciled app never qualifies.
     ListedHome,
+    // Removing the unconfirmed foreground process from the cached list
+    // exposed Home. This is not a SpringBoard arrival or a fresh list.
+    CachedHome,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -807,9 +810,10 @@ impl FrontRevision {
             .iter()
             .rev()
             .find_map(|(_, state)| match state {
-                AppState::Foreground(_) | AppState::DirectFromHome(_) | AppState::ListedHome => {
-                    Some(state)
-                }
+                AppState::Foreground(_)
+                | AppState::DirectFromHome(_)
+                | AppState::ListedHome
+                | AppState::CachedHome => Some(state),
                 AppState::Background(_) | AppState::PendingHome { .. } => None,
             })
     }
@@ -824,6 +828,7 @@ impl FrontRevision {
                     AppState::Foreground(Front::Home)
                         | AppState::DirectFromHome(_)
                         | AppState::ListedHome
+                        | AppState::CachedHome
                 )
             )
     }
@@ -831,7 +836,7 @@ impl FrontRevision {
     fn arrival(&self) -> Option<&Front> {
         match self.last_foreground()? {
             AppState::Foreground(front) | AppState::DirectFromHome(front) => Some(front),
-            AppState::ListedHome => Some(&Front::Home),
+            AppState::ListedHome | AppState::CachedHome => Some(&Front::Home),
             _ => None,
         }
     }
@@ -1174,6 +1179,15 @@ impl FrontLog {
             // event. An unclear full list can hide an unannounced second app.
             revision.note(None);
             revision.invalidate_screen();
+        } else if source == Publication::Cached
+            && *front == Front::Home
+            && revision.notification_only
+            && revision.screen.is_none()
+            && matches!(revision.transitions.back(), Some((_, AppState::Background(app)))
+                if Some(app) == revision.last.as_deref() && Some(app) == revision.arrival())
+        {
+            revision.note(Some(AppState::CachedHome));
+            revision.interrupt(Interruption::App);
         } else if source == Publication::List
             && *front == Front::Home
             && revision.notification_only

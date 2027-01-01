@@ -93,7 +93,9 @@ silently. Every spelling of both keys stays out of
 the file. On iPhone the worker ties the learned size in points to the same app version, portrait
 direction and video dimensions. The decoder and app pixels must stay the same during selection. It checks the settled foreground and requires
 a new lock heartbeat, direction response and matching video after permission. An independent report
-of logical bounds, when available, must also agree. See the
+of logical bounds, when available, must also agree. After a Home timeout, a record learned
+without that report retains only the screen dimensions and orientation. The next launch
+reads the keys again and stops before contact if the bounds changed. See the
 [launch checks](../spec/sources-control.md#opening-an-app-and-tapping-its-buttons).
 
 ## What gets faster
