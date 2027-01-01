@@ -2,7 +2,8 @@
 //!
 //! The command changes the state. Whoever uses the iPhone notices that, which is
 //! the server or the background process of the command line, and never both. It then
-//! answers in a file of its own, once nothing from before is running any more.
+//! answers in a file of its own, once nothing from before is running any more. A server
+//! with a pretend iPhone answers only while no background process runs.
 //!
 //! Whoever may have left a finger or key down leaves a mark, because nobody else
 //! knows. It goes away once the same process hears from the iPhone that it was
@@ -243,7 +244,12 @@ pub fn checked(dir: &Path) -> Result<()> {
 
 /// `released`: nothing from this process is held down.
 pub fn answer(store: &Store, take: u64, released: bool) {
-    note_released(store.dir(), store.holder, released);
+    if !store.pretends {
+        note_released(store.dir(), store.holder, released);
+    } else if is_used_by_commands(store) {
+        // Only the background process knows when the real iPhone has stopped.
+        return;
+    }
     let released = released && !may_be_held(store.dir());
     let answer = Answer {
         take,

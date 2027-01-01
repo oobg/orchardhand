@@ -1359,6 +1359,9 @@ pub struct Store {
     pub(super) held_back: Arc<Mutex<journal::HeldBack>>,
     /// Tells apart who may have left a finger down, see `handover`.
     pub(crate) holder: uuid::Uuid,
+    /// For the server with a pretend iPhone. What happens there says nothing about the
+    /// real one, which the commands can use meanwhile.
+    pub(crate) pretends: bool,
 }
 
 impl Store {
@@ -1391,6 +1394,7 @@ impl Store {
             ahead: Arc::default(),
             held_back: Arc::default(),
             holder: uuid::Uuid::new_v4(),
+            pretends: false,
         }
     }
 

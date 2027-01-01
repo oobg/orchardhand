@@ -41,6 +41,7 @@ mod gates;
 pub(crate) mod invite;
 mod logins;
 mod presets;
+mod pretend;
 mod receipt;
 mod speed;
 mod times;
