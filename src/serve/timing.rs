@@ -391,6 +391,10 @@ impl<D: Device> Device for Timed<D> {
         self.inner.input_surface()
     }
 
+    fn launch_frame_start(&self) -> Option<tokio::time::Instant> {
+        self.inner.launch_frame_start()
+    }
+
     fn video_skip(&self) -> crate::control::VideoSkip {
         self.inner.video_skip()
     }

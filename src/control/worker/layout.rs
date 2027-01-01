@@ -867,8 +867,8 @@ impl<C: Connect> Worker<C> {
     }
 
     // Reconciliation can outlast the freshness of the last decoded picture.
-    // Wait only while that exact picture remains available. A gap, different
-    // pixel, stream or generation spends the request, even if it recovers.
+    // A fragmented unit can also hide the decoder until its last packet.
+    // Only finish a specific, already arriving picture on the same chain.
     async fn await_launch_picture(
         &mut self,
         frame: seen::FrameMark,
@@ -881,28 +881,77 @@ impl<C: Connect> Worker<C> {
             if !self.same_video(None, video) {
                 return Err(Reason::ScreenMoved);
             }
-            match self.calculator_layout_frame(None) {
+            let reason = match self.calculator_layout_frame(None) {
                 Ok(now) if now == frame => return Ok(waited),
-                Err(VideoSkip::StaleAge) if Instant::now() < until => (),
-                other => {
-                    self.skip(CalculatorSkip::Frame(
-                        other.err().unwrap_or(VideoSkip::Mismatch),
-                    ));
+                Ok(_) => VideoSkip::Mismatch,
+                Err(reason) => reason,
+            };
+            let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
+            if reason == VideoSkip::StaleAge
+                && Instant::now() < until
+                && let Some(mark) = seen::mark(device.tap_frame())
+            {
+                if mark != frame {
                     return Err(Reason::ScreenMoved);
                 }
+                waited = true;
+                self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                    .await?;
+                continue;
             }
-            if self
-                .device
-                .as_ref()
-                .and_then(|device| seen::mark(device.tap_frame()))
-                != Some(frame)
+            if matches!(
+                reason,
+                VideoSkip::StaleAge | VideoSkip::NoKeyframe | VideoSkip::Decoding
+            ) && let Some(start) = device.launch_frame_start()
+                && start < until
+                && start <= Instant::now()
+                && self.finish_launch_frame(frame, video, start).await?
             {
-                return Err(Reason::ScreenMoved);
+                return Ok(true);
             }
-            waited = true;
-            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+            self.skip(CalculatorSkip::Frame(reason));
+            return Err(Reason::ScreenMoved);
+        }
+    }
+
+    // The decoder may first resume with its previous output. Never use
+    // that output or renew the wait for another access unit. The original
+    // packet time limits both assembly and decoding, including time already
+    // spent reconciling the foreground.
+    async fn finish_launch_frame(
+        &mut self,
+        frame: seen::FrameMark,
+        video: &Option<(Scene, Changes)>,
+        start: Instant,
+    ) -> Result<bool, Reason> {
+        use crate::control::TapFrame;
+        let until = self.deadline.min(start + seen::PAD_QUIET);
+        while Instant::now() < until {
+            self.check_prepared_view()?;
+            if !self.same_video(None, video) {
+                return Ok(false);
+            }
+            let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
+            if device.launch_frame_start() != Some(start) {
+                return Ok(false);
+            }
+            match device.tap_frame() {
+                picture @ TapFrame::Current { came, .. } => {
+                    if came > start || seen::mark(picture) != Some(frame) {
+                        return Ok(false);
+                    }
+                    if came == start {
+                        return Ok(self.completed_result() == Some((frame, start))
+                            && Instant::now() < until);
+                    }
+                }
+                TapFrame::Missing => (),
+                TapFrame::Unsupported => return Ok(false),
+            }
+            self.hold((NOTICE / 4).min(until.saturating_duration_since(Instant::now())))
                 .await?;
         }
+        Ok(false)
     }
 
     // The permission callback can block while both streams lag behind the

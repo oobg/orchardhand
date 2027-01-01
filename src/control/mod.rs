@@ -545,6 +545,11 @@ pub trait Device: Send + 'static {
     }
     /// Ask the open input stream for a reference picture before a named tap.
     fn request_tap_frame(&mut self, _until: Instant) {}
+    /// Earliest packet of a continuous, sender-confirmed picture being
+    /// assembled or most recently marked. Only a hint to wait, never evidence for a tap.
+    fn launch_frame_start(&self) -> Option<Instant> {
+        None
+    }
     /// The last gap on the current video stream, if known.
     fn video_skip(&self) -> VideoSkip {
         VideoSkip::NoKeyframe

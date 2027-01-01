@@ -163,6 +163,8 @@ struct State {
     #[cfg(test)]
     decoding_until: Option<tokio::time::Instant>,
     #[cfg(test)]
+    pending_marker: Option<tokio::time::Instant>,
+    #[cfg(test)]
     reel: Option<Box<crate::control::iphone::Reel>>,
     #[cfg(test)]
     burst: Option<Result<crate::control::TapFrame, crate::control::VideoSkip>>,
@@ -271,6 +273,8 @@ impl Default for Fake {
             pulsing: false,
             #[cfg(test)]
             decoding_until: None,
+            #[cfg(test)]
+            pending_marker: None,
             #[cfg(test)]
             reel: None,
             #[cfg(test)]
@@ -1105,6 +1109,11 @@ impl Device for Fake {
                 .borrow()
                 .changed
                 .is_some_and(|at| at + state.pace.unwrap().settle == came)
+    }
+
+    #[cfg(test)]
+    fn launch_frame_start(&self) -> Option<tokio::time::Instant> {
+        self.state().pending_marker
     }
 
     #[cfg(test)]

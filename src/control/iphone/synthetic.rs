@@ -392,6 +392,7 @@ pub(super) fn video(phone: Phone) -> LiveStream {
             skip: Some(crate::control::VideoSkip::NoPackets),
             video_packet: Instant::now(),
             marked: None,
+            launch_frame_start: None,
             video: None,
             dated: None,
         })),

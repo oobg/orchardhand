@@ -118,6 +118,26 @@ impl Reel {
         self.decoder.get_or_insert_default().subscribe()
     }
 
+    // A complete chain can briefly disappear from Decode::current while
+    // receiving an HEVC fragment. Never bridge a sequence hole, reset or
+    // missing sender clock. Pin the first packet, not the time of resume.
+    pub(super) fn launch_frame_start(&self) -> Option<Instant> {
+        if self.is_broken
+            || self.skip.is_some()
+            || self.order.missing.is_some()
+            || self.octet_basis.is_none()
+            || self.clock.span.is_zero()
+            || self.clock.confirmed?.0.elapsed() >= CONFIRMED
+        {
+            return None;
+        }
+        match &self.frame {
+            Some(frame) if frame.is_whole && frame.open.is_some() => Some(frame.began),
+            Some(_) => None,
+            None => self.marked,
+        }
+    }
+
     pub(crate) fn stationary(&self) -> Option<Instant> {
         if self.is_broken || self.order.missing.is_some() || self.frame.is_some() {
             return None;
@@ -1593,6 +1613,35 @@ mod tests {
             let expected = if mismatch { phone.now } else { key_time };
             assert_eq!(phone.reel.stationary(), Some(expected));
             assert!(current.borrow().is_some());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn device562_launch_wait_needs_reports_and_an_unbroken_fragment() {
+        for header in [0, 12] {
+            let (mut phone, _) = Phone::new();
+            let current = phone.reel.for_taps();
+            phone.marked_key();
+            assert_eq!(phone.reel.launch_frame_start(), None);
+            let before = phone.now;
+            phone.reel.sender_report_at(0, 5, 100, before);
+            phone.next_frame();
+            let bytes = phone.marked_key();
+            assert_eq!(phone.reel.launch_frame_start(), None);
+            phone.now = before + Duration::from_secs(1);
+            phone
+                .reel
+                .sender_report_at(1, 10, 100 + bytes + 5 * header, phone.now);
+            phone.next_frame();
+            phone.sends(&[PIECE << 1, 1, 128 | KEY, 1]);
+            assert!(current.borrow().is_none());
+            assert_eq!(phone.reel.stationary(), None);
+            assert_eq!(phone.reel.launch_frame_start(), Some(phone.now));
+            let _lost = phone.packet(&[PIECE << 1, 1, KEY, 2]);
+            phone.sends(&[PIECE << 1, 1, 64 | KEY, 3]);
+            assert_eq!(phone.reel.launch_frame_start(), None);
+            phone.reel.tick(phone.now + OVERTAKEN, false);
+            assert_eq!(phone.reel.launch_frame_start(), None);
         }
     }
 
