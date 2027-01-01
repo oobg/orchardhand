@@ -9,7 +9,10 @@
 //! one writer at a time, and a late answer never replaces one of somebody else. That
 //! needs no lock, which a suspended process could keep from the owner.
 //!
-//! Every take removes the answers to earlier ones first, because the count can start over.
+//! Every take removes the answers to earlier ones first. Where that fails, the random in the
+//! number of each take tells them apart. Older versions only counted, and the count can start
+//! over, so [`released`] confirms nothing for a number that looks counted, and nothing
+//! that an older version answered.
 //! Everybody reads them with [`find`]: [`wait`] for the take of a command, and
 //! [`released`] for whoever only knows the state, such as the page.
 //!
@@ -30,7 +33,7 @@ use uuid::Uuid;
 
 use super::{
     invite, journal, private,
-    state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
+    state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken, is_unique},
     view,
 };
 use crate::{
@@ -60,14 +63,15 @@ struct Answer {
     /// The latest take that this is about.
     take: u64,
     released: bool,
-    /// Random, so that no two answers are the same. The count alone is not
-    /// enough: it starts over when the owner deletes a damaged state.
+    /// Random, so that no two answers are the same. One take can have several.
     id: Uuid,
+    /// What was there when this was written. Older versions do not say it.
+    marks: Option<Marks>,
 }
 
 /// The owner has taken control. [`wait`] says what became of it.
 pub struct Take {
-    /// How often that has happened. 0 when nobody can tell.
+    /// The number of this take. 0 when nobody can tell.
     pub count: u64,
     /// Why the settings could not be changed. The owner has control all the same, and
     /// cannot return it before that is solved.
@@ -269,6 +273,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         take,
         released,
         id: Uuid::new_v4(),
+        marks: Some(store.marks().unwrap_or_default()),
     };
     // Without the lock, which somebody may keep. Only a whole file ever gets its place.
     let new = store.dir().join(format!("{file}.{}.new", answer.id));
@@ -328,9 +333,14 @@ fn find(store: &Store, fits: impl Fn(&Answer) -> bool) -> Option<Answer> {
 /// Whether the iPhone confirmed that nothing is held down after this take, which
 /// is the latest one, and the owner still has control. `None` until everything has
 /// stopped. An older state can come back, so a mark that is there now counts as well.
+/// Never `true` when the answer may be about another take with the same number.
 pub fn released(store: &Store, take: u64) -> Option<bool> {
     let answer = find(store, |answer| answer.take == take)?;
-    Some(answer.released && !may_be_held(store.dir()))
+    // Takes by a mark only add to the number, but each mark is unique too.
+    let is_its = |marks: Marks| {
+        is_unique(take) || marks.are_there() && store.marks().is_ok_and(|now| now == marks)
+    };
+    Some(answer.released && answer.marks.is_some_and(is_its) && !may_be_held(store.dir()))
 }
 
 /// Whether the answer to this take was that something may still be held down. Unlike
@@ -578,7 +588,14 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
         } else {
             false
         };
-        let is_new = |a: &Answer| a.take >= take.count && !take.earlier.contains(&a.id);
+        // The owner may have taken control again, also with an older version, and then only
+        // the latest take gets an answer. Any other higher number may be from before the
+        // state started over.
+        let is_latest = |a: &Answer| store.read().is_ok_and(|state| state.takes() == a.take);
+        let is_new = |a: &Answer| {
+            !take.earlier.contains(&a.id)
+                && (a.take == take.count || a.take > take.count && is_latest(a))
+        };
         match find(store, is_new) {
             Some(answer) => {
                 return if answer.released {

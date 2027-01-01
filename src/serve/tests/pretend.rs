@@ -120,12 +120,13 @@ async fn a_pretend_server_alone_confirms_every_take() {
 async fn a_pretend_server_leaves_the_answers_about_the_real_iphone() {
     let dir = folder();
     let (commands, store) = (Store::open(&dir).unwrap(), pretending(&dir));
-    handover::answer(&commands, 2, true);
+    let number = handover::take(&commands).unwrap().count;
+    handover::answer(&commands, number, true);
     let _serving = handover::serve(&store).unwrap();
-    assert_eq!(handover::released(&store, 2), Some(true));
-    for (take, released) in [(1, true), (2, false)] {
+    assert_eq!(handover::released(&store, number), Some(true));
+    for (take, released) in [(number - 1, true), (number, false)] {
         handover::answer(&store, take, released);
-        assert_eq!(handover::released(&store, 2), Some(true));
+        assert_eq!(handover::released(&store, number), Some(true));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -176,6 +177,172 @@ async fn the_page_shows_no_confirmation_from_before_the_settings_started_over() 
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Nobody can replace or delete the file until this is dropped.
+#[cfg(target_os = "macos")]
+struct Fixed(std::path::PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Fixed {
+    fn new(file: std::path::PathBuf) -> Self {
+        Self::flag("uchg", &file);
+        assert!(std::fs::remove_file(&file).is_err());
+        Self(file)
+    }
+
+    fn flag(flag: &str, file: &std::path::Path) {
+        let mut chflags = std::process::Command::new("/usr/bin/chflags");
+        assert!(chflags.arg(flag).arg(file).status().unwrap().success());
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Fixed {
+    fn drop(&mut self) {
+        Self::flag("nouchg", &self.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_shows_only_what_was_confirmed_about_the_latest_take() {
+    let window = window().await;
+    let store = &window.store;
+    handover::take(store).unwrap();
+    window.until(|now| now["released"] == true).await;
+    let fixed = Fixed::new(store.dir().join("handover.json"));
+    starts_over(store);
+    let take = handover::take(store).unwrap();
+    for (released, _) in shown(&window).await {
+        assert_ne!(released, true);
+    }
+    let wait = || handover::wait(store, &take, Duration::from_millis(200));
+    assert_eq!(wait(), LetGo::NoAnswer);
+
+    // Once it can be written again.
+    drop(fixed);
+    handover::take(store).unwrap();
+    window.until(|now| now["released"] == true).await;
+}
+
+/// As an earlier version writes the number of a take, and an answer.
+fn earlier_version(store: &Store, take: u64) {
+    let file = store.dir().join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    (state["paused"], state["pauses"]) = (true.into(), take.into());
+    std::fs::write(file, state.to_string()).unwrap();
+    let answer = json!({"take": take, "released": true, "id": uuid::Uuid::new_v4()});
+    std::fs::write(store.dir().join("handover.json"), answer.to_string()).unwrap();
+}
+
+/// Puts a number into the settings.
+fn number(store: &Store, take: u64) {
+    let file = store.dir().join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    (state["paused"], state["pauses"]) = (false.into(), take.into());
+    std::fs::write(file, state.to_string()).unwrap();
+}
+
+#[test]
+fn the_owner_can_take_control_whatever_the_last_number_was() {
+    let dir = folder();
+    let store = Store::open(&dir).unwrap();
+    let rules = crate::cli::rules::Rules::in_folder(dir.clone());
+    let end = u64::MAX;
+    for last in [0, 1, 1 << 62, 1 << 63, end - 2048, end - 1023, end - 1, end] {
+        number(&store, last);
+        let count = handover::take(&store).unwrap().count;
+        assert!(count != last && count != 0);
+        assert_eq!(rules.takes().unwrap(), (count, true));
+        handover::answer(&store, count, true);
+        assert_eq!(handover::released(&store, count), Some(true), "{last}");
+
+        // The same while the settings cannot be changed.
+        number(&store, last);
+        let lock = store.lock(true).unwrap();
+        let mut before = last;
+        for _ in 0..2 {
+            let take = handover::take(&store).unwrap();
+            assert!(take.trouble.is_some() && take.count != 0 && take.count != before);
+            assert_eq!(rules.takes().unwrap(), (take.count, true));
+            before = take.count;
+        }
+        drop(lock);
+        assert!(handover::give(&store).unwrap());
+        assert_eq!(rules.takes().unwrap(), (before, false));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn takes_from_the_same_settings_get_different_numbers() {
+    let dir = folder();
+    let state = Store::open(&dir).unwrap().read().unwrap();
+    let numbers: std::collections::BTreeSet<u64> =
+        (0..4096).map(|_| state.clone().take().0).collect();
+    assert_eq!(numbers.len(), 4096);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_command_accepts_a_higher_number_only_for_the_latest_take() {
+    let dir = folder();
+    let store = Store::open(&dir).unwrap();
+    let _serving = handover::serve(&store).unwrap();
+    let first = handover::take(&store).unwrap();
+    let wait = |take| handover::wait(&store, take, Duration::from_millis(200));
+    for more in [1, 1024, 1 << 40] {
+        handover::answer(&store, first.count + more, true);
+        assert_eq!(wait(&first), LetGo::NoAnswer, "{more}");
+        assert_eq!(handover::released(&store, first.count), None);
+    }
+    // The owner takes it again before the first take has an answer.
+    let second = handover::take(&store).unwrap();
+    handover::answer(&store, second.count, true);
+    assert_eq!(wait(&first), LetGo::Released);
+    assert_eq!(wait(&second), LetGo::Released);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_count_from_an_earlier_version_is_not_confirmed_on_the_page() {
+    let dir = folder();
+    let store = Store::open(&dir).unwrap();
+    let number = handover::take(&store).unwrap().count;
+    for take in [1, 2, 1024, number + 1, number + 1024] {
+        earlier_version(&store, take);
+        assert_eq!(store.read().unwrap().takes(), take);
+        assert_eq!(handover::released(&store, take), Some(false), "{take}");
+    }
+    // The next take is a new one again.
+    let next = handover::take(&store).unwrap().count;
+    assert!(next > number);
+    assert_eq!(handover::released(&store, next), None);
+    handover::answer(&store, next, true);
+    assert_eq!(handover::released(&store, next), Some(true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_take_without_the_settings_is_confirmed_as_well() {
+    let window = window().await;
+    let store = &window.store;
+    let lock = store.lock(true).unwrap();
+    let take = handover::take(store).unwrap();
+    assert!(take.trouble.is_some());
+    window.until(|now| now["released"] == true).await;
+    drop(lock);
+    // Another one of that kind is not meant by the same answer.
+    let answer = std::fs::read(store.dir().join("handover.json")).unwrap();
+    std::fs::remove_dir_all(store.dir().join("taken")).unwrap();
+    let other = Store::open(store.dir()).unwrap();
+    let _lock = store.lock(true).unwrap();
+    assert!(window.desk.close().await);
+    let again = handover::take(&other).unwrap();
+    assert_eq!(again.count, take.count);
+    std::fs::write(store.dir().join("handover.json"), answer).unwrap();
+    assert_eq!(handover::released(store, again.count), Some(false));
 }
 
 #[tokio::test(flavor = "multi_thread")]

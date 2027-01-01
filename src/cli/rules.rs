@@ -236,7 +236,7 @@ impl Rules {
         let marks = Marks::read(self.folder()).map_err(|e| broken(&e.to_string()))?;
         let mut policy = self.read_file()?;
         policy.paused |= marks.are_there();
-        policy.pauses += marks.uncounted(&policy.counted);
+        policy.pauses = marks.add_to(policy.pauses, &policy.counted);
         Ok(policy)
     }
 
