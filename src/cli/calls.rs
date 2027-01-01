@@ -72,6 +72,8 @@ pub struct Skips {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_again: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_again: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_gone: Option<crate::control::PadGone>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_file: Option<crate::control::PadFile>,
@@ -436,6 +438,10 @@ impl<D: Device> Device for Measured<D> {
             CalculatorSkip::Again(why, again) => {
                 skips.broken_by = skips.broken_by.or(why);
                 skips.read_again.get_or_insert(again);
+            }
+            CalculatorSkip::ResultAgain(why, again) => {
+                skips.broken_by = skips.broken_by.or(why);
+                skips.result_again = Some(again);
             }
             CalculatorSkip::Repeat(why) => {
                 skips.repeat_why.get_or_insert(why);

@@ -352,6 +352,8 @@ pub enum CalculatorSkip {
     Launch(LaunchTrace),
     /// What came in between, and whether everything was read and checked anew.
     Again(Option<Break>, bool),
+    /// The same for a result after the last tap. Only the reading is repeated.
+    ResultAgain(Option<Break>, bool),
     Repeat(RepeatWhy),
     /// Why the saved pad was no longer gone by, and what became of its file.
     Pad(PadGone, PadFile),

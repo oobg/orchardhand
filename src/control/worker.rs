@@ -449,6 +449,8 @@ struct SequenceEnd {
     app_mark: u64,
     view: Option<snapshot::View>,
     pending: Option<batch::TapEvents>,
+    /// From before the last tap of the row.
+    since: Option<super::FrontRevision>,
 }
 
 /// A reading to tap on.
@@ -609,6 +611,8 @@ pub(super) struct Worker<C: Connect> {
     /// A successful one-screen sequence may be followed by one result request.
     /// No tree or point is retained for it.
     sequence_end: Option<SequenceEnd>,
+    /// What the iPhone had told right before the last finger down.
+    at_last_down: Option<super::FrontRevision>,
     // A veto only. A field that silently replaced the last button at the
     // same point needs a new choice after the reader has seen that change.
     last_button: Option<(String, Front, tree::Place)>,
@@ -780,6 +784,7 @@ impl<C: Connect> Worker<C> {
             interruption: None,
             choice_watch: None,
             sequence_end: None,
+            at_last_down: None,
             trust_events: false,
             app_label: None,
             refused_cover: None,
@@ -1551,11 +1556,17 @@ impl<C: Connect> Worker<C> {
                             .unwrap_or(Err(Unread::NoData(budget)))
                     }
                     (TreeUse::Screen, Some(end)) if how.is_result && !how.quick && !how.is_part => {
-                        let result = self.read_sequence_result(how, end).await;
+                        let row = again::RowEnd::of(&end);
+                        let result = self.read_sequence_result(how.clone(), end).await;
                         if result.is_err() {
                             self.reader.state.layouts.invalidate(PadGone::Result);
                         }
-                        result
+                        match result {
+                            Err(why) if self.may_read_result_again(&row, &why) => {
+                                Box::pin(self.read_result_again(how, &row, why)).await
+                            }
+                            result => result,
+                        }
                     }
                     _ => self.read(how, sample).await,
                 };
@@ -4297,6 +4308,7 @@ impl<C: Connect> Worker<C> {
         // The callbacks below can outlast a listener or an entire app switch.
         // Retain the local evidence without holding a watch borrow across them.
         let before = self.before_down();
+        self.at_last_down.clone_from(&before.revision);
         // The whole way of each finger.
         for finger in 0..last.places().len() {
             let places = path.iter().map(|(touch, _)| touch.places()[finger]);

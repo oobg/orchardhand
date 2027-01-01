@@ -1139,6 +1139,7 @@ impl<C: Connect> Worker<C> {
                 way: self.direction,
                 view: self.prepared_view.take(),
                 pending: self.pending_tap.take(),
+                since: self.at_last_down.clone(),
             };
             // Finish the overlapping quick scan in the row that started
             // it. Never carry a raw dump into another request.

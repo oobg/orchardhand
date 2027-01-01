@@ -6641,3 +6641,94 @@ async fn result_refusal_reports_only_the_observed_evidence() {
         assert_eq!(issue, Some(expected));
     }
 }
+
+/// When only the listener lost track after the last tap, the result is read
+/// once more, and a direct question follows. That never taps anything.
+#[tokio::test(start_paused = true)]
+async fn a_result_is_read_once_more_if_only_the_listener_lost_track() {
+    use crate::control::{Break, ResultIssue};
+    for (case, is_read, again) in [
+        ("gap", true, true),
+        ("unclear", true, true),
+        ("repeated", true, true),
+        ("touch", false, false),
+        ("switch", false, false),
+        ("home", false, false),
+        ("lock", false, false),
+        ("protected", false, false),
+        ("touch later", false, true),
+        ("switch later", false, true),
+        ("silent switch later", false, true),
+        ("turn later", false, true),
+    ] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        calls.clear();
+        phone.state().actions.clear();
+        let calculator = Front::App(CALCULATOR.into());
+        let bank = Front::App("com.example.bank".into());
+        let change = async {
+            let log = phone.state().log.clone();
+            match case {
+                "unclear" => log.record(&Front::Unclear("unnamed".into())),
+                "repeated" => log.app_state(calculator.clone(), true, false),
+                "touch" => log.is_touched(),
+                "switch" => log.record(&bank),
+                "home" => log.record(&Front::Home),
+                "lock" => log.record(&Front::Locked),
+                "protected" => {
+                    log.protect_apps(Arc::new(["com.example.bank".into()]));
+                    log.app_state(bank.clone(), false, false);
+                }
+                _ => log.misses_a_beat(),
+            }
+            if matches!(case, "switch" | "home" | "lock" | "unclear") {
+                log.record(&calculator);
+            }
+            if !case.ends_with("later") {
+                return;
+            }
+            // While the second reading is under way.
+            sleep(700 * MS).await;
+            match case {
+                "touch later" => log.is_touched(),
+                "switch later" => {
+                    log.record(&bank);
+                    log.record(&calculator);
+                }
+                "silent switch later" => phone.state().front = bank.clone(),
+                _ => {
+                    let way = Some(Orientation::UpsideDown);
+                    phone.state().tree.as_mut().unwrap().orientation = way;
+                }
+            }
+        };
+        let how = Read {
+            reader: "cli".into(),
+            is_result: true,
+            ..Read::default()
+        };
+        let ((), (tree, _, issue)) =
+            tokio::join!(biased; change, control.read_for_state(how, false));
+        let skips = *calls.skips();
+        eprintln!("{case}: {} {issue:?} {skips:?}", tree.is_ok());
+        assert_eq!(tree.is_ok(), is_read, "{case} {skips:?}");
+        assert_eq!(skips.result_again, Some(again), "{case}");
+        let found = match case {
+            // The second reading knew better.
+            "silent switch later" => ResultIssue::App,
+            "turn later" => ResultIssue::Layout,
+            _ => ResultIssue::Monitor,
+        };
+        assert_eq!(issue, (!is_read).then_some(found), "{case}");
+        match case {
+            "gap" => assert_eq!(skips.broken_by, Some(Break::Gap)),
+            "touch" => assert_eq!(skips.broken_by, Some(Break::Touch)),
+            _ => {}
+        }
+        assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    }
+}

@@ -14,6 +14,33 @@ pub(super) struct ClearStart {
     stream: Changes,
 }
 
+/// The row that a result belongs to.
+pub(super) struct RowEnd {
+    since: Option<FrontRevision>,
+    expect: Expect,
+    app_mark: u64,
+    way: Option<Orientation>,
+}
+
+impl RowEnd {
+    pub(super) fn of(end: &SequenceEnd) -> Self {
+        Self {
+            since: end.since.clone(),
+            expect: end.expect.clone(),
+            app_mark: end.app_mark,
+            way: end.way,
+        }
+    }
+
+    /// What came after the last tap began. Its points are spent, so only the
+    /// app matters, not the layout. `None` if nobody listened all the time.
+    fn broken_by(&self, now: Option<&FrontRevision>) -> Option<Option<(Break, bool)>> {
+        let (old, now) = (self.since.as_ref()?, now?);
+        let events = TapEvents::new(Some(old), true).from_now(Some(old));
+        Some(events.broken_by(now, &self.expect))
+    }
+}
+
 impl ClearStart {
     /// What the iPhone told since then, and whether it speaks against a tap.
     /// The keys may have moved with any layout that came in between.
@@ -208,6 +235,54 @@ impl<C: Connect> Worker<C> {
             }
             self.keypad_beat(until).await?;
         }
+    }
+
+    /// The listener lost track after the last tap, but nothing that it told
+    /// speaks against the result. Nothing is ever tapped again for that.
+    pub(super) fn may_read_result_again(&mut self, row: &RowEnd, why: &Unread) -> bool {
+        if !matches!(why, Unread::Refused(Reason::ScreenMoved))
+            || self.result_issue != Some(ResultIssue::Monitor)
+        {
+            return false;
+        }
+        let now = self.device.as_ref().and_then(Device::front_revision);
+        let broken = row.broken_by(now.as_ref());
+        let may = matches!(broken, Some(None | Some((_, false))))
+            && !self.protected_seen
+            && self.held.is_empty()
+            && self.go_on().is_ok();
+        let broken = broken.flatten().map(|(why, _)| why);
+        self.skip(CalculatorSkip::ResultAgain(broken, may));
+        may
+    }
+
+    /// A reading of its own, closed by a direct question about the app. It
+    /// has to be the same Calculator, and everything since the last tap still
+    /// counts. Otherwise nothing of it is used.
+    pub(super) async fn read_result_again(
+        &mut self,
+        how: Read,
+        row: &RowEnd,
+        why: Unread,
+    ) -> Result<(Tree, Option<Front>), Unread> {
+        self.reading_view = None;
+        self.prepared_view = None;
+        let (tree, front) = self.read(how, None).await?;
+        let now = self.device.as_ref().and_then(Device::front_revision);
+        let broken = row.broken_by(now.as_ref());
+        let is_same = tree.has_ended()
+            && front.as_ref().is_some_and(|f| is_expected(f, &row.expect))
+            && tree.app_mark() == row.app_mark
+            && row.way.is_some()
+            && tree.screen.orientation == row.way
+            && matches!(broken, Some(None | Some((_, false))));
+        if !is_same {
+            let broken = broken.flatten().map(|(why, _)| why);
+            self.skip(CalculatorSkip::ResultAgain(broken, true));
+            return Err(why);
+        }
+        self.result_issue = None;
+        Ok((tree, front))
     }
 
     /// After permission: the direction, the app and the lock. The picture

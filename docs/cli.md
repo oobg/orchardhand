@@ -1440,7 +1440,8 @@ Other codes are `dispatch`, `no_contact`, `surface`, `frame_changed`, `incomplet
 `home`, `left`, `lock`, `touch`, `covered`, `unnamed`, `lost`, `layout`, `gap`, `unclear` or `listed_home`.
 `repeat_why` tells why a result no longer vouched for its clear key: `unsure`, `view`, `age`, `channel`, `scene`,
 `picture`, `no_picture`, `unproven` (nothing differs, but a later picture could not be ruled out in time) or `bounds`.
-`read_again` tells whether everything was read and checked once more after that.
+`read_again` tells whether everything was read and checked once more after that, and `result_again` the same for a
+result after the last tap.
 `pad_gone` tells why a known or saved layout was not gone by any more, and `pad_file` what became of its file:
 `kept`, `size_only` or `deleted`. The reasons are `keys`, `version`, `kept_out`, `unfinished`, `monitor`, `file`, `news`,
 `bounds`, `pixels`, `picture`, `veto`, `result`, `clear`, `clear_timeout`, `home` and `read_again`.
@@ -1448,7 +1449,8 @@ These fields appear only with `--timing`. Codes contain no screen text, identifi
 
 For a sequence result, `app_changed` requires a direct check that found a different app.
 `result_layout_changed` means the AX root, layout or direction failed its check.
-`result_monitor_lost` means continuous foreground confirmation was lost.
+`result_monitor_lost` means continuous foreground confirmation was lost. If nothing that the iPhone told speaks against
+the result, it is read once more first, and a direct check of the app has to follow. Nothing is tapped again for that.
 `result_channel_changed` means the video channel disappeared or was replaced.
 A missing result does not undo any taps. Check the screen before sending more input.
 
