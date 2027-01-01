@@ -1768,6 +1768,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn invalidate_input(&mut self, at: Instant) {
+        self.reader.state.layouts.learning = None;
         self.reader.state.ax = None;
         self.keypad_contact = None;
         if let Some(button) = &mut self.button {

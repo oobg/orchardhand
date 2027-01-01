@@ -161,6 +161,8 @@ pub(super) struct Cache {
     file: Option<LayoutFile>,
     scope: Option<u64>,
     known: Option<Box<Verified>>,
+    // A newly learned layout is provisional through its first actual down.
+    pub(super) learning: Option<(Scene, Changes)>,
     version: Option<String>,
     listing: Option<Instant>,
     sequence: bool,
@@ -291,6 +293,7 @@ impl Cache {
     }
 
     pub(super) fn finish(&mut self, ok: bool) -> bool {
+        self.learning = None;
         let mut saved = true;
         if !ok {
             self.invalidate();
@@ -390,34 +393,49 @@ impl<C: Connect> Worker<C> {
         calculator_version(&apps).map(str::to_owned)
     }
 
-    pub(super) async fn learn_layout(&mut self, tree: &Tree, frame: seen::FrameMark) {
+    pub(super) async fn learn_layout(
+        &mut self,
+        tree: &Tree,
+        opening: seen::Opening,
+    ) -> Result<(), Reason> {
+        let seen::Opening {
+            frame,
+            scene,
+            stream,
+        } = opening;
+        let video = Some((scene, stream));
         // A cold app list may finish during AX. Never wait for it or use a
         // previous launch's answer to authorize this one.
         let version = match self.reader.state.layouts.version.take() {
             Some(v) => Some(v),
             None => self.layout_version().await,
         };
-        let Some(version) = version else {
-            self.skip(CalculatorSkip::Layout(SkipReason::Version));
-            return;
-        };
+        if !self.same_video(None, &video) {
+            return Err(Reason::ScreenMoved);
+        }
         let Some(view) = self
             .monitored()
             .filter(|v| Some(v) == self.prepared_view.as_ref())
         else {
             self.skip(CalculatorSkip::Layout(SkipReason::Monitor));
-            return;
+            return Ok(());
         };
-        let current = self.calculator_layout_frame(None);
-        if current.as_ref().ok() != Some(&frame) || tree.front.as_ref() != Some(&view.front) {
-            self.skip(CalculatorSkip::Frame(
-                current.err().unwrap_or(VideoSkip::Mismatch),
-            ));
-            return;
+        match self.calculator_layout_frame(None) {
+            Ok(current) if current == frame && tree.front.as_ref() == Some(&view.front) => {}
+            other => {
+                self.skip(CalculatorSkip::Frame(
+                    other.err().unwrap_or(VideoSkip::Mismatch),
+                ));
+                return Err(Reason::ScreenMoved);
+            }
         }
+        let Some(version) = version else {
+            self.skip(CalculatorSkip::Layout(SkipReason::Version));
+            return Ok(());
+        };
         let Some(mut layout) = Layout::read(tree) else {
             self.skip(CalculatorSkip::Layout(SkipReason::Keypad));
-            return;
+            return Ok(());
         };
         layout.reported = self
             .device
@@ -426,23 +444,22 @@ impl<C: Connect> Worker<C> {
             .is_some();
         let Some(pixels) = self.keypad_digest(layout.keypad_y / layout.height, frame) else {
             self.skip(CalculatorSkip::Layout(SkipReason::Pixels));
-            return;
+            return Err(Reason::ScreenMoved);
         };
         layout.check = layout.checksum(&version, frame, pixels);
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let history = batch::TapEvents::before_launch(rev.as_ref(), Some(view.front));
+        self.verify_launch |= !layout.reported;
+        self.reader.state.layouts.learning = video;
         self.reader.state.layouts.known = Some(Box::new(Verified {
+            surface: layout.reported,
             layout,
             version,
             frame,
             app_mark: tree.app_mark(),
             history,
-            surface: self
-                .device
-                .as_ref()
-                .and_then(Device::input_surface)
-                .is_some(),
         }));
+        Ok(())
     }
 
     // An iPhone app notification invalidates the process baseline. Start
@@ -508,12 +525,12 @@ impl<C: Connect> Worker<C> {
         let cache = &self.reader.state.layouts;
         let candidate = cache.file.as_ref().and_then(LayoutFile::load::<Layout>);
         // On a fast launch the version list can still be in flight. Give
-        // only a static disk candidate a bounded head start over another AX
+        // a disk candidate with live video a bounded head start over another AX
         // dump. Sample the pixels and validate the launch after the wait.
         if candidate.is_some()
             && cache.restore
             && cache.checking_version()
-            && self.stationary_mark().is_some()
+            && self.layout_frame(None).is_ok()
         {
             let until = Instant::now() + PICTURE_AFTER;
             while Instant::now() < until
@@ -873,7 +890,15 @@ impl<C: Connect> Worker<C> {
 
     pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
-        let expected = if cache.hit {
+        if let Some((scene, stream)) = &cache.learning {
+            let frame = cache.known.as_ref().ok_or(Reason::Interrupted)?.frame;
+            let video = Some((*scene, stream.clone()));
+            if !self.same_video(None, &video) || self.calculator_frame() != Some(frame) {
+                return Err(Reason::ScreenMoved);
+            }
+        }
+        let cache = &self.reader.state.layouts;
+        let expected = if cache.hit || cache.learning.is_some() {
             let old = cache.known.as_ref().ok_or(Reason::Interrupted)?;
             Some((old.layout.screen(), old.surface))
         } else {

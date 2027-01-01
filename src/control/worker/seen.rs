@@ -86,7 +86,58 @@ pub(super) struct FrameMark {
     pub(super) geometry: [usize; 6],
 }
 
+pub(super) struct Opening {
+    pub frame: FrameMark,
+    pub scene: Scene,
+    pub stream: Changes,
+}
+
 impl<C: Connect> Worker<C> {
+    // The detector can report still during the last part of a launch.
+    // Observe the same decoded app pixels throughout a short quiet period
+    // before AX. Never substitute the closing picture for the opening one.
+    pub(super) async fn opening_frame(
+        &mut self,
+        settle_by: Instant,
+    ) -> Result<Option<Opening>, Reason> {
+        let mut frame = match self.layout_frame(None) {
+            Ok(frame) => frame,
+            Err(reason) => {
+                self.skip(CalculatorSkip::Frame(reason));
+                return Ok(None);
+            }
+        };
+        let (scene, stream) = self.watched_still().ok_or(Reason::ScreenMoved)?;
+        let mut first = Instant::now();
+        let until = settle_by.min(self.deadline).min(first + APP_KNOWN);
+        while first.elapsed() < Duration::from_millis(150) {
+            if Instant::now() >= until {
+                return Err(Reason::ScreenMoved);
+            }
+            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+                .await?;
+            self.check_prepared_view()?;
+            let (now, live) = self.watched_still().ok_or(Reason::ScreenMoved)?;
+            let next = self.still_frame_after(None).ok_or(Reason::ScreenMoved)?;
+            if !stream.same_channel(&live)
+                || scene != now
+                || next.generation != frame.generation
+                || next.geometry != frame.geometry
+            {
+                return Err(Reason::ScreenMoved);
+            }
+            if frame != next {
+                frame = next;
+                first = Instant::now();
+            }
+        }
+        Ok(Some(Opening {
+            frame,
+            scene,
+            stream,
+        }))
+    }
+
     pub(super) fn calculator_frame(&mut self) -> Option<FrameMark> {
         self.calculator_frame_after(None)
     }
@@ -132,15 +183,20 @@ impl<C: Connect> Worker<C> {
             })
     }
 
-    pub(super) fn stationary_mark(&mut self) -> Option<FrameMark> {
+    // A fully received, decoded picture can also be the newest of a
+    // continuous series. Keep its original receipt time for comparison.
+    pub(super) fn completed_result(&mut self) -> Option<(FrameMark, Instant)> {
         let frame = self.result_picture()?;
-        let TapFrame::Current { came, .. } = &frame else {
+        let TapFrame::Current { came, .. } = frame else {
             return None;
         };
-        if came.elapsed() < Duration::from_millis(150) || !self.stationary_picture(*came) {
-            return None;
-        }
-        mark(frame)
+        self.stationary_picture(came).then_some(())?;
+        Some((mark(frame)?, came))
+    }
+
+    pub(super) fn stationary_mark(&mut self) -> Option<FrameMark> {
+        let (frame, came) = self.completed_result()?;
+        (came.elapsed() >= Duration::from_millis(150)).then_some(frame)
     }
 
     pub(super) fn result_frame(&mut self) -> Option<FrameMark> {

@@ -297,11 +297,11 @@ impl<C: Connect> Worker<C> {
         {
             self.prime_keypad();
         }
-        let frame = if opening.is_some() && self.reader.state.layouts.enabled() {
+        let frame = if let Some(until) = launch
+            && self.reader.state.layouts.enabled()
+        {
             if self.reader.state.layouts.collecting() {
-                self.layout_frame(None)
-                    .inspect_err(|reason| self.skip(CalculatorSkip::Frame(*reason)))
-                    .ok()
+                Box::pin(self.opening_frame(until)).await?
             } else {
                 self.skip(CalculatorSkip::Layout(SkipReason::Version));
                 None
@@ -407,7 +407,7 @@ impl<C: Connect> Worker<C> {
                 if readings == 1
                     && let Some(before) = frame
                 {
-                    self.learn_layout(&shown.tree, before).await;
+                    self.learn_layout(&shown.tree, before).await?;
                 }
                 let read = shown.began;
                 // Bind to the scan that actually authorized the row. A

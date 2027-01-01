@@ -121,15 +121,17 @@ fn localized_clear_pad(tree: &Tree, element: &Element) -> bool {
         && ('0'..='9').all(|digit| only(tree, &PAD.keys[&digit.to_string()]).is_some())
 }
 
-/// The mode key and Clear can occur alongside the arithmetic keys, but
-/// must not themselves become reusable targets.
+/// Mode, sign and Clear may accompany a complete arithmetic pad. As in
+/// can_clear_once, AX can spell an absent value as an empty string.
+/// These controls never become reusable arithmetic targets.
 pub(crate) fn calculator_extra(tree: &Tree, element: &Element) -> bool {
-    element.value.is_none()
+    element.value.as_deref().is_none_or(str::is_empty)
+        && element.value_status != crate::control::tree::ValueStatus::Withheld
         && element.withheld.is_empty()
         && arithmetic_pad(tree)
         && (matches!(
             element.name.as_deref(),
-            Some("Calculator" | "계산기" | "Delete" | "삭제")
+            Some("Calculator" | "계산기" | "Delete" | "삭제" | "±" | "부호 변경" | "Change Sign")
         ) || is_called(element, &PAD.keys["clear"]))
 }
 
