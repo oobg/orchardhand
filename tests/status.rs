@@ -850,11 +850,16 @@ async fn only_the_owner_can_ask_for_a_tap_and_sent_is_not_verified() {
             drop(command);
             let mut reader = std::io::BufReader::new(ours);
             let mut said = String::new();
+            let mut asked = 0;
             while let Ok(1..) = reader.read_line(&mut said) {
-                if said.trim_end().ends_with("press Return to agree.") {
+                // The echo of an empty answer is not another question.
+                let times = said.matches("press Return to agree.").count();
+                if times > asked {
+                    asked = times;
                     writeln!(reader.get_mut(), "{reply}").unwrap();
                 }
             }
+            assert_eq!(asked, 1, "{said}");
             assert!(child.wait().unwrap().success());
             said
         });
