@@ -1611,8 +1611,15 @@ impl<C: Connect> Worker<C> {
                 if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent
                     && r.reason.is_none() && r.front_changed != Some(true) && !self.protected_seen)
                 {
-                    if self.keypad_contact.is_some() {
-                        self.reader.state.layouts.invalidate();
+                    if let Some(contact) = &self.keypad_contact {
+                        if contact.timed_out
+                            && !self.touched
+                            && matches!(result, Err(Reason::Interrupted))
+                        {
+                            self.reader.state.layouts.timeout(false);
+                        } else {
+                            self.reader.state.layouts.invalidate();
+                        }
                     }
                     self.button = None;
                     self.reader.state.ax = None;
@@ -4207,9 +4214,7 @@ impl<C: Connect> Worker<C> {
         }
         self.permitted()?;
         if self.keypad_contact.is_some() {
-            Box::pin(self.verify_keypad_permit(expect, &before))
-                .await
-                .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Permit)))?;
+            Box::pin(self.verify_keypad_permit(expect, &before)).await?;
         }
         // A launch notification can start a scan. Without a managed
         // root check or after losing video, sample again after permission.
@@ -4217,7 +4222,7 @@ impl<C: Connect> Worker<C> {
         if verify_launch {
             Box::pin(self.verify_launch_permit(expect))
                 .await
-                .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Permit)))?;
+                .inspect_err(|_| self.skip(CalculatorSkip::Permit(super::PermitWhy::Launch)))?;
         }
         self.check_down(expect, &before)?;
 
@@ -4236,7 +4241,11 @@ impl<C: Connect> Worker<C> {
                     Box::pin(self.verify_keypad_permit(expect, &before)).await?;
                 }
                 if verify_launch {
-                    Box::pin(self.verify_launch_permit(expect)).await?;
+                    Box::pin(self.verify_launch_permit(expect))
+                        .await
+                        .inspect_err(|_| {
+                            self.skip(CalculatorSkip::Permit(super::PermitWhy::Launch))
+                        })?;
                 }
             }
             self.check_down(expect, &before)?;
@@ -4249,7 +4258,11 @@ impl<C: Connect> Worker<C> {
             if let Some(watch) = watched.as_deref_mut()
                 && let Some(before) = watch.baseline.take()
             {
-                watch.baseline = before.at_down(device, watch);
+                let confirmed = self
+                    .keypad_contact
+                    .as_ref()
+                    .and_then(|c| c.confirmed.map(|_| c.frame));
+                watch.baseline = before.at_down(device, watch, confirmed);
             }
             // Read the closing watch before the last lock-free stop checks.
             if *self.closing.borrow() || self.turn.as_ref().is_some_and(|turn| turn.is_over()) {

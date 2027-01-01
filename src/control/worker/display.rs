@@ -2,6 +2,7 @@
 //! Never put a handle in a reusable screen or replay any pre-tap text.
 
 use super::*;
+use crate::control::{DisplayWhy, TapFrame};
 use crate::elements::{CALCULATOR, calculator_key};
 
 // A learned row has no handle. Only for an explicit --read, overlap a
@@ -279,6 +280,25 @@ impl<C: Connect> Worker<C> {
         Ok(front)
     }
 
+    fn display_sample(
+        &mut self,
+        clear: Option<&snapshot::Clear>,
+    ) -> Result<(seen::FrameMark, Instant, bool), DisplayWhy> {
+        let (scene, stream) = self.watched_still().ok_or(DisplayWhy::NotStill)?;
+        let frame = self.result_picture().ok_or(DisplayWhy::NoSample)?;
+        let TapFrame::Current { came, .. } = frame else {
+            return Err(DisplayWhy::NoSample);
+        };
+        let mark = match clear {
+            Some(clear) => clear.display_mark(frame, &stream)?,
+            None => seen::mark(frame).ok_or(DisplayWhy::NoSample)?,
+        };
+        if *stream.borrow() != scene {
+            return Err(DisplayWhy::SceneChanged);
+        }
+        Ok((mark, came, self.stationary_picture(came)))
+    }
+
     // Share one settling budget between the display and the result map.
     // A motion-only stream has no decoded picture, but can still report a
     // late highlight. Pin both the listener and the stream across the wait.
@@ -294,7 +314,7 @@ impl<C: Connect> Worker<C> {
         }
         let Some(stream) = self.device.as_mut().and_then(Device::changes) else {
             if decoded && display {
-                self.skip(CalculatorSkip::Display(SkipReason::Moving));
+                self.skip(CalculatorSkip::Moving(DisplayWhy::NoChanges));
                 end.display = Ok(None);
             }
             return Ok(());
@@ -328,58 +348,122 @@ impl<C: Connect> Worker<C> {
             let flicker = self.is_flickering();
             // A quiet motion detector can miss small app changes. Keep a
             // full post-lift reference even when it reports no flicker.
-            let sample = (flicker || decoded && display)
-                .then(|| self.result_sample())
-                .flatten();
-            let stable = if let Some((mark, came, complete)) = sample {
-                let current = (scene, mark);
-                let (old, since) = first.get_or_insert((current, came));
-                if *old != current || came < *since {
-                    (*old, *since) = (current, came);
-                }
-                (complete || !flicker) && since.elapsed() >= seen::PAD_QUIET
+            let clear = end
+                .display
+                .as_ref()
+                .ok()
+                .and_then(|d| d.as_ref()?.clear.as_ref());
+            let sample = if flicker || decoded && display {
+                self.display_sample(clear)
             } else {
-                first = None;
-                !flicker && (!decoded || !display && self.result_frame().is_some())
+                Err(DisplayWhy::NoSample)
             };
-            if scene.is_still
-                && stable
-                && end
-                    .display
-                    .as_ref()
-                    .ok()
-                    .and_then(|candidate| candidate.as_ref()?.clear.as_ref())
-                    .is_none_or(|clear| {
-                        sample.is_some_and(|(mark, _, _)| self.same_keypad(clear, mark))
-                    })
-            {
-                if let Ok(Some(display)) = &mut end.display {
-                    display.settled = sample.map(|(mark, _, _)| (mark, flicker));
+            let pending = self.device.as_ref().and_then(Device::launch_frame_start);
+            let why = match sample {
+                Ok((mark, came, complete)) => {
+                    let current = (scene, mark);
+                    let (old, since) = first.get_or_insert((current, came));
+                    if *old != current || came < *since {
+                        (*old, *since) = (current, came);
+                    }
+                    if !scene.is_still {
+                        DisplayWhy::NotStill
+                    } else if !complete && (flicker || pending.is_some()) {
+                        DisplayWhy::IncompleteFrame
+                    } else if since.elapsed() < seen::PAD_QUIET {
+                        DisplayWhy::MarkUnstable
+                    } else {
+                        if let Ok(Some(display)) = &mut end.display {
+                            display.settled = Some((mark, flicker));
+                        }
+                        return Ok(());
+                    }
                 }
-                return Ok(());
-            }
+                Err(why) => {
+                    first = None;
+                    if scene.is_still
+                        && !flicker
+                        && (!decoded || !display && self.result_frame().is_some())
+                        && clear.is_none()
+                    {
+                        return Ok(());
+                    }
+                    why
+                }
+            };
             if Instant::now() >= until {
                 if display {
-                    self.skip(CalculatorSkip::Display(SkipReason::Moving));
+                    self.skip(CalculatorSkip::Moving(why));
                     end.display = Ok(None);
                 }
                 return Ok(());
             }
-            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
+            // A short marker-to-decode interval can fit between two
+            // ordinary polls. Keep the original result deadline.
+            let poll = if pending.is_some()
+                && matches!(why, DisplayWhy::IncompleteFrame | DisplayWhy::NoSample)
+            {
+                NOTICE / 4
+            } else {
+                NOTICE
+            };
+            self.hold(poll.min(until.saturating_duration_since(Instant::now())))
                 .await
                 .map_err(Unread::Refused)?;
             self.check_sequence_end(end, true)?;
         }
     }
 
-    fn same_display(&mut self, settled: Option<(seen::FrameMark, bool)>) -> bool {
-        match settled {
-            Some((before, required_complete)) => {
-                let flicker = required_complete || self.is_flickering();
-                self.result_sample()
-                    .is_some_and(|(mark, _, complete)| mark == before && (!flicker || complete))
+    // The next marker may overtake the decoder while AX or the closing
+    // process query is in flight. Only finish that one sender-confirmed
+    // picture. It must match the original scene, channel and settled mark.
+    async fn same_display(&mut self, display: &Display) -> Result<(), DisplayWhy> {
+        let Some((before, required_complete)) = display.settled else {
+            return (!self.is_flickering())
+                .then_some(())
+                .ok_or(DisplayWhy::NotStill);
+        };
+        let (scene, stream) = self.watched_still().ok_or(DisplayWhy::NotStill)?;
+        let pending = self.device.as_ref().and_then(Device::launch_frame_start);
+        let mut waited = false;
+        loop {
+            let sample = self.display_sample(display.clear.as_ref());
+            if waited
+                && (self.device.as_ref().and_then(Device::launch_frame_start) != pending
+                    || pending.is_none_or(|start| start.elapsed() >= seen::PAD_QUIET))
+            {
+                return Err(DisplayWhy::IncompleteFrame);
             }
-            None => !self.is_flickering(),
+            if !self.same_video(None, &Some((scene, stream.clone()))) {
+                return Err(DisplayWhy::SceneChanged);
+            }
+            match sample {
+                Ok((mark, _, _)) if mark != before => return Err(DisplayWhy::MarkUnstable),
+                Ok((_, came, complete))
+                    if pending.is_none_or(|start| start == came)
+                        && (complete
+                            || pending.is_none()
+                                && !required_complete
+                                && !self.is_flickering()) =>
+                {
+                    return Ok(());
+                }
+                Err(why) if why != DisplayWhy::NoSample => return Err(why),
+                _ => {}
+            }
+            let why = sample.err().unwrap_or(DisplayWhy::IncompleteFrame);
+            let start = pending.ok_or(why)?;
+            let until = self.deadline.min(start + seen::PAD_QUIET);
+            if start > Instant::now()
+                || Instant::now() >= until
+                || self.device.as_ref().and_then(Device::launch_frame_start) != pending
+            {
+                return Err(why);
+            }
+            waited = true;
+            self.hold((NOTICE / 4).min(until.saturating_duration_since(Instant::now())))
+                .await
+                .map_err(|_| DisplayWhy::Expired)?;
         }
     }
 
@@ -406,13 +490,15 @@ impl<C: Connect> Worker<C> {
         }
         // The detector remembers earlier status-bar pulses. Only an
         // unchanged, fully decoded stationary app can supersede that history.
-        if !self.same_display(display.settled) {
-            self.skip(CalculatorSkip::Display(SkipReason::Moving));
+        if let Err(why) = self.same_display(&display).await {
+            self.skip(CalculatorSkip::Moving(why));
             return Ok(None);
         }
+        self.check_sequence_end(end, true)?;
+        self.still_wanted().map_err(Unread::Refused)?;
         let video = self.watched_still();
         if video.is_none() && self.scene().is_some() {
-            self.skip(CalculatorSkip::Display(SkipReason::Moving));
+            self.skip(CalculatorSkip::Moving(DisplayWhy::NotStill));
             return Ok(None);
         }
         let Some(device) = self.device.as_mut() else {
@@ -442,13 +528,19 @@ impl<C: Connect> Worker<C> {
             (Some((old, stream)), Some((now, live))) => old == now && stream.same_channel(&live),
             _ => false,
         };
-        if !still
-            || !self.same_display(display.settled)
-            || display.began.elapsed() > self.limits.seen
-        {
-            self.skip(CalculatorSkip::Display(SkipReason::Moving));
+        let checked = if !still {
+            Err(DisplayWhy::SceneChanged)
+        } else if display.began.elapsed() > self.limits.seen {
+            Err(DisplayWhy::Expired)
+        } else {
+            self.same_display(&display).await
+        };
+        if let Err(why) = checked {
+            self.skip(CalculatorSkip::Moving(why));
             return Ok(None);
         }
+        self.check_sequence_end(end, true)?;
+        self.still_wanted().map_err(Unread::Refused)?;
         let raw = RawTree {
             size: Some(display.size),
             orientation: Some(display.way),
@@ -469,8 +561,9 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
         let result = Tree::new(raw, false, Some(&front));
-        if let Some(clear) = display.clear {
-            self.offer_clear(clear, &result, how, display.view, began);
+        // Do not rebase AC on a picture that arrived after the closing check.
+        if let (Some(clear), Some((frame, _))) = (display.clear, display.settled) {
+            self.offer_clear(clear, &result, how, display.view, began, frame);
         }
         Ok(Some((result, Some(front))))
     }

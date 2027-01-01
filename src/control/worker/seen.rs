@@ -44,7 +44,12 @@ impl Baseline {
                 .is_some_and(|now| self.stream.same_channel(now))
     }
 
-    pub(super) fn at_down(mut self, device: &mut impl Device, watch: &mut Watched) -> Option<Self> {
+    pub(super) fn at_down(
+        mut self,
+        device: &mut impl Device,
+        watch: &mut Watched,
+        confirmed: Option<FrameMark>,
+    ) -> Option<Self> {
         let now = device.changes()?;
         if !self.stream.same_channel(&now) {
             return None;
@@ -57,7 +62,11 @@ impl Baseline {
                 && !self.stream.has_changed().ok()?;
             return None;
         }
-        if let Pixels::Video(frame) = &mut self.pixels {
+        // A dynamic selection can prove stationary during permission,
+        // after baseline() ran. Preserve its verified mark for feedback.
+        if let Some(mark) = confirmed {
+            self.pixels = Pixels::Verified(mark);
+        } else if let Pixels::Video(frame) = &mut self.pixels {
             let scene = *now.borrow();
             *frame = current(device, scene)?;
         }
@@ -215,7 +224,7 @@ impl<C: Connect> Worker<C> {
 
     // A retained picture needs positive evidence that the live decoder
     // has caught up and that no input or listener event superseded it.
-    fn stationary_picture(&self, came: Instant) -> bool {
+    pub(super) fn stationary_picture(&self, came: Instant) -> bool {
         let Some(device) = self.device.as_ref() else {
             return false;
         };

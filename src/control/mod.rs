@@ -344,8 +344,44 @@ pub enum CalculatorSkip {
     Frame(VideoSkip),
     Layout(SkipReason),
     Display(SkipReason),
+    Moving(DisplayWhy),
+    Permit(PermitWhy),
     Ac(SkipReason),
     Taps(TapsStop),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayWhy {
+    NoChanges,
+    NoSample,
+    NotStill,
+    MarkUnstable,
+    IncompleteFrame,
+    KeypadChanged,
+    ChannelChanged,
+    SceneChanged,
+    Expired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermitWhy {
+    Dispatch,
+    NoContact,
+    RepeatEntry,
+    RepeatPoll,
+    Surface,
+    DeadlineDynamic,
+    DeadlineStatic,
+    FrameChanged,
+    IncompleteFrame,
+    Direction,
+    Heartbeat,
+    Foreground,
+    Layout,
+    Cancelled,
+    Launch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
