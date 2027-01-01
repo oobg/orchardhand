@@ -65,6 +65,8 @@ pub struct Skips {
     pub front_unclear: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_home: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::control::LaunchTrace>,
 }
 
 #[derive(Clone, Default)]
@@ -423,6 +425,7 @@ impl<D: Device> Device for Measured<D> {
             CalculatorSkip::Taps(stage) => {
                 skips.taps_stop.get_or_insert(stage);
             }
+            CalculatorSkip::Launch(trace) => skips.launch = Some(trace),
         };
     }
 

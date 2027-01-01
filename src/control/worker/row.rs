@@ -107,7 +107,9 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .and_then(|e| e.timing)
                 .ok_or(Reason::Interrupted)?;
-            if self.reader.state.layouts.enabled() {
+            let overlaps = self.cold.is_some();
+            let has_pad = overlaps && self.reader.state.layouts.may_try();
+            if self.reader.state.layouts.enabled() && !overlaps {
                 Box::pin(self.reconcile_keypad(&expect))
                     .await
                     .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Reconcile)))?;
@@ -116,7 +118,22 @@ impl<C: Connect> Worker<C> {
             // early notification alone does not end the launch animation.
             self.hold(PICTURE_AFTER.saturating_sub(timing.replied.elapsed()))
                 .await?;
-            if self.reader.state.layouts.collecting() {
+            if overlaps && let Some(mut events) = self.opened.take() {
+                // Everything that is still missing comes during the reading
+                // or after it, and is checked before the first tap.
+                let settled = Box::pin(self.launch_settles(&mut events, &expect)).await;
+                self.opened = Some(events);
+                settled.inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Reconcile)))?;
+                if has_pad {
+                    let saved = Box::pin(self.saved_row(steps, &expect)).await;
+                    if let Some((ground, points)) = saved.inspect_err(|_| {
+                        self.skip(CalculatorSkip::Taps(TapsStop::Layout));
+                        self.tell_launch();
+                    })? {
+                        return Ok((ground, points, None));
+                    }
+                }
+            } else if self.reader.state.layouts.collecting() {
                 // The launch animation can outlast the minimum hold. Let
                 // its layout notifications arrive before pinning AX.
                 self.wait_until_still().await?;
@@ -134,12 +151,28 @@ impl<C: Connect> Worker<C> {
                     self.keypad_beat(until).await?;
                 }
             }
-            if let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect))
-                .await
-                .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Layout)))?
+            if !overlaps && self.monitored().is_some() {
+                // The listener settled after the last notifications of the
+                // launch. The saved pad is only looked for from here on, so
+                // a layout change before this does not speak against it.
+                let rev = self.device.as_ref().and_then(Device::front_revision);
+                if let Some(events) = &mut self.opened {
+                    events.poll_opening(rev.as_ref(), &expect)?;
+                }
+            }
+            if !has_pad
+                && let Some((ground, points)) = Box::pin(self.try_layout(steps, &expect))
+                    .await
+                    .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Layout)))?
             {
                 // Display handles belong only to the scan that produced them.
                 return Ok((ground, points, None));
+            }
+            if !overlaps && self.reader.managed && self.reader.state.layouts.collecting() {
+                // The saved pad was of no use, so this is a cold launch.
+                let mut cold = launch::Cold::default();
+                cold.begin(timing.replied, timing.settle_by);
+                self.cold = Some(Box::new(cold));
             }
         }
         let mut picks = Vec::with_capacity(steps.len());
@@ -188,7 +221,10 @@ impl<C: Connect> Worker<C> {
         let ready = self
             .ready_row(&row, &mut select, &mut Vec::new(), kind, &mut stage)
             .await
-            .inspect_err(|_| self.skip(CalculatorSkip::Taps(stage)))?;
+            .inspect_err(|_| {
+                self.skip(CalculatorSkip::Taps(stage));
+                self.tell_launch();
+            })?;
         let points: Vec<_> = ready.keys.into_iter().map(|(_, point)| point).collect();
         if points
             .iter()
@@ -237,7 +273,8 @@ impl<C: Connect> Worker<C> {
                 loop {
                     let rev = self.device.as_ref().and_then(Device::front_revision);
                     if events.poll_opening(rev.as_ref(), expect)?.is_some()
-                        && (rev.as_ref().is_some_and(|r| events.saw_arrival(r, expect))
+                        && (self.cold.is_some()
+                            || rev.as_ref().is_some_and(|r| events.saw_arrival(r, expect))
                             || !publishing(rev.as_ref(), expect, began))
                     {
                         break;
@@ -297,24 +334,15 @@ impl<C: Connect> Worker<C> {
         {
             self.prime_keypad();
         }
-        let frame = if let Some(until) = launch
-            && self.reader.state.layouts.enabled()
-        {
-            let frame = if self.reader.state.layouts.collecting() {
-                Box::pin(self.opening_frame(until)).await?
-            } else {
-                self.skip(CalculatorSkip::Layout(SkipReason::Version));
-                None
-            };
-            // An ordinary AX scan without a layout proof must recheck
-            // direction and foreground after permission, before first down.
-            self.verify_launch |= frame
-                .as_ref()
-                .is_none_or(|opening| opening.retained.is_some());
-            frame
-        } else {
-            None
-        };
+        if self.cold.is_some() {
+            // Whatever this reading finds is checked after permission.
+            self.verify_launch = true;
+        } else if launch.is_some() && self.reader.state.layouts.enabled() {
+            // Nothing says that this launch is the one the layouts are for.
+            // Direction and foreground are checked after permission.
+            self.skip(CalculatorSkip::Layout(SkipReason::Version));
+            self.verify_launch = true;
+        }
 
         let (mut shown, mut layout_changed, keys) = loop {
             *stage = TapsStop::RowRead;
@@ -324,8 +352,27 @@ impl<C: Connect> Worker<C> {
             } else if from_map && let Some(button) = &delivered {
                 Box::pin(self.recheck_map(button, &row.how, &mut expect)).await?
             } else {
-                self.read_for_tap(&row.how, &mut expect, opening.as_mut())
-                    .await?
+                self.watch_launch();
+                let read = self
+                    .read_for_tap(&row.how, &mut expect, opening.as_mut())
+                    .await;
+                // A reading of a moving screen is neither used nor an answer.
+                if let (Some(events), Some(app)) = (&mut opening, &expect)
+                    && self.moved_while_reading()
+                    && matches!(
+                        read,
+                        Ok(_) | Err(Reason::ScreenMoved | Reason::Moved | Reason::Incomplete)
+                    )
+                {
+                    let revision = self.device.as_ref().and_then(Device::front_revision);
+                    events.opening(revision.as_ref(), app)?;
+                    if !self.drop_reading() {
+                        return Err(Reason::Moved);
+                    }
+                    Box::pin(self.launch_settles(events, app)).await?;
+                    continue;
+                }
+                read?
             };
             *stage = TapsStop::RowCheck;
             // A positive contradiction spends this request. The fresh
@@ -347,6 +394,8 @@ impl<C: Connect> Worker<C> {
                     self.prepared_view = Some(view);
                 }
             }
+            // Nothing moved, but it looks different. Compare two readings.
+            let changed = changed || !self.renew_picture();
             *stage = TapsStop::RowSelect;
             let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
             if reuse && let Some(button) = &mut delivered {
@@ -423,28 +472,26 @@ impl<C: Connect> Worker<C> {
                     self.verify_launch |= !self.reader.managed && events.watched_origin();
                     self.pending_tap = Some(events);
                 }
-                self.check_launch_veto()
-                    .inspect_err(|_| self.skip(CalculatorSkip::Row(RowWhy::FallbackFrame)))?;
-                if readings == 1
-                    && let Some(before) = frame
-                {
-                    self.learn_layout(&shown.tree, before).await?;
+                if self.tracks.read_result && self.cold.is_some() {
+                    // The result is read by this view. It is a beat away,
+                    // and a reading without it takes longer than that.
+                    self.listener_catches_up(&expect).await?;
+                }
+                if let Some(cold) = &mut self.cold {
+                    cold.chosen(&shown.tree, launch);
                 }
                 let read = shown.began;
                 // Bind to the scan that actually authorized the row. A
                 // replacement may have a different layout or handle.
-                let display = self
+                let view = self
                     .reading_view
                     .clone()
-                    .filter(|view| {
-                        sequence
-                            && !from_map
-                            && shown.monitored
-                            && Some(view) == self.prepared_view.as_ref()
-                    })
-                    .and_then(|view| {
-                        self.display_from_pad(&mut shown.tree, read, &keys, view, &row.how, None)
-                    });
+                    .filter(|view| shown.monitored && Some(view) == self.prepared_view.as_ref())
+                    .or_else(|| self.view_of_launch(&shown.tree));
+                let picture = self.picture_of_launch();
+                let display = view.filter(|_| sequence && !from_map).and_then(|view| {
+                    self.display_from_pad(&mut shown.tree, read, &keys, view, &row.how, picture)
+                });
                 if sequence && display.is_none() && self.tracks.read_result {
                     self.skip(CalculatorSkip::Display(SkipReason::Monitor));
                 }
@@ -464,13 +511,17 @@ impl<C: Connect> Worker<C> {
             if (sequence && (opening.is_none() || readings >= 2)) || readings == TAP_READINGS {
                 return Err(Reason::Moved);
             }
-            layout_changed = false;
             began = Instant::now();
             // The comparison is a separate scan, with the same foreground
             // requirements as the first one.
+            self.watch_launch();
             shown = self
                 .read_for_tap(&row.how, &mut Some(expect.clone()), opening.as_mut())
                 .await?;
+            if self.moved_while_reading() {
+                return Err(Reason::Moved);
+            }
+            layout_changed = !self.renew_picture();
             times.push(("read keys again", began.elapsed()));
             if self
                 .check_row_reading(&shown, &expect, opening.as_mut())
@@ -541,10 +592,21 @@ impl<C: Connect> Worker<C> {
                 && matches!(expect, Expect::App(id) if id == crate::elements::CALCULATOR)
                 && self.news().is_some_and(|h| h.moving_since.is_some())
             {
+                if self.cold.is_some() && began.elapsed() < self.limits.settle {
+                    // Read again if anything moved since. Otherwise only the
+                    // listener is behind, and everything is checked later.
+                    if moved {
+                        return Ok(moved);
+                    }
+                    self.hold(NOTICE)
+                        .await
+                        .inspect_err(|_| report(self, RowWhy::LaunchWait))?;
+                    continue;
+                }
                 report(self, RowWhy::LaunchMoving);
                 return Err(Reason::ScreenMoved);
             }
-            let publishing = publishing(revision.as_ref(), expect, began);
+            let publishing = self.cold.is_none() && publishing(revision.as_ref(), expect, began);
             let pending = revision
                 .is_some_and(|r| r.needs_first_list() || r.last.as_deref() == Some(&Front::Home));
             if self.prepared_view.is_none()

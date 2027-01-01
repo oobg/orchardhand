@@ -1023,7 +1023,7 @@ impl<C: Connect> Worker<C> {
                 contact.frame,
                 video,
                 start,
-                layout::FrameWait::Clear {
+                layout::FrameWait {
                     toolbar,
                     successor_until: after.map(|_| until),
                 },

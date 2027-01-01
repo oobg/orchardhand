@@ -74,7 +74,7 @@ impl Baseline {
     }
 }
 
-fn current(device: &impl Device, scene: Scene) -> Option<TapFrame> {
+pub(super) fn current(device: &impl Device, scene: Scene) -> Option<TapFrame> {
     fresh(device.tap_frame(), scene)
 }
 
@@ -101,191 +101,9 @@ impl FrameMark {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Opening {
-    pub settle_by: Instant,
-    // Only for the ordinary AX fallback. This exact picture must already
-    // have been quiet at the sender before the opening window closed.
-    pub retained: Option<Instant>,
-    // A full quiet interval fit before AX. Keep the sender's proof in
-    // reserve in case the scan itself outlasts the launch window.
-    pub confirmed: Option<Instant>,
-    pub frame: FrameMark,
-    pub scene: Scene,
-    pub stream: Changes,
-}
-
-// A scan may overlap confirmation of a final picture. It may never
-// authorize contact on a later frame, or supply a persistent map.
-pub(super) struct LaunchVeto {
-    frame: FrameMark,
-    came: Instant,
-    scene: Scene,
-    stream: Changes,
-}
-
 pub(super) const PAD_QUIET: Duration = crate::control::PAD_QUIET;
 
 impl<C: Connect> Worker<C> {
-    pub(super) fn check_launch_veto(&mut self) -> Result<(), Reason> {
-        let Some(veto) = &self.launch_veto else {
-            return Ok(());
-        };
-        let video = Some((veto.scene, veto.stream.clone()));
-        let expected = (veto.frame, veto.came);
-        if expected.1.elapsed() < PAD_QUIET
-            || !self.same_video(None, &video)
-            || self.completed_result() != Some(expected)
-        {
-            return Err(Reason::ScreenMoved);
-        }
-        Ok(())
-    }
-
-    fn confirmed_launch_picture(&mut self, frame: FrameMark, until: Instant) -> Option<Instant> {
-        let (mark, came) = self.completed_result()?;
-        (frame == mark
-            && came.elapsed() >= PAD_QUIET
-            && self.device.as_ref().and_then(Device::launch_frame_start) == Some(came)
-            && Instant::now() < until)
-            .then_some(came)
-    }
-
-    // The detector can report still during the last part of a launch.
-    // Observe the same decoded app pixels throughout a short quiet period
-    // before AX. Never substitute the closing picture for the opening one.
-    pub(super) async fn opening_frame(
-        &mut self,
-        settle_by: Instant,
-    ) -> Result<Option<Opening>, Reason> {
-        let stream = self.device.as_mut().and_then(Device::changes);
-        let began = Instant::now();
-        let (mut frame, mut quiet) = match self.layout_frame(None) {
-            Ok(frame) => (frame, Some(began)),
-            Err(VideoSkip::NotStill | VideoSkip::StaleAge) if stream.is_some() => {
-                // Pin the decoder and crop even when the initial sample
-                // cannot start the quiet interval.
-                let frame = self
-                    .device
-                    .as_ref()
-                    .and_then(|device| mark(device.tap_frame()))
-                    .ok_or(Reason::ScreenMoved)?;
-                (frame, None)
-            }
-            Err(reason) => {
-                self.skip(CalculatorSkip::Frame(reason));
-                return Ok(None);
-            }
-        };
-        let stream = stream.ok_or(Reason::ScreenMoved)?;
-        let mut scene = *stream.borrow();
-        // Keep the existing detector safety wait. Within one still scene
-        // allow one decoder catch-up window and one quiet interval total.
-        // Decoder output alone cannot keep renewing a cache attempt.
-        let deadline = settle_by.min(self.deadline);
-        let mut until = deadline.min(began + PICTURE_CALM + PAD_QUIET);
-        let mut retained = None;
-        let mut redrawn = false;
-        while quiet.is_none_or(|first| first.elapsed() < PAD_QUIET) {
-            // A queued picture can reach us with less than 150 ms left.
-            // Record a fully decoded, sender-confirmed final picture while
-            // the window is open. A duplicate poll alone proves nothing.
-            if quiet.is_some_and(|since| since + PAD_QUIET > until) && retained.is_none() {
-                retained = self.confirmed_launch_picture(frame, until);
-            }
-            if Instant::now() >= until {
-                if let Some(came) = retained {
-                    self.check_retained(frame, came)?;
-                    break;
-                }
-                self.skip(CalculatorSkip::Frame(VideoSkip::NotStill));
-                if redrawn {
-                    // Start ordinary AX, but require proof at its end and
-                    // again through dispatch that this exact frame was
-                    // already the final one before the scan.
-                    let picture = self.device.as_ref().ok_or(Reason::ScreenMoved)?.tap_frame();
-                    let TapFrame::Current { came, .. } = picture else {
-                        return Err(Reason::ScreenMoved);
-                    };
-                    if !scene.is_still || came > Instant::now() || mark(picture) != Some(frame) {
-                        return Err(Reason::ScreenMoved);
-                    }
-                    self.launch_veto = Some(Box::new(LaunchVeto {
-                        frame,
-                        came,
-                        scene,
-                        stream,
-                    }));
-                }
-                return Ok(None);
-            }
-            self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
-                .await?;
-            self.check_prepared_view()?;
-            let live = self
-                .device
-                .as_mut()
-                .and_then(Device::changes)
-                .filter(|live| stream.same_channel(live) && live.has_changed().is_ok())
-                .ok_or(Reason::ScreenMoved)?;
-            let now = *live.borrow();
-            if let Some(came) = retained {
-                self.check_retained(frame, came)?;
-                if scene != now {
-                    return Err(Reason::ScreenMoved);
-                }
-                continue;
-            }
-            let next = match self.layout_frame(None) {
-                Ok(next) => next,
-                Err(
-                    reason @ (VideoSkip::NotStill
-                    | VideoSkip::StaleAge
-                    | VideoSkip::Decoding
-                    | VideoSkip::NoKeyframe),
-                ) => {
-                    // Give only animation the extra time. A stalled decoder
-                    // must still take the ordinary AX path promptly.
-                    if matches!(reason, VideoSkip::Decoding | VideoSkip::NoKeyframe)
-                        && began.elapsed() >= APP_KNOWN
-                    {
-                        self.skip(CalculatorSkip::Frame(reason));
-                        return Ok(None);
-                    }
-                    quiet = None;
-                    continue;
-                }
-                Err(_) => return Err(Reason::ScreenMoved),
-            };
-            if !next.same_source(frame) {
-                return Err(Reason::ScreenMoved);
-            }
-            if scene != now {
-                until = deadline.min(Instant::now() + PICTURE_CALM + PAD_QUIET);
-                redrawn = false;
-            } else if frame != next {
-                redrawn = true;
-            }
-            if quiet.is_none() || scene != now || frame != next {
-                scene = now;
-                frame = next;
-                quiet = Some(Instant::now());
-            }
-        }
-        Ok(Some(Opening {
-            settle_by: deadline,
-            retained,
-            confirmed: if retained.is_none() {
-                self.confirmed_launch_picture(frame, until)
-            } else {
-                None
-            },
-            frame,
-            scene,
-            stream,
-        }))
-    }
-
     pub(super) fn calculator_frame(&mut self) -> Option<FrameMark> {
         self.calculator_frame_after(None)
     }
@@ -438,14 +256,7 @@ impl<C: Connect> Worker<C> {
     // Unlike the per-process FrameMark, this evidence has to survive
     // reconnection. Bind it to the exact frame used to authorize the map.
     pub(super) fn keypad_digest(&mut self, from: f64, expected: FrameMark) -> Option<[u8; 32]> {
-        if !(crate::control::TOP_EDGE..1.).contains(&from) {
-            return None;
-        }
-        let frame = self.result_picture()?;
-        if mark(frame.clone())? != expected {
-            return None;
-        }
-        fingerprint(frame, from)
+        pad_digest(self.result_picture()?, from, expected)
     }
 
     pub(super) fn still_frame_after(&mut self, after: Option<Instant>) -> Option<FrameMark> {
@@ -538,6 +349,13 @@ fn evidence(
         evidence: evidence.clone(),
     });
     evidence
+}
+
+pub(super) fn pad_digest(frame: TapFrame, from: f64, expected: FrameMark) -> Option<[u8; 32]> {
+    if !(crate::control::TOP_EDGE..1.).contains(&from) || mark(frame.clone())? != expected {
+        return None;
+    }
+    fingerprint(frame, from)
 }
 
 fn fingerprint(frame: TapFrame, from: f64) -> Option<[u8; 32]> {
@@ -736,6 +554,25 @@ impl<C: Connect> Worker<C> {
         });
         Some(())
     }
+}
+
+pub(super) fn looks_same(old: &TapFrame, now: &TapFrame) -> bool {
+    let (
+        TapFrame::Current {
+            picture: a,
+            generation: from,
+            ..
+        },
+        TapFrame::Current {
+            picture: b,
+            generation: to,
+            ..
+        },
+    ) = (old, now)
+    else {
+        return false;
+    };
+    from == to && similar(a, b, Orientation::Portrait)
 }
 
 // HEVC is lossy. Compare small local runs in every plane so a changed

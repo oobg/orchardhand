@@ -1431,7 +1431,7 @@ When `display_skip=moving`, `display_why` identifies the failed display check. T
 the bottom of the screen. A fading Home indicator can trigger a full screen read.
 When `taps_stop=row_direction`, `row_why` identifies the check that stopped the row.
 It distinguishes preparation, missing or changed orientation, launch events and foreground,
-motion, a timeout, a lost watch, a retained or incomplete frame, and a missed layout deadline.
+motion, a timeout, a lost watch, and a picture that no longer matches the one that was read (`fallback_frame`).
 When `taps_stop=permit`, `permit_why` distinguishes `deadline_dynamic` and `deadline_static`
 from a failed repeat check at entry (`repeat_entry`) or during a wait (`repeat_poll`).
 Other codes are `dispatch`, `no_contact`, `surface`, `frame_changed`, `incomplete_frame`,
@@ -1444,11 +1444,31 @@ For a sequence result, `app_changed` requires a direct check that found a differ
 `result_channel_changed` means the video channel disappeared or was replaced.
 A missing result does not undo any taps. Check the screen before sending more input.
 
-After motion stops, the layout cache allows one second for decoded pictures and 150 ms
-to verify a quiet picture. More decoded pictures alone cannot extend that budget.
-A new motion event still requires a fresh settle. If the decoder keeps redrawing, the
-ordinary accessibility scan can start without saving a layout. Contact still requires
-confirmation of the same pre-scan frame on the same stream through permission.
+Opening Calculator for a sequence overlaps what it waits for. The accessibility scan begins once motion has
+stopped for 150 ms, while the iPhone is still being asked which app is in front. Apps that must stay out of view
+are the exception: with them, the scan waits for that answer. A scan during which the screen moved is dropped, and
+another one begins after the motion. Every check comes after the scan and after permission: the picture, the
+direction, the app and the lock, then the picture once more right before the first tap. Pictures are compared by
+what they show, because the encoder can go on refining a screen that stands still. A launch that takes long is
+not refused for that. It is refused when one of these checks finds something else, or cannot be made.
+
+With `--timing`, `launch` tells how the launch went. Times are in milliseconds since the iPhone answered the launch.
+
+| Field | Meaning |
+| --- | --- |
+| `home_ms`, `home` | The wait for a confirmed Home screen before the launch, and how it ended |
+| `opened_ms`, `opened_by` | When Calculator was first known to be open, from a `notice` or an `answer` |
+| `still_ms` | When the screen had stopped moving |
+| `listener_ms` | When the foreground watch had confirmed Calculator |
+| `text_ms` | When the scan that gave the tap points began |
+| `dropped` | How many scans were dropped because the screen moved |
+| `chosen_ms`, `checked_ms` | When the points were ready, and when the checks after permission were done |
+| `redraws`, `redrawn_ms` | How often single pixels changed between two looks, and when they last did |
+| `late` | The scan ended after the launch window had closed |
+| `pad` | Whether the layout was kept for the next run (`yes`), came from an earlier one (`reused`), or why not |
+
+A layout is only kept when no pixel changed during the last checks. The next run uses it only when the screen shows
+exactly the same pixels. Otherwise it scans as usual.
 The result screen cannot prove where the keys were before the first tap.
 
 With `--image -` the picture is the only thing on standard

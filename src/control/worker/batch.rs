@@ -29,6 +29,9 @@ pub(super) struct TapEvents {
     // Only a transition from a reconciled origin can start an AX scan
     // while the new process list is still pending.
     watched_origin: bool,
+    // The direct answer to a launch is still out while a reading has begun.
+    // Until then a lagging list can name Home, just as before the reading.
+    pub(super) asking: bool,
     // Only the launch preflight may account for a lagging direct Home
     // list, and only through the sample it explicitly replaces.
     retry_home_through: u64,
@@ -48,6 +51,7 @@ impl TapEvents {
             confirmed: false,
             timing: None,
             watched_origin: false,
+            asking: false,
             retry_home_through: 0,
             arrived: false,
             layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
@@ -118,7 +122,7 @@ impl TapEvents {
         }
         self.waiting_at_home(rev, expect)
             || (pending.is_some() || rev.screen.is_none() && self.origin == Some(Front::Home))
-                && self.saw_arrival(rev, expect)
+                && (self.saw_arrival(rev, expect) || self.asking && self.named(rev, expect))
     }
 
     /// Positive evidence only. A cached publication, a partial list or
@@ -132,6 +136,44 @@ impl TapEvents {
             && rev.arrival() == rev.last.as_deref()
             && (self.arrived || self.foreground_events != rev.foreground_events)
             && self.covers_launch(rev, expect)
+    }
+
+    /// The iPhone named the app after the launch, on a listener that had not
+    /// settled before. Only enough to begin a reading that is checked at its
+    /// end and again before the first finger down.
+    pub(super) fn named(&self, rev: &FrontRevision, expect: &Expect) -> bool {
+        self.origin.is_some()
+            && self.source == Some(rev.source)
+            && !rev.unclear
+            && rev.last.as_deref().is_some_and(|f| is_expected(f, expect))
+            && rev.arrival() == rev.last.as_deref()
+            && self.covers_launch(rev, expect)
+    }
+
+    /// What the questions during a reading found out about the same launch.
+    pub(super) fn heard_while_reading(&mut self, scan: &Self) {
+        self.asking = scan.asking;
+        self.retry_home_through = self.retry_home_through.max(scan.retry_home_through);
+    }
+
+    /// The app was named by a question from after everything in this log. That
+    /// settles each list before it that still had Home. A notification that
+    /// Home came back stays a veto.
+    pub(super) fn answered(&mut self, rev: Option<&FrontRevision>) {
+        self.asking = false;
+        if let Some(rev) = rev {
+            self.retry_home_through = rev.foreground_events;
+        }
+    }
+
+    /// A list can still have Home although it was already right once. Nothing
+    /// in this log says that the launched app was left again.
+    pub(super) fn may_lag(&self, rev: &FrontRevision, expect: &Expect) -> bool {
+        self.asking && self.source == Some(rev.source) && self.covers_launch(rev, expect)
+    }
+
+    fn excuses(&self, at: u64) -> bool {
+        self.asking || at < self.retry_home_through
     }
 
     /// The launch itself can start the listener. Bind it before the gate for
@@ -202,12 +244,10 @@ impl TapEvents {
                 // Only a Home launch can retry a direct list contradicting
                 // an already settled listener. A real return still vetoes it.
                 AppState::ListedHome
-                    if arrived
-                        && *at < self.retry_home_through
-                        && self.origin == Some(Front::Home) => {}
+                    if arrived && self.excuses(*at) && self.origin == Some(Front::Home) => {}
                 AppState::PendingHome { settled }
                     if arrived
-                        && *at < self.retry_home_through
+                        && self.excuses(*at)
                         && (!settled || self.origin == Some(Front::Home)) => {}
                 // The listener applies a background notification to its
                 // cached list before publishing Home. Consume just this pair
@@ -215,12 +255,12 @@ impl TapEvents {
                 AppState::Background(front)
                     if arrived
                         && !self.confirmed
-                        && self.watched_origin
+                        && (self.watched_origin || self.asking)
                         && self.origin == Some(Front::Home)
                         && matches!(expect, Expect::App(id) if id == crate::elements::CALCULATOR)
                         && is_expected(front, expect)
                         && matches!(events.peek(), Some((next, AppState::CachedHome))
-                            if *next < self.retry_home_through) =>
+                            if self.excuses(*next)) =>
                 {
                     events.next();
                     cached_home = true;
@@ -278,6 +318,11 @@ impl TapEvents {
         }
         let moved = self.layout != now.layout;
         let arrived = revision.is_some_and(|r| self.saw_arrival(r, expect));
+        if self.asking {
+            (self.source, self.layout) = (now.source, now.layout);
+            self.arrived |= arrived;
+            return Ok(Some(moved));
+        }
         *self = Self {
             watched_origin: self.watched_origin,
             arrived,

@@ -349,6 +349,92 @@ pub enum CalculatorSkip {
     Row(RowWhy),
     Ac(SkipReason),
     Taps(TapsStop),
+    Launch(LaunchTrace),
+}
+
+/// How a cold Calculator launch got to its first tap. Milliseconds count
+/// from the launch reply. Nothing here comes from the screen itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LaunchTrace {
+    /// Spent before the launch on a settled Home, and how that ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home: Option<HomeWait>,
+    /// When the worker went on from opening the app, and on what evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<OpenedBy>,
+    /// The detector saw the screen stop moving, which was noticed then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_ms: Option<u32>,
+    /// The listener had reconciled Calculator by then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listener_ms: Option<u32>,
+    /// The reading that the points came from began.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_ms: Option<u32>,
+    /// Readings dropped because the screen moved meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<u32>,
+    /// The points were ready, and the app was checked again after permission.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chosen_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_ms: Option<u32>,
+    /// How often the app's exact pixels differed between two looks, and the last time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redraws: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redrawn_ms: Option<u32>,
+    /// The launch window had closed, so nothing seen before counted for the tap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late: Option<bool>,
+    /// Whether the pad could be kept for the next run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pad: Option<PadKept>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeWait {
+    /// No saved pad needs it.
+    NotNeeded,
+    /// The app in front took longer to tell than this may wait.
+    TooSlow,
+    Settled,
+    /// The listener had no complete list yet.
+    NoList,
+    /// Something had changed since the last complete list.
+    Changed,
+    NoListener,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenedBy {
+    /// The iPhone told of Calculator on its own.
+    Notice,
+    /// It named Calculator when asked.
+    Answer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PadKept {
+    Yes,
+    /// The points came from the one that was kept before.
+    Reused,
+    /// Single pixels still changed up to the first tap.
+    Redrawn,
+    /// The installed version was not known in time.
+    NoVersion,
+    /// The listener did not cover the whole reading.
+    NoListener,
+    /// The reading did not have every fixed key where it belongs.
+    Keys,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -380,13 +466,6 @@ pub enum RowWhy {
     ArmAfter,
     ArmTouch,
     Cancelled,
-    LayoutVideo,
-    LayoutFront,
-    RetainedFrame,
-    LayoutDeadline,
-    LayoutFrame,
-    LayoutWatch,
-    LayoutMarker,
     FallbackFrame,
 }
 

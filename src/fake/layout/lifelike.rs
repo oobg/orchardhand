@@ -1,0 +1,685 @@
+//! A cold Calculator launch at the pace of a real iPhone. The worker, the
+//! listener and the direct foreground questions are the real ones over
+//! [`synthetic::Phone`]. Only the picture, the text, the direction and the
+//! touches are played here, because those need a phone.
+//!
+//! Three things differ from [`Fake`] and matter to a launch: a process list
+//! takes most of a second, the last app notification comes late, and the
+//! video never stops, so that no picture is ever confirmed as the last one.
+use super::*;
+use crate::control::{
+    Changes, FrontRevision, OpenedBy, PadKept, TapFrame, TapObserver,
+    iphone::{
+        IPhone,
+        synthetic::{CALC, OTHER, Phone, SECRET},
+    },
+};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Counted from the launch reply.
+#[derive(Clone, Copy, Debug)]
+struct Timeline {
+    launch: u32,
+    list: u32,
+    text: u32,
+    turn: u32,
+    arrival: u32,
+    last_change: u32,
+    /// The detector sees the launch animation in between.
+    moves: u32,
+    still: u32,
+    /// Until then the decoder still refines single pixels. `None`: it never ends.
+    exact: Option<u32>,
+}
+
+const DEVICE: Timeline = Timeline {
+    launch: 150,
+    list: 850,
+    text: 1280,
+    turn: 60,
+    arrival: 300,
+    last_change: 800,
+    moves: 50,
+    still: 1100,
+    exact: Some(3400),
+};
+
+#[derive(Clone, Debug)]
+struct Down {
+    at: Instant,
+    front: Front,
+    way: Orientation,
+    /// The keys were somewhere else when the screen was last read, or
+    /// nothing was over them yet.
+    misses: bool,
+}
+
+struct World {
+    line: Timeline,
+    /// What is really in front, whoever was told.
+    front: Front,
+    way: Orientation,
+    /// The keys are somewhere else than in [`keyboard`].
+    shifted: bool,
+    /// Where they were for the last reading.
+    read_shifted: bool,
+    read_content: u16,
+    /// Pixels of another screen or pad.
+    content: u16,
+    launched: Option<Instant>,
+    replied: Option<Instant>,
+    scene: watch::Sender<Scene>,
+    downs: Vec<Down>,
+    reads: Vec<Instant>,
+    taps: u16,
+    streaming: Instant,
+    script: Vec<(u32, Box<dyn FnOnce(&Lifelike) + Send>)>,
+}
+
+#[derive(Clone)]
+struct Lifelike {
+    phone: Phone,
+    world: Arc<Mutex<World>>,
+}
+
+struct Playing {
+    inner: IPhone,
+    phone: Lifelike,
+}
+
+impl Lifelike {
+    fn new(line: Timeline) -> Self {
+        let phone = Phone::new(None);
+        phone.delay_lists(line.list * MS);
+        Self {
+            phone,
+            world: Arc::new(Mutex::new(World {
+                line,
+                front: Front::Home,
+                way: Orientation::Portrait,
+                shifted: false,
+                read_shifted: false,
+                read_content: 0,
+                content: 0,
+                launched: None,
+                replied: None,
+                scene: watch::Sender::new(Scene {
+                    is_still: true,
+                    ..Scene::default()
+                }),
+                downs: vec![],
+                reads: vec![],
+                taps: 0,
+                streaming: Instant::now(),
+                script: vec![],
+            })),
+        }
+    }
+
+    fn world(&self) -> MutexGuard<'_, World> {
+        self.world.lock().unwrap()
+    }
+
+    /// Happens this long after the next launch reply.
+    fn then(&self, ms: u32, what: impl FnOnce(&Lifelike) + Send + 'static) {
+        self.world().script.push((ms, Box::new(what)));
+    }
+
+    fn moves(&self, is_still: bool) {
+        self.world().scene.send_modify(|scene| {
+            let now = Some(Instant::now());
+            if scene.is_still && !is_still {
+                scene.changed = now;
+            } else if !scene.is_still && is_still {
+                scene.settled = now;
+            }
+            scene.is_still = is_still;
+        });
+    }
+
+    fn opens(&self, line: Timeline) {
+        let phone = self.clone();
+        let script = std::mem::take(&mut self.world().script);
+        tokio::spawn(async move {
+            sleep(line.launch * MS).await;
+            let replied = Instant::now();
+            phone.world().replied = Some(replied);
+            for (ms, what) in script {
+                let phone = phone.clone();
+                tokio::spawn(async move {
+                    sleep_until(replied + ms * MS).await;
+                    what(&phone);
+                });
+            }
+            let mut steps: Vec<(u32, u8)> = vec![
+                (line.moves, 0),
+                (line.arrival, 1),
+                (line.last_change, 2),
+                (line.still, 3),
+            ];
+            steps.sort();
+            for (ms, step) in steps {
+                sleep_until(replied + ms * MS).await;
+                match step {
+                    0 => {
+                        phone.moves(false);
+                        phone.world().front = Front::App(CALC.into());
+                        phone.phone.answer_calculator();
+                    }
+                    1 => phone.phone.change(3, CALC, 8),
+                    2 => phone.phone.change(9, "com.apple.AccessibilityUIServer", 8),
+                    _ => phone.moves(true),
+                }
+            }
+        });
+    }
+
+    fn frame(&self) -> TapFrame {
+        let world = self.world();
+        let now = Instant::now();
+        let mut picture = rusty_h265::Picture::new(40, 64, 1, 8, 8);
+        let scene = *world.scene.borrow();
+        let since = world.replied.map(|at| now.saturating_duration_since(at));
+        let (row, pixel) = match &world.front {
+            Front::App(app) if app == CALC => (48, 90),
+            Front::App(_) => (30, 200),
+            _ => (20, 160),
+        };
+        picture.planes[0].row_mut(row).fill(pixel);
+        picture.planes[0].row_mut(8)[20] = world.taps * 20;
+        if world.way != Orientation::Portrait {
+            picture.planes[0].row_mut(25).fill(120);
+        }
+        if world.shifted {
+            picture.planes[0].row_mut(55).fill(120);
+        }
+        if world.content > 0 {
+            picture.planes[0].row_mut(40).fill(world.content);
+        }
+        let frames = now.duration_since(world.streaming).as_millis() as u64 / 50;
+        if !scene.is_still {
+            let at = 10 + (frames % 40) as usize;
+            picture.planes[0].row_mut(at).fill(255);
+        } else if let Some(since) = since
+            && world.line.exact.is_none_or(|ms| since < ms * MS)
+        {
+            // A few levels on a few pixels, as the encoder refines them.
+            picture.planes[0].row_mut(44)[(frames % 8) as usize] += 1 + (frames % 3) as u16;
+        }
+        TapFrame::Current {
+            came: now - 13 * MS,
+            generation: 1,
+            picture: Arc::new(picture),
+        }
+    }
+
+    /// With or without a notification, and whatever the list says from then on.
+    fn switches(&self, app: &'static str, told: bool) {
+        self.world().front = Front::App(app.into());
+        if app == SECRET {
+            self.phone.answer_private();
+        } else {
+            self.phone.answer_home();
+        }
+        if told {
+            self.phone.change(5, app, 8);
+        }
+    }
+
+    fn locks(&self) {
+        self.world().front = Front::Locked;
+        self.phone.locked();
+    }
+}
+
+impl Connect for Lifelike {
+    type Device = Playing;
+
+    async fn connect(&mut self, say: crate::control::Say<'_>) -> Result<Playing, Fault> {
+        Ok(Playing {
+            inner: self.phone.connect(say).await?,
+            phone: self.clone(),
+        })
+    }
+}
+
+impl Device for Playing {
+    fn ask_front(&mut self) -> Asking {
+        self.inner.ask_front()
+    }
+    fn recent_front(&self, since: Instant) -> Option<Front> {
+        self.inner.recent_front(since)
+    }
+    async fn ask_lock(&mut self) -> Result<bool, Fault> {
+        self.inner.ask_lock().await
+    }
+    fn confirm_front(&mut self) -> Asking {
+        self.inner.confirm_front()
+    }
+    async fn confirm_release(&mut self) -> Result<(), Fault> {
+        self.inner.confirm_release().await
+    }
+    fn read(&mut self) -> Reading {
+        Box::pin(async { Err(Fault::Unsupported) })
+    }
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        let phone = self.phone.clone();
+        Box::pin(async move {
+            ready.await.ok()?;
+            let turn = phone.world().line.turn;
+            sleep(turn * MS).await;
+            let way = phone.world().way;
+            Some(way)
+        })
+    }
+    fn read_tree(&mut self, _: bool) -> TreeReading {
+        let phone = self.phone.clone();
+        let text = phone.world().line.text;
+        {
+            let mut world = phone.world();
+            world.reads.push(Instant::now());
+            world.read_content = world.content;
+        }
+        Box::pin(async move {
+            // The phone walks the screen early on and sends for a long time.
+            sleep(text / 4 * MS).await;
+            let tree = {
+                let mut world = phone.world();
+                world.read_shifted = world.shifted;
+                let is_moving = !world.scene.borrow().is_still;
+                let mut tree = keyboard();
+                tree.orientation = Some(world.way);
+                match &world.front {
+                    Front::App(app) if app == CALC => {}
+                    Front::App(_) => tree.app_name = Some("Other".into()),
+                    _ => tree.app_name = Some("Home".into()),
+                }
+                if world.shifted || is_moving {
+                    for element in &mut tree.elements {
+                        if let Some(frame) = &mut element.frame {
+                            frame[1] += 100.;
+                        }
+                    }
+                }
+                tree
+            };
+            sleep((text - text / 4) * MS).await;
+            Ok(RawTree {
+                took: text * MS,
+                ..tree
+            })
+        })
+    }
+    async fn clear(&mut self) {}
+    async fn finish(&mut self) {
+        self.inner.finish().await;
+    }
+    async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        Err(Fault::Unsupported)
+    }
+    fn apps(&mut self) -> Listing {
+        Box::pin(async {
+            sleep(700 * MS).await;
+            Ok(vec![App {
+                name: "Calculator".into(),
+                bundle_id: CALC.into(),
+                version: Some("private-version".into()),
+            }])
+        })
+    }
+    fn home_names(&mut self) -> Naming {
+        Box::pin(async { vec![] })
+    }
+    async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
+        assert_eq!(app.app, CALC);
+        let line = self.phone.world().line;
+        self.phone.world().launched = Some(Instant::now());
+        self.phone.opens(line);
+        sleep(line.launch * MS).await;
+        Ok(())
+    }
+    async fn arm(&mut self, _: Input) -> Result<(), Fault> {
+        self.inner.resume_screen_events();
+        Ok(())
+    }
+    async fn release(&mut self) {
+        self.inner.release().await;
+    }
+    fn changes(&mut self) -> Option<Changes> {
+        Some(self.phone.world().scene.subscribe())
+    }
+    fn tap_frame(&self) -> TapFrame {
+        self.phone.frame()
+    }
+    fn tap_observer(&self) -> Option<TapObserver> {
+        None
+    }
+    fn launch_frame_start(&self) -> Option<Instant> {
+        // The next picture is always on its way.
+        Some(Instant::now() - 2 * MS)
+    }
+    fn video_span(&self) -> Option<(Instant, Instant)> {
+        Some((self.phone.world().streaming, Instant::now() - 2 * MS))
+    }
+    fn is_flickering(&mut self) -> bool {
+        false
+    }
+    fn fronts(&mut self) -> Option<Fronts> {
+        self.inner.fronts()
+    }
+    fn resume_screen_events(&mut self) {
+        self.inner.resume_screen_events();
+    }
+    fn protect_apps(&mut self, apps: &[String]) {
+        self.inner.protect_apps(apps);
+    }
+    fn front_revision(&self) -> Option<FrontRevision> {
+        self.inner.front_revision()
+    }
+    async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
+        sleep(5 * MS).await;
+        match touch {
+            Touch::Down(_) => {
+                let mut world = self.phone.world();
+                let down = Down {
+                    at: Instant::now(),
+                    front: world.front.clone(),
+                    way: world.way,
+                    misses: world.shifted != world.read_shifted
+                        || world.content != world.read_content,
+                };
+                world.downs.push(down);
+            }
+            Touch::Up(_) => {
+                self.phone.world().taps += 1;
+                let phone = self.phone.clone();
+                tokio::spawn(async move {
+                    sleep(50 * MS).await;
+                    phone.moves(false);
+                    sleep(100 * MS).await;
+                    phone.moves(true);
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    async fn key(&mut self, _: u8, _: bool) -> Result<(), Fault> {
+        Err(Fault::Unsupported)
+    }
+    async fn keys(&mut self, _: &[u8]) -> Result<(), Fault> {
+        Err(Fault::Unsupported)
+    }
+    async fn button(&mut self, _: Button, _: bool) -> Result<(), Fault> {
+        Err(Fault::Unsupported)
+    }
+    async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {
+        Err(Fault::Unsupported)
+    }
+    fn has_emoji_keyboard(&self) -> bool {
+        false
+    }
+    fn is_reading_stuck(&self) -> bool {
+        false
+    }
+}
+
+struct Ran {
+    phone: Lifelike,
+    report: crate::control::BatchReport,
+    calls: Vec<crate::cli::calls::Call>,
+    skips: crate::cli::calls::Skips,
+}
+
+impl Ran {
+    fn since_launch(&self, at: Instant) -> u128 {
+        let launched = self.phone.world().launched.unwrap();
+        at.duration_since(launched).as_millis()
+    }
+    fn first(&self) -> Option<u128> {
+        let down = self.phone.world().downs.first().map(|down| down.at)?;
+        Some(self.since_launch(down))
+    }
+    fn wrong(&self) -> usize {
+        let world = self.phone.world();
+        let is_wrong = |d: &&Down| {
+            d.front != Front::App(CALC.into()) || d.way != Orientation::Portrait || d.misses
+        };
+        world.downs.iter().filter(is_wrong).count()
+    }
+    fn downs(&self) -> usize {
+        self.phone.world().downs.len()
+    }
+    fn tell(&self, name: &str) {
+        let stopped = self.report.stopped.as_ref().map(|s| &s.report.reason);
+        eprintln!(
+            "{name}: taps {} first {:?} ms after launch, {stopped:?} {:?}",
+            self.downs(),
+            self.first(),
+            self.skips
+        );
+        for call in self.calls.iter().take_while(|call| call.call != "touch") {
+            eprintln!("  {:>5} +{:<5} {}", call.at_ms, call.ms, call.call);
+        }
+    }
+}
+
+fn start(phone: &Lifelike, dir: &Path) -> (Control, Calls) {
+    let calls = Calls::default();
+    let control = Control::start(
+        Measured::new(phone.clone(), calls.clone()),
+        Limits::default(),
+    )
+    .synchronizing("cli", || Some(vec![]))
+    .with_layouts(times::LayoutFile::new(dir, "cli", 0));
+    (control, calls)
+}
+
+async fn launch(phone: Lifelike, control: &Control, calls: &Calls, keep_out: &[&str]) -> Ran {
+    calls.clear();
+    let began = Instant::now();
+    let batch = Batch {
+        keep_out: keep_out.iter().map(|id| id.to_string()).collect(),
+        ..open_sum()
+    };
+    let report = control.tap_sequence(batch).await;
+    Ran {
+        phone,
+        report,
+        calls: calls.since(began),
+        skips: *calls.skips(),
+    }
+}
+
+/// `home` milliseconds after the iPhone told that Home came back.
+async fn cold(
+    line: Timeline,
+    home: Option<u32>,
+    keep_out: &[&str],
+    script: impl FnOnce(&Lifelike),
+) -> Ran {
+    next(temporary().dir(), line, home, keep_out, script).await
+}
+
+/// The same, with what earlier launches left in `dir`.
+async fn next(
+    dir: &Path,
+    line: Timeline,
+    home: Option<u32>,
+    keep_out: &[&str],
+    script: impl FnOnce(&Lifelike),
+) -> Ran {
+    let phone = Lifelike::new(line);
+    script(&phone);
+    let (control, calls) = start(&phone, dir);
+    if let Some(ms) = home {
+        control.front().await.unwrap();
+        phone.phone.change(4, OTHER, 4);
+        phone.phone.change(1, "com.apple.springboard", 8);
+        sleep(ms * MS).await;
+    }
+    launch(phone, &control, &calls, keep_out).await
+}
+
+/// On the code before this module the same phone got no tap at all: the
+/// reading began after 3.5 seconds and permission came after the 5 seconds
+/// that a launch had.
+#[tokio::test(start_paused = true)]
+async fn a_cold_launch_taps_at_the_pace_of_a_phone() {
+    for home in [None, Some(900)] {
+        for (name, exact) in [("late", Some(3400)), ("never", None), ("early", Some(1300))] {
+            let ran = cold(Timeline { exact, ..DEVICE }, home, &[], |_| ()).await;
+            ran.tell(&format!("{name} {home:?}"));
+            assert_eq!((ran.downs(), ran.wrong()), (10, 0), "{name}");
+            assert!(ran.report.stopped.is_none());
+            assert!(ran.first().unwrap() < 4600, "{name}");
+            let trace = ran.skips.launch.unwrap();
+            assert!(trace.text_ms.unwrap() < 1300, "{name}");
+            // Only a picture that no longer changes finds the pad again.
+            let kept = match exact {
+                Some(_) => PadKept::Yes,
+                None => PadKept::Redrawn,
+            };
+            assert_eq!(trace.pad, Some(kept), "{name}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_that_takes_longer_than_its_window_still_taps() {
+    for still in [3000, 4200, 4800] {
+        let line = Timeline { still, ..DEVICE };
+        let ran = cold(line, None, &[], |_| ()).await;
+        ran.tell(&format!("still after {still}"));
+        assert_eq!((ran.downs(), ran.wrong()), (10, 0), "{still}");
+        // Everything that counts is newer than that.
+        let trace = ran.skips.launch.unwrap();
+        assert!(trace.text_ms.unwrap() >= still + 150);
+        assert!(trace.checked_ms.unwrap() > 5000);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_to_keep_out_costs_one_answer_before_the_reading() {
+    let ran = cold(DEVICE, None, &[SECRET], |_| ()).await;
+    ran.tell("keep out");
+    assert_eq!((ran.downs(), ran.wrong()), (10, 0));
+    let trace = ran.skips.launch.unwrap();
+    assert_eq!(trace.opened_by, Some(OpenedBy::Answer));
+    assert!(trace.text_ms >= trace.opened_ms);
+    assert!(ran.first().unwrap() < 5100);
+}
+
+/// Whatever happens before the first finger goes down has to leave the phone
+/// alone, or be read anew. Once with a reading and once with a saved pad.
+async fn sweep(name: &str, may_tap: bool, what: fn(&Lifelike)) {
+    let store = temporary();
+    for is_saved in [false, true] {
+        let exact = Some(if is_saved { 0 } else { 3400 });
+        let line = Timeline { exact, ..DEVICE };
+        // An undisturbed one tells when that is, and saves the pad.
+        let plain = next(store.dir(), line, None, &[SECRET], |_| ()).await;
+        assert_eq!(plain.downs(), 10);
+        assert_eq!(plain.phone.world().reads.len(), usize::from(!is_saved));
+        let saved = fs::read(store.dir().join("fixed-layout.json")).unwrap();
+        let down = plain.first().unwrap() as u32 - line.launch;
+        let mut taps = 0;
+        // It is on its way for the last 5 ms, and nothing can call it back.
+        let late = [60, 30, 10, 6].map(|before| down - before);
+        for ms in (400..down - 5).step_by(130).chain(late) {
+            let other = temporary();
+            if is_saved {
+                fs::write(other.dir().join("fixed-layout.json"), &saved).unwrap();
+            }
+            let script = |phone: &Lifelike| phone.then(ms, what);
+            let ran = next(other.dir(), line, None, &[SECRET], script).await;
+            let why = ran.report.stopped.as_ref().map(|s| &s.report.reason);
+            assert_eq!(ran.wrong(), 0, "{name} at {ms} of {down}: {why:?}");
+            taps += usize::from(ran.downs() > 0);
+        }
+        eprintln!("{name}, saved {is_saved}: {taps} launches tapped the new place");
+        assert!(may_tap || taps == 0, "{name}");
+    }
+}
+
+fn redraws(phone: &Lifelike) {
+    phone.moves(false);
+    let phone = phone.clone();
+    tokio::spawn(async move {
+        sleep(200 * MS).await;
+        phone.moves(true);
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_app_gets_no_tap_whenever_it_comes() {
+    sweep("told", false, |phone| phone.switches(OTHER, true)).await;
+    sweep("silent", false, |phone| phone.switches(OTHER, false)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_protected_app_gets_no_tap_whenever_it_comes() {
+    sweep("told", false, |phone| phone.switches(SECRET, true)).await;
+    sweep("silent", false, |phone| phone.switches(SECRET, false)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lock_or_a_turn_gets_no_tap_whenever_it_comes() {
+    sweep("lock", false, Lifelike::locks).await;
+    sweep("turn", false, |phone| {
+        phone.world().way = Orientation::LandscapeLeft;
+        redraws(phone);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn keys_that_move_are_read_again_or_not_tapped() {
+    sweep("moved", true, |phone| {
+        phone.world().shifted = true;
+        redraws(phone);
+    })
+    .await;
+    // What was there before the reading, nothing can tell apart.
+    sweep("covered", true, |phone| {
+        phone.world().content = 255;
+        redraws(phone);
+    })
+    .await;
+    sweep("covered without motion", true, |phone| {
+        phone.world().content = 255
+    })
+    .await;
+}
+
+/// The next commands on the same phone, each in a process of its own.
+async fn again(home: Option<u32>, exact: [Option<u32>; 3]) -> Vec<(u128, usize)> {
+    let store = temporary();
+    let mut firsts = vec![];
+    for (run, exact) in exact.into_iter().enumerate() {
+        let phone = Lifelike::new(Timeline { exact, ..DEVICE });
+        let (control, calls) = start(&phone, store.dir());
+        if let Some(ms) = home {
+            control.front().await.unwrap();
+            phone.phone.change(1, "com.apple.springboard", 8);
+            sleep(ms * MS).await;
+        }
+        let ran = launch(phone, &control, &calls, &[]).await;
+        ran.tell(&format!("run {run} {home:?}"));
+        assert_eq!((ran.downs(), ran.wrong()), (10, 0), "{run}");
+        firsts.push((ran.first().unwrap(), ran.phone.world().reads.len()));
+    }
+    eprintln!("{home:?} {firsts:?}");
+    firsts
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_second_launch_needs_no_reading() {
+    for home in [None, Some(900), Some(4000)] {
+        let runs = again(home, [Some(3400), Some(0), Some(3400)]).await;
+        let reads: Vec<_> = runs.iter().map(|(_, reads)| *reads).collect();
+        // The third one is still refined when the saved pad is looked for.
+        assert_eq!(reads, [1, 0, 1]);
+        assert!(runs[1].0 + 1000 < runs[0].0, "{runs:?}");
+    }
+}

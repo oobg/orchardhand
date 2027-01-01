@@ -3612,7 +3612,7 @@ fn device27_diagnostics_are_only_visible_with_timing() {
     let plain = answer_json(&answer, false).unwrap().to_string();
     answer.skips.display_why = Some(crate::control::DisplayWhy::KeypadChanged);
     answer.skips.permit_why = Some(crate::control::PermitWhy::DeadlineDynamic);
-    answer.skips.row_why = Some(crate::control::RowWhy::LayoutDeadline);
+    answer.skips.row_why = Some(crate::control::RowWhy::LaunchMoving);
     answer.skips.video_skip = Some(crate::control::VideoSkip::RtcpOctets);
     answer.skips.stop_kind = Some(crate::control::StopKind::DispatchEpoch);
     answer.skips.stop_stage = Some(crate::control::StopStage::PreDown);
@@ -3627,7 +3627,7 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         let without = answer_json(&answer, false).unwrap();
         assert_eq!(with["display_why"], "keypad_changed");
         assert_eq!(with["permit_why"], "deadline_dynamic");
-        assert_eq!(with["row_why"], "layout_deadline");
+        assert_eq!(with["row_why"], "launch_moving");
         assert_eq!(without.to_string(), plain);
         assert_eq!(with["video_skip"], "rtcp_octets");
         assert_eq!(with["unclear_kind"], code);
