@@ -4859,3 +4859,52 @@ async fn device564_silent_launch_needs_a_matching_advancing_report() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn device564_disputed_reports_cannot_authorize_launch() {
+    use crate::control::{PermitWhy, VideoSkip, iphone::Reel};
+    for header in [0, 12] {
+        for case in ["duplicate", "backwards", "truncated"] {
+            let store = temporary();
+            let (phone, control, calls) = setup(store.dir());
+            dual_trait_pad(&phone);
+            let device = phone.clone();
+            let once = std::sync::Once::new();
+            let control = control.asking_first(move || {
+                if device.state().front == Front::App(CALCULATOR.into()) {
+                    once.call_once(|| {
+                        let came = Instant::now() - 92 * MS;
+                        let reel = Reel::disputed_key(came, header, case);
+                        let mut state = device.state();
+                        state.reel = Some(Box::new(reel));
+                        state.frozen_frame = Some(came);
+                        drop(state);
+                        let tapped = device.clone();
+                        device.during_input(move || {
+                            let mut state = tapped.state();
+                            state.frozen_frame = None;
+                            state.reel = None;
+                        });
+                    });
+                }
+                Ok(())
+            });
+            let began = Instant::now();
+            let report = control.taps_with_result(open_sum()).await;
+            let trace = calls.since(began);
+            let first = trace.iter().find(|c| c.call == "touch").map(|c| c.at_ms);
+            let downs = phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down "))
+                .count();
+            let saved = store.dir().join("fixed-layout.json").is_file();
+            eprintln!("{header} {case} {first:?} downs={downs} saved={saved}");
+            assert!(report.stopped.is_some(), "{header} {case}");
+            assert_eq!((first, downs, saved), (None, 0, false), "{header} {case}");
+            assert_eq!(began.elapsed(), 2710 * MS);
+            assert_eq!(calls.skips().video_skip, Some(VideoSkip::StaleAge));
+            assert_eq!(calls.skips().permit_why, Some(PermitWhy::Launch));
+        }
+    }
+}

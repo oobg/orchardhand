@@ -609,8 +609,11 @@ decoder keeps its references for the next redraw.
 
 For launch, result delivery and All Clear, retaining an iPhone picture at 150 ms or
 older requires a matching sender report covering that marker. The same sender must
-advance NTP and match both counts under an established byte convention. Reports with
-unchanged counts can maintain this evidence for a still display. A new packet revokes
+advance NTP and match both counts under an established byte convention. A count
+mismatch or media timeout preserves the highest NTP time seen for that sender.
+The sender report must fit its own declared length, including report blocks and
+padding. Each following RTCP packet has its own boundary. Reports with unchanged
+counts can maintain this evidence for a still display. A new packet revokes
 coverage, and five seconds without fresh confirmation expires it. The ten-second limit
 still starts at the first packet of the picture. Neither a report nor a completed
 decode changes that time or supersedes an input, listener event or changed scene.
