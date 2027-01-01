@@ -1259,6 +1259,9 @@ Leave out `--image`. Tested with a pretend iPhone only.
   whether its app has another version now. For a [note](#notes-about-an-app), it is how often and when agents got it, and such a
   mark.
 - The [times of your presets and named runs](reference/learned-times.md) in `ohand stats` go with it too.
+- Commands, presets and named runs that start with history off stay out of the history and its times. The same goes
+  if you clear history or turn it off and on while they run. This also applies to note use and app version changes
+  during an agent request.
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.

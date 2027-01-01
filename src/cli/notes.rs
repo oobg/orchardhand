@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
 
 use super::{
+    history::Since,
     own::{By, Person, accept_note, agrees, by_owner, remove_note, save_note},
     room::{self, Listed, Room},
     saved,
@@ -480,8 +481,19 @@ pub fn for_agent(dir: &Path, app: &str, version: Option<&Version>) -> Vec<Told> 
 
 /// For the list of the owner. Counts no use.
 pub fn note_updated(dir: &Path, notes: &[Told], version: Option<&Version>) {
+    if let Some(since) = super::history::since(dir) {
+        note_updated_since(dir, notes, version, since);
+    }
+}
+
+pub(crate) fn note_updated_since(
+    dir: &Path,
+    notes: &[Told],
+    version: Option<&Version>,
+    since: Since,
+) {
     for Told { id, text, .. } in notes.iter().filter(|note| note.is_doubted) {
-        if let Err(why) = uses::note_updated(dir, &used_as(id), text, version) {
+        if let Err(why) = uses::note_updated(dir, &used_as(id), text, version, since) {
             complain!("warning: cannot remember that the app of a note was updated: {why}");
         }
     }
@@ -489,8 +501,14 @@ pub fn note_updated(dir: &Path, notes: &[Told], version: Option<&Version>) {
 
 /// They were of use, because an agent used their app.
 pub fn note_use(dir: &Path, notes: &[Told], version: Option<&Version>) {
+    if let Some(since) = super::history::since(dir) {
+        note_use_since(dir, notes, version, since);
+    }
+}
+
+pub(crate) fn note_use_since(dir: &Path, notes: &[Told], version: Option<&Version>, since: Since) {
     for Told { id, text, .. } in notes {
-        if let Err(why) = uses::note_told(dir, &used_as(id), text, version) {
+        if let Err(why) = uses::note_told(dir, &used_as(id), text, version, since) {
             complain!("warning: cannot remember that a note was used: {why}");
         }
     }

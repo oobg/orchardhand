@@ -1213,7 +1213,7 @@ async fn go_through(
         seen,
         asked: Duration::ZERO,
     };
-    let (began, since) = (Began::now(address.clone()), Instant::now());
+    let (began, since) = (Began::now(dir, address.clone()), Instant::now());
     let ended = match running.go(values, show, person).await {
         // An error does not say that some steps were done already.
         Err(Ended::Failed(error)) if running.has_sent => {
@@ -1231,7 +1231,7 @@ async fn go_through(
                 if is_task && let Err(why) = own.note_time(dir, name, &began, took) {
                     complain!("warning: a time of {name} is missing in `ohand stats`: {why}");
                 }
-                running.note(name, &answer).await;
+                running.note(name, &answer, &began).await;
                 if let (Some(fix), Some(person)) = (running.fix, person) {
                     match fix.propose(dir, name, own, person).await {
                         Ok(yes) => complain!("{}", asked::changed(name, yes, person.language)),
@@ -1246,7 +1246,7 @@ async fn go_through(
 }
 
 impl Running<'_> {
-    async fn note(&mut self, name: &str, answer: &Answer) {
+    async fn note(&mut self, name: &str, answer: &Answer, began: &Began) {
         let went = match self.differed {
             Some(at) => Went::Differed(at + 1),
             None if answer.outcome == Ending::Sent => Went::Worked,
@@ -1255,7 +1255,7 @@ impl Running<'_> {
         };
         let (dir, lines) = (self.asker.dir, &self.own.lines);
         // Somebody may have changed or removed it while it ran.
-        let is_saved = || self.own.is_saved(dir, name);
+        let is_saved = || began.in_history(dir) && self.own.is_saved(dir, name);
         let version = match is_saved() && uses::needs_version(dir, name, lines, went) {
             true => self.version().await,
             false => None,
@@ -1396,7 +1396,7 @@ mod tests {
         saved::write_private(&pairing, b"not a pairing").unwrap();
         let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();
         address.save(dir).unwrap();
-        let began = Began::now(address);
+        let began = Began::now(dir, address);
         let old = Own::read(APP, "tap --type button --name New").unwrap();
         let new = Own::read(APP, "tap --type button --name Later").unwrap();
         old.save(dir, "daily").unwrap();

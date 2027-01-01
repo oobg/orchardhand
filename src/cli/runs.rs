@@ -418,7 +418,10 @@ impl Run {
         self.state = state;
         match state {
             State::Running => {
-                let began = self.timed_on.take().map(Began::now);
+                let began = self
+                    .timed_on
+                    .take()
+                    .map(|address| Began::now(&self.dir, address));
                 self.began = began.map(|began| (began, Instant::now()));
             }
             State::Sent => self.note_time(),

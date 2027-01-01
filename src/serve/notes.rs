@@ -11,6 +11,7 @@ use super::{
     state::Store,
 };
 use crate::cli::{
+    history::{self, Since},
     notes::{self, Told, Unsaved},
     own::By,
     uses::Version,
@@ -35,7 +36,7 @@ pub struct Notes(Arc<Mutex<Known>>);
 struct Known {
     /// The apps by connection, and when it last got their notes, in seconds since 1970.
     told: HashMap<String, HashMap<String, u64>>,
-    used: HashMap<String, Instant>,
+    used: HashMap<String, (Since, Instant)>,
     /// The apps that each agent used, also without notes.
     seen: HashMap<String, HashSet<String>>,
 }
@@ -49,12 +50,14 @@ impl Notes {
         caller: &Caller,
         app: &str,
         version: Option<Version>,
+        since: Option<Since>,
     ) -> Option<String> {
         let (this, store) = (self.clone(), store.clone());
         let (caller, app) = (caller.clone(), app.to_ascii_lowercase());
         // It reads files.
-        let telling =
-            tokio::task::spawn_blocking(move || this.now(&store, &caller, &app, version.as_ref()));
+        let telling = tokio::task::spawn_blocking(move || {
+            this.now(&store, &caller, &app, version.as_ref(), since)
+        });
         telling.await.ok()?
     }
 
@@ -105,12 +108,14 @@ impl Notes {
         caller: &Caller,
         app: &str,
         version: Option<&Version>,
+        since: Option<Since>,
     ) -> Option<String> {
         // The owner may have changed the rules since the iPhone was asked.
         store.permit(caller, Need::Look).ok()?;
         if store.is_protected(app).unwrap_or(true) {
             return None;
         }
+        let since = since.filter(|&s| history::since(store.dir()) == Some(s));
         let mut known = self.known();
         if !has(&known.seen, caller, app) {
             let connections: HashSet<_> = known.seen.keys().cloned().collect();
@@ -121,7 +126,7 @@ impl Notes {
             let seen = known.seen.entry(caller.connection.clone()).or_default();
             seen.insert(app.into());
         }
-        if known.is_told(store, caller, app) && known.is_noted(app) {
+        if known.is_told(store, caller, app) && known.is_noted(app, since) {
             return None;
         }
         drop(known);
@@ -131,20 +136,25 @@ impl Notes {
         }
         // Another answer may have been faster.
         let mut known = self.known();
-        let (is_told, is_noted) = (known.is_told(store, caller, app), known.is_noted(app));
-        if !is_noted {
-            known.used.insert(app.into(), Instant::now());
+        let (is_told, is_noted) = (
+            known.is_told(store, caller, app),
+            known.is_noted(app, since),
+        );
+        if !is_noted && let Some(since) = since {
+            known.used.insert(app.into(), (since, Instant::now()));
         }
         if !is_told {
             let told = known.told.entry(caller.connection.clone()).or_default();
             told.insert(app.into(), store.now());
         }
         drop(known);
-        if !is_noted {
-            // Also when the agent has them already, because it can still consult them.
-            notes::note_use(store.dir(), &notes, version);
-        } else {
-            notes::note_updated(store.dir(), &notes, version);
+        if let Some(since) = since {
+            if is_noted {
+                notes::note_updated_since(store.dir(), &notes, version, since);
+            } else {
+                // Also when the agent has them already, because it can still consult them.
+                notes::note_use_since(store.dir(), &notes, version, since);
+            }
         }
         (!is_told).then(|| text(app, &notes))
     }
@@ -157,8 +167,12 @@ impl Known {
         told.is_some_and(|at| store.now().saturating_sub(*at) < FORGOTTEN)
     }
 
-    fn is_noted(&self, app: &str) -> bool {
-        self.used.get(app).is_some_and(|at| at.elapsed() < AGAIN)
+    fn is_noted(&self, app: &str, since: Option<Since>) -> bool {
+        since.is_none_or(|since| {
+            self.used
+                .get(app)
+                .is_some_and(|&(last, at)| last == since && at.elapsed() < AGAIN)
+        })
     }
 }
 

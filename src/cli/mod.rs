@@ -1202,7 +1202,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             out,
             ..
         } => {
-            let began = Instant::now();
+            let began = history::begin(&dir);
             let answer = checks::opening(&dir, &app, link.as_deref());
             return finish(&dir, "open", Ok(answer), None, out, began);
         }
@@ -1257,7 +1257,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                 ids: false,
                 part: Part::Summary(language),
             };
-            let began = Instant::now();
+            let began = history::begin(&dir);
             let answer = match find(given).and_then(saved_or) {
                 Ok(address) => ask(&dir, &address, &request).await,
                 Err(e) => Err(e),
@@ -1539,7 +1539,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         } => {
             refuse_terminal(image.as_deref())?;
             let address = saved_or(find(given)?)?;
-            let began = Instant::now();
+            let began = history::begin(&dir);
             let answer = match walk {
                 true => walk_preset(&dir, &address, &name, &values, out.json).await,
                 false => run_preset(&dir, &address, &name, &values, image.is_some()).await,
@@ -1556,7 +1556,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             }
             let before = compare.as_deref().map(read_report).transpose()?;
             let address = saved_or(find(given)?)?;
-            let began = Instant::now();
+            let began = history::begin(&dir);
             let request = Request::Check { json: true };
             let answer = ask(&dir, &address, &request).await.and_then(|mut answer| {
                 // It is empty when nothing was checked.
@@ -1680,7 +1680,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             By::Iphone(address, waits)
         }
     };
-    let began = Instant::now();
+    let began = history::begin(&dir);
     let mut answer = match named {
         Some((name, once_per)) => run_named(&dir, &by, &request, &name, once_per).await,
         None => by.carry_out(&dir, &request, &|| {}).await,
@@ -1740,10 +1740,10 @@ fn finish(
     answer: Result<Answer>,
     image: Option<&Path>,
     out: Out,
-    began: Instant,
+    began: history::Began,
 ) -> Result<ExitCode> {
-    let noting = history::note(dir, kind, answer.as_ref().ok(), began.elapsed());
-    let ended = answer.and_then(|answer| present(&answer, image, out, began));
+    let noting = history::note(dir, kind, answer.as_ref().ok(), began);
+    let ended = answer.and_then(|answer| present(&answer, image, out, began.at));
     noting.finish();
     ended
 }
@@ -2086,10 +2086,11 @@ async fn use_points(
                 screen: None,
             };
             let address = address.for_connection()?;
+            let began = history::begin(dir);
             let answer = ask(dir, &address, &Request::Spot { named }).await?;
             let Some(spot) = answer.spot.clone() else {
                 let out = Out::default();
-                return finish(dir, "point", Ok(answer), None, out, Instant::now());
+                return finish(dir, "point", Ok(answer), None, out, began);
             };
             let app = spot.app.clone();
             Points::change(dir, |points| points.add(&address, place, spot))?;
@@ -2239,7 +2240,7 @@ async fn use_grid(
     action: GridAction,
     find: impl FnOnce() -> Result<Option<Address>>,
 ) -> Result<ExitCode> {
-    let began = Instant::now();
+    let began = history::begin(dir);
     let (made, image, out, kind) = match action {
         GridAction::Screen { image, size, out } => (
             Ok((Request::Screen, size, None)),
@@ -2471,7 +2472,7 @@ async fn use_preset(
             Terminal::of_a_command().say(&Line::PresetHidden.into());
         }
         PresetAction::Check { name } if !preset::is_built_in(&name) => {
-            let began = Instant::now();
+            let began = history::begin(dir);
             let preset = own::Own::load(dir, &name)?;
             let looked = own::look(dir, &saved_or(find()?)?, &preset).await;
             let answer = looked.map(|(answer, steps)| {
@@ -2481,7 +2482,7 @@ async fn use_preset(
             return finish(dir, "preset", answer, None, Out::default(), began);
         }
         PresetAction::Check { name } => {
-            let began = Instant::now();
+            let began = history::begin(dir);
             let preset = preset::load(&name)?;
             let looked = preset::look(dir, &saved_or(find()?)?, &preset).await;
             let answer = looked.map(|(answer, keys)| {

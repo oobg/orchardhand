@@ -490,6 +490,10 @@ async fn check_token(State(store): State<Store>, request: Request, next: Next) -
         connection: id.to_owned(),
         app: connection.name.clone(),
     };
+    // An answer can arrive after the owner has started a new history.
+    if let Some(since) = crate::cli::history::since(store.dir()) {
+        parts.extensions.insert(since);
+    }
     let body = match read_body(body, MAX_BODY).await {
         Ok(body) => body,
         Err(status) => return status.into_response(),

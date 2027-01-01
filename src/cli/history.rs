@@ -9,7 +9,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError, channel},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -141,18 +141,32 @@ pub fn kind(request: &Request) -> &'static str {
     }
 }
 
+/// The history a command started in. Turning it back on starts a new one.
+#[derive(Clone, Copy)]
+pub struct Began {
+    pub at: Instant,
+    history: Option<Since>,
+}
+
+pub fn begin(dir: &Path) -> Began {
+    Began {
+        at: Instant::now(),
+        history: since(dir),
+    }
+}
+
 /// An entry on its way to the disk.
 pub struct Noting(Receiver<io::Result<()>>);
 
-/// Begins to note a command, without holding it up. `took` is until the answer.
-pub fn note(dir: &Path, command: &str, answer: Option<&Answer>, took: Duration) -> Noting {
+/// Begins to note a command, without holding it up.
+pub fn note(dir: &Path, command: &str, answer: Option<&Answer>, began: Began) -> Noting {
     let now = OffsetDateTime::now_utc();
-    let entry = Entry::new(command, answer, took, now);
+    let entry = Entry::new(command, answer, began.at.elapsed(), now);
     let (tell, told) = channel();
     let dir = dir.to_owned();
     // A disk can hang, and then this thread is left behind.
     let thread = std::thread::Builder::new();
-    let _ = thread.spawn(move || tell.send(add(&dir, &entry, now, MAX_SIZE)));
+    let _ = thread.spawn(move || tell.send(add(&dir, &entry, now, MAX_SIZE, began.history)));
     Noting(told)
 }
 
@@ -169,14 +183,19 @@ impl Noting {
     }
 }
 
-fn add(dir: &Path, entry: &Entry, now: OffsetDateTime, max_size: usize) -> io::Result<()> {
-    // Also when nobody can tell.
-    if !is_on(dir) {
+fn add(
+    dir: &Path,
+    entry: &Entry,
+    now: OffsetDateTime,
+    max_size: usize,
+    started: Option<Since>,
+) -> io::Result<()> {
+    if started.is_none() || !is_on(dir) {
         return Ok(());
     }
     let _lock = saved::lock(dir, FILE).map_err(io::Error::other)?;
-    // Someone may have turned it off meanwhile.
-    if !is_on(dir) {
+    // It may have been turned off and on again while the command ran.
+    if started != since(dir) {
         return Ok(());
     }
     let mut line = serde_json::to_vec(entry)?;
@@ -379,6 +398,10 @@ mod tests {
     use super::*;
     use crate::{cli::answer::Why, serve::state::temporary};
 
+    fn add(dir: &Path, entry: &Entry, now: OffsetDateTime, max_size: usize) -> io::Result<()> {
+        super::add(dir, entry, now, max_size, since(dir))
+    }
+
     fn day(n: i64) -> OffsetDateTime {
         OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_000 + n)
     }
@@ -473,6 +496,29 @@ mod tests {
         let other = r#"{"v":2,"at":"2024-10-04T00:00:00Z","command":"tap","outcome":"sent","reason":null,"ms":3}"#;
         fs::write(dir.join(FILE), other).unwrap();
         assert!(numbers(dir, day(0)).is_empty());
+    }
+
+    #[test]
+    fn a_command_counts_only_when_it_started_with_history_on() {
+        let store = temporary();
+        let dir = store.dir();
+        let record = |began| {
+            note(dir, "screen", None, began).0.recv().unwrap().unwrap();
+        };
+        // Older histories have no mark yet. Turning one on again changes nothing.
+        record(begin(dir));
+        let began = begin(dir);
+        switch(dir, true).unwrap();
+        record(began);
+        assert_eq!(list(dir, 10).unwrap().len(), 2);
+
+        switch(dir, false).unwrap();
+        let began = begin(dir);
+        switch(dir, true).unwrap();
+        record(began);
+        assert!(!dir.join(FILE).exists(), "{:?}", list(dir, 1).unwrap());
+        record(begin(dir));
+        assert_eq!(list(dir, 10).unwrap().len(), 1);
     }
 
     #[test]
