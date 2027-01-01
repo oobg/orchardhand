@@ -74,7 +74,7 @@ fn fresh(frame: TapFrame, scene: Scene) -> Option<TapFrame> {
         return None;
     };
     let age = Instant::now().checked_duration_since(came)?;
-    (age < Duration::from_millis(150) && Some(came) >= scene.last_moved()).then_some(frame)
+    (age < PAD_QUIET && Some(came) >= scene.last_moved()).then_some(frame)
 }
 
 /// A process-local comparison for one delivered Calculator map. Never
@@ -92,6 +92,8 @@ pub(super) struct Opening {
     pub stream: Changes,
 }
 
+pub(super) const PAD_QUIET: Duration = Duration::from_millis(150);
+
 impl<C: Connect> Worker<C> {
     // The detector can report still during the last part of a launch.
     // Observe the same decoded app pixels throughout a short quiet period
@@ -101,8 +103,19 @@ impl<C: Connect> Worker<C> {
         settle_by: Instant,
     ) -> Result<Option<Opening>, Reason> {
         let stream = self.device.as_mut().and_then(Device::changes);
-        let mut frame = match self.layout_frame(None) {
-            Ok(frame) => frame,
+        let began = Instant::now();
+        let (mut frame, mut quiet) = match self.layout_frame(None) {
+            Ok(frame) => (frame, Some(began)),
+            Err(VideoSkip::NotStill | VideoSkip::StaleAge) if stream.is_some() => {
+                // Pin the decoder and crop even when the initial sample
+                // cannot start the quiet interval.
+                let frame = self
+                    .device
+                    .as_ref()
+                    .and_then(|device| mark(device.tap_frame()))
+                    .ok_or(Reason::ScreenMoved)?;
+                (frame, None)
+            }
             Err(reason) => {
                 self.skip(CalculatorSkip::Frame(reason));
                 return Ok(None);
@@ -110,10 +123,12 @@ impl<C: Connect> Worker<C> {
         };
         let stream = stream.ok_or(Reason::ScreenMoved)?;
         let mut scene = *stream.borrow();
-        let began = Instant::now();
-        let mut quiet = Some(began);
-        let until = settle_by.min(self.deadline).min(began + APP_KNOWN);
-        while quiet.is_none_or(|first| first.elapsed() < Duration::from_millis(150)) {
+        // A zoom can keep replacing complete pictures for a second.
+        // Budget the final quiet interval separately, still inside launch.
+        let until = settle_by
+            .min(self.deadline)
+            .min(began + PICTURE_CALM + PAD_QUIET);
+        while quiet.is_none_or(|first| first.elapsed() < PAD_QUIET) {
             if Instant::now() >= until {
                 // No coordinates or AX data have been selected.
                 self.skip(CalculatorSkip::Frame(VideoSkip::NotStill));
@@ -132,11 +147,19 @@ impl<C: Connect> Worker<C> {
             let next = match self.layout_frame(None) {
                 Ok(next) => next,
                 Err(
-                    VideoSkip::NotStill
+                    reason @ (VideoSkip::NotStill
                     | VideoSkip::StaleAge
                     | VideoSkip::Decoding
-                    | VideoSkip::NoKeyframe,
+                    | VideoSkip::NoKeyframe),
                 ) => {
+                    // Give only animation the extra time. A stalled decoder
+                    // must still take the ordinary AX path promptly.
+                    if matches!(reason, VideoSkip::Decoding | VideoSkip::NoKeyframe)
+                        && began.elapsed() >= APP_KNOWN
+                    {
+                        self.skip(CalculatorSkip::Frame(reason));
+                        return Ok(None);
+                    }
                     quiet = None;
                     continue;
                 }
@@ -218,7 +241,17 @@ impl<C: Connect> Worker<C> {
 
     pub(super) fn stationary_mark(&mut self) -> Option<FrameMark> {
         let (frame, came) = self.completed_result()?;
-        (came.elapsed() >= Duration::from_millis(150)).then_some(frame)
+        (came.elapsed() >= PAD_QUIET).then_some(frame)
+    }
+
+    // A newer marked picture can replace a stationary one while the
+    // direction or lock reply is in flight. Only a delivered AC that
+    // already proved the quiet interval can carry it forward. Callers
+    // compare the entire mark and keep the original scene and listener.
+    pub(super) fn contact_mark(&mut self) -> Option<FrameMark> {
+        let (frame, came) = self.completed_result()?;
+        let confirmed = self.keypad_contact.as_ref().and_then(|c| c.confirmed);
+        (came.elapsed() >= PAD_QUIET || confirmed.is_some_and(|at| came > at)).then_some(frame)
     }
 
     pub(super) fn result_frame(&mut self) -> Option<FrameMark> {
@@ -250,7 +283,7 @@ impl<C: Connect> Worker<C> {
         {
             return None;
         }
-        if came.elapsed() >= Duration::from_millis(150) && !self.stationary_picture(*came) {
+        if came.elapsed() >= PAD_QUIET && !self.stationary_picture(*came) {
             let (from, through) = device.video_span()?;
             if from > *came || through < *came || through.elapsed() > PICTURE_AFTER {
                 return None;
@@ -384,7 +417,7 @@ fn hash_rows(picture: &Picture, from: f64) -> Option<[u8; 32]> {
     Some(digest.finalize().into())
 }
 
-fn mark(frame: TapFrame) -> Option<FrameMark> {
+pub(super) fn mark(frame: TapFrame) -> Option<FrameMark> {
     mark_from(frame, crate::control::TOP_EDGE)
 }
 

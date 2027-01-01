@@ -303,7 +303,9 @@ impl<C: Connect> Worker<C> {
         // by more than the highlight interval. Wait for the actual picture,
         // never extend the lifetime of a pre-lift frame or dated span.
         let budget = if decoded && display {
-            PICTURE_CALM
+            // A final highlight can end just before the last decode.
+            // Leave room to verify that picture over the full interval.
+            PICTURE_CALM + seen::PAD_QUIET
         } else {
             Duration::from_millis(650)
         };
@@ -331,10 +333,17 @@ impl<C: Connect> Worker<C> {
                 if *old != sample {
                     (*old, *since) = (sample, came);
                 }
-                since.elapsed() >= Duration::from_millis(150)
+                since.elapsed() >= seen::PAD_QUIET
+            } else if flicker {
+                // The next packet can arrive before the next decode.
+                // Identical post-lift pixels can preserve the interval,
+                // but only a fully caught-up picture can finish it.
+                first = first
+                    .filter(|((old, mark), _)| *old == scene && self.result_frame() == Some(*mark));
+                false
             } else {
                 first = None;
-                !flicker && (!decoded || self.result_frame().is_some())
+                !decoded || self.result_frame().is_some()
             };
             if scene.is_still
                 && stable
