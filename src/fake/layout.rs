@@ -5590,11 +5590,21 @@ async fn device567_last_launch_output_before_the_quiet_deadline() {
 async fn device567_confirmed_result_behind_a_key_highlight() {
     use crate::control::iphone::Reel;
     for case in [
-        "restored", "changed", "replaced", "revoked", "late", "toolbar",
+        "restored",
+        "no toolbar",
+        "changed",
+        "replaced",
+        "revoked",
+        "late",
+        "toolbar",
     ] {
         let store = temporary();
         let (phone, control, calls) = setup(store.dir());
         let pad = toolbar_pad(&phone, false, false);
+        let single = matches!(case, "restored" | "no toolbar");
+        if case == "no toolbar" {
+            phone.state().tree.as_mut().unwrap().elements.remove(0);
+        }
         let report = control.taps_with_result(open_sum()).await;
         assert_eq!(report.done.len(), 11);
         let start = Instant::now();
@@ -5648,11 +5658,9 @@ async fn device567_confirmed_result_behind_a_key_highlight() {
             });
         };
         phone.state().actions.clear();
-        let ((how, trace), ()) = tokio::join!(
-            read_result_calls(&phone, &control, &calls, case == "restored"),
-            decode
-        );
-        if case != "restored" {
+        let ((how, trace), ()) =
+            tokio::join!(read_result_calls(&phone, &control, &calls, single), decode);
+        if !single {
             assert_eq!(
                 trace.iter().filter(|c| c.call == "read elements").count(),
                 1,
@@ -5680,4 +5688,69 @@ async fn device567_confirmed_result_behind_a_key_highlight() {
         }
         assert!(store.dir().join("fixed-layout.json").is_file());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device567_delayed_poll_cannot_renew_the_result_budget() {
+    // Wake between the two deadlines, then beyond both with the
+    // restored output already available on the first poll.
+    check_result_fallback(false, 95, 1780, 1735).await;
+    check_result_fallback(false, 215, 1790, 1790).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn device567_unsplit_history_is_not_a_key_highlight() {
+    check_result_fallback(true, 0, 1680, 1585).await;
+}
+
+async fn check_result_fallback(unsplit: bool, delay: u32, publish: u32, fallback: u64) {
+    use crate::control::iphone::Reel;
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    let pad = toolbar_pad(&phone, false, false);
+    if unsplit {
+        let mut state = phone.state();
+        let keys = &mut state.tree.as_mut().unwrap().elements;
+        keys[0].frame.as_mut().unwrap()[1] = 100.; // History, above the display.
+        keys.last_mut().unwrap().frame.as_mut().unwrap()[2] = 429.; // Screen width 428.
+    }
+    assert_eq!(control.taps_with_result(open_sum()).await.done.len(), 11);
+    phone.state().actions.clear();
+    let start = Instant::now();
+    let mut intermediate = (*pad).clone();
+    let (row, col) = if unsplit { (340, 45) } else { (1161, 354) };
+    intermediate.planes[0].row_mut(row)[col] = 127;
+    phone.state().burst = Some(Ok(toolbar_frame(Arc::new(intermediate))));
+    let decode = async {
+        sleep(1400 * MS).await;
+        let marker = Instant::now();
+        let (reel, _) = Reel::quiet_key(marker);
+        {
+            let mut state = phone.state();
+            state.dated_video = Some(start);
+            state.pending_marker = Some(marker);
+            state.reel = Some(Box::new(reel));
+            state.frozen_frame = Some(marker - 160 * MS);
+        }
+        if delay > 0 {
+            tokio::time::sleep_until(start + 1575 * MS).await;
+            tokio::time::advance(delay * MS).await;
+        }
+        tokio::time::sleep_until(start + publish * MS).await;
+        let mut state = phone.state();
+        state.burst = Some(Ok(toolbar_frame(pad)));
+        state.frozen_frame = Some(marker);
+    };
+    let ((_, trace), ()) = tokio::join!(read_result_calls(&phone, &control, &calls, false), decode);
+    assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|c| c.call == "read elements")
+            .map(|c| c.at_ms)
+            .collect::<Vec<_>>(),
+        [fallback],
+        "{trace:?}"
+    );
+    assert!(!trace.iter().any(|c| c.call == "read element identifier"));
 }

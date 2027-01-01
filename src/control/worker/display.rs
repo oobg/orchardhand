@@ -27,6 +27,7 @@ pub(super) struct Display {
     frame: tree::Frame,
     clear: Option<snapshot::Clear>,
     settled: Option<(seen::FrameMark, bool)>,
+    read_before: Option<Instant>,
     view: snapshot::View,
     how: Read,
     began: Instant,
@@ -85,6 +86,7 @@ impl Display {
             frame,
             clear: None,
             settled: None,
+            read_before: None,
             handle: display
                 .handle
                 .as_ref()
@@ -332,6 +334,12 @@ impl<C: Connect> Worker<C> {
             Duration::from_millis(650)
         };
         let mut until = self.deadline.min(Instant::now() + budget);
+        // A late wake consumes the remaining decode allowance. Never
+        // restart it from the time the worker next happens to run.
+        let finish_by = self.deadline.min(until + seen::PAD_QUIET);
+        if decoded && let Ok(Some(display)) = &mut end.display {
+            display.read_before = Some(finish_by);
+        }
         let mut finishing = None;
         let mut first = None;
         loop {
@@ -418,10 +426,10 @@ impl<C: Connect> Worker<C> {
                     && marker.elapsed() >= seen::PAD_QUIET
                     && self.stationary_picture(marker)
                     && self.pending_keypad_output(clear, marker)
-                    && Instant::now() < self.deadline
+                    && Instant::now() < finish_by
                 {
                     finishing = Some((marker, scene));
-                    until = self.deadline.min(Instant::now() + seen::PAD_QUIET);
+                    until = finish_by;
                     continue;
                 }
                 if display {
@@ -545,6 +553,11 @@ impl<C: Connect> Worker<C> {
         };
         let limit = Duration::from_millis(500);
         let began = Instant::now();
+        // The last video check can itself wait for a decoder output.
+        if display.read_before.is_some_and(|until| began >= until) {
+            self.skip(CalculatorSkip::Moving(DisplayWhy::Expired));
+            return Ok(None);
+        }
         let answer = tokio::select! {
             biased;
             () = over(self.turn.clone(), self.closing.clone()) => return Err(Unread::Refused(Reason::Interrupted)),
