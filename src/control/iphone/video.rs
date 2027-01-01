@@ -159,7 +159,7 @@ impl Reel {
                     && let Some(reason) =
                         report
                             .sent
-                            .missing_since(old, received, &mut self.octet_basis)
+                            .mismatch_since(old, received, &mut self.octet_basis)
                 {
                     self.frame = None;
                     // Keep the high-water mark, but never release a queued
@@ -568,15 +568,16 @@ enum OctetBasis {
 }
 
 impl RtpCounts {
-    fn missing_since(
+    fn mismatch_since(
         self,
         before: Self,
         received: Received,
         basis: &mut Option<OctetBasis>,
     ) -> Option<VideoSkip> {
-        // A late packet from before the report can mask a missing tail
-        // in the packet count. Both counters wrap independently.
-        if self.packets.wrapping_sub(before.packets) > received.packets {
+        // A late packet can put the receiver ahead of the sender or mask
+        // a missing tail. Require both deltas to match independently, even
+        // across counter wrap, before learning the octet convention.
+        if self.packets.wrapping_sub(before.packets) != received.packets {
             return Some(VideoSkip::RtcpPackets);
         }
         // RFC 3550 counts payload only. iOS 27 counts the whole datagram.
@@ -1440,6 +1441,42 @@ mod tests {
             assert_eq!(phone.reel.skip, None);
             assert_eq!(decoded, 5);
             last
+        }
+
+        // Decode the last IDR before its report so a mismatch has to
+        // revoke a picture already visible to the worker.
+        pub(crate) async fn launch_report(
+            header: u32,
+            packets: u32,
+        ) -> (crate::control::TapFrame, Option<VideoSkip>) {
+            let (mut phone, _) = Phone::new();
+            let current = phone.reel.for_taps();
+            phone.now -= Duration::from_secs(2);
+            for second in 0..2 {
+                phone.time = second * 24_000;
+                let bytes = phone.marked_key() + 5 * header;
+                phone.reel.sender_report_at(
+                    second,
+                    (second + 1) * 5,
+                    (second + 1) * bytes,
+                    phone.now,
+                );
+                phone.now += Duration::from_secs(1);
+            }
+            phone.time = 48_000;
+            let bytes = phone.marked_key() + 5 * header;
+            assert_eq!(phone.reel.received.packets, 5);
+            let frame = phone.decoded(&current).await;
+            assert_eq!(phone.reel.launch_frame_start(), Some(phone.now));
+            phone
+                .reel
+                .sender_report_at(2, packets, 3 * bytes, phone.now);
+            let skip = phone.reel.skip;
+            let expected = skip.is_none().then_some(phone.now);
+            assert_eq!(phone.reel.launch_frame_start(), expected);
+            assert_eq!(phone.reel.stationary(), expected);
+            assert_eq!(current.borrow().is_some(), skip.is_none());
+            (frame, skip)
         }
 
         // Feed the same packet parser used for the phone to the keypad tests.

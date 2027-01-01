@@ -4241,3 +4241,71 @@ async fn late_permission_frame(case: &'static str) {
         }
     }
 }
+
+#[tokio::test]
+async fn device562_launch_requires_exact_rtcp_packet_counts() {
+    use crate::control::{VideoSkip, iphone::Reel};
+
+    for header in [0, 12] {
+        for packets in [14, 15, 16] {
+            // Five packets per second, reported as 5, 10, then 14/15/16.
+            // The octet total is always exact in the selected convention.
+            let (picture, skip) = Reel::launch_report(header, packets).await;
+            tokio::time::pause();
+            let store = temporary();
+            let (phone, control, calls) = setup(store.dir());
+            dual_trait_pad(&phone);
+            phone.state().burst = Some(Ok(picture));
+            let device = phone.clone();
+            let once = std::sync::Once::new();
+            let control = control.asking_first(move || {
+                if device.state().front == Front::App(CALCULATOR.into()) {
+                    once.call_once(|| {
+                        device.state().frozen_frame = Some(Instant::now());
+                        let device = device.clone();
+                        tokio::spawn(async move {
+                            sleep(470 * MS).await;
+                            let came = Instant::now();
+                            if let Some(reason) = skip {
+                                device.state().burst = Some(Err(reason));
+                                return;
+                            }
+                            device.state().pending_marker = Some(came);
+                            sleep(80 * MS).await;
+                            let mut state = device.state();
+                            state.frozen_frame = Some(came);
+                            state.pulsing = true;
+                        });
+                    });
+                }
+                Ok(())
+            });
+            let began = Instant::now();
+            let report = control.taps_with_result(open_sum()).await;
+            let trace = calls.since(began);
+            let first = trace.iter().find(|c| c.call == "touch").map(|c| c.at_ms);
+            let downs = phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down "))
+                .count();
+            let saved = store.dir().join("fixed-layout.json").is_file();
+            eprintln!(
+                "header={header} packets={packets} {skip:?} {first:?} downs={downs} saved={saved}"
+            );
+            if packets == 15 {
+                assert_eq!((skip, first, downs, saved), (None, Some(3110), 10, true));
+                assert_eq!(report.done.len(), 11);
+            } else {
+                assert_eq!(
+                    (skip, first, downs, saved),
+                    (Some(VideoSkip::RtcpPackets), None, 0, false),
+                    "header={header} packets={packets}"
+                );
+                assert!(report.stopped.is_some());
+                assert_eq!(calls.skips().video_skip, skip);
+            }
+            tokio::time::resume();
+        }
+    }
+}
