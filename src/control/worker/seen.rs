@@ -101,7 +101,7 @@ pub(super) struct Opening {
     pub stream: Changes,
 }
 
-pub(super) const PAD_QUIET: Duration = Duration::from_millis(150);
+pub(super) const PAD_QUIET: Duration = crate::control::PAD_QUIET;
 
 impl<C: Connect> Worker<C> {
     // The detector can report still during the last part of a launch.

@@ -52,6 +52,27 @@ fn kind_of(byte: u8) -> u8 {
     (byte >> 1) & 0x3f
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Marker {
+    began: Instant,
+    covered: Option<Instant>,
+}
+
+impl Marker {
+    pub(crate) fn proves(self, came: Instant) -> bool {
+        let now = Instant::now();
+        let Some(age) = now.checked_duration_since(came) else {
+            return false;
+        };
+        self.began == came
+            && age < super::STREAM_TIMEOUT
+            && (age < crate::control::PAD_QUIET
+                || self
+                    .covered
+                    .is_some_and(|at| at >= came && at <= now && now - at < CONFIRMED))
+    }
+}
+
 pub struct Reel {
     film: Film,
     decoder: Option<decode::Decode>,
@@ -74,6 +95,11 @@ pub struct Reel {
     pub(super) last_rtp: Option<Instant>,
     /// Sender totals and distinct RTP datagrams since that report.
     reported: Option<RtpCounts>,
+    // A counter mismatch or media timeout can reset the baseline without
+    // changing the sender. Neither makes an old sender time new again.
+    latest_ntp: Option<u64>,
+    // Time of the last matching SR covering the current marker.
+    covered: Option<Instant>,
     received: Received,
     octet_basis: Option<OctetBasis>,
     /// Frames before the next key frame cannot be shown.
@@ -103,6 +129,8 @@ impl Reel {
             skip: Some(VideoSkip::NoPackets),
             last_rtp: None,
             reported: None,
+            latest_ntp: None,
+            covered: None,
             received: Received::default(),
             octet_basis: None,
             is_broken: true,
@@ -146,29 +174,56 @@ impl Reel {
             .filter(|came| came.elapsed() < super::STREAM_TIMEOUT)
     }
 
+    pub(crate) fn marker(&self) -> Option<Marker> {
+        Some(Marker {
+            began: self.stationary()?,
+            covered: self.covered,
+        })
+    }
+
     /// Take a packet. Gives what to send back, a request for a key frame, but only when
     /// it `may_ask`. A tap never asks for one while waiting for feedback.
     pub fn take(&mut self, datagram: &[u8], now: Instant, may_ask: bool) -> Option<Vec<u8>> {
         if is_rtcp(datagram) {
+            if datagram.get(1) != Some(&SENDER_REPORT) {
+                return None;
+            }
+            self.covered = None;
             let report = Report::parse(datagram)?;
             if self.sender == Some(report.sender) {
+                let advances = self
+                    .latest_ntp
+                    .is_none_or(|last| report.time.wrapping_sub(last).cast_signed() > 0);
+                if advances {
+                    self.latest_ntp = Some(report.time);
+                    self.clock.compare(report, now);
+                } else {
+                    self.clock = Clock::default();
+                }
                 // A missing tail has no later RTP sequence number to expose
                 // the gap. Compare the same interval at both ends instead.
                 let received = std::mem::take(&mut self.received);
-                if let Some(old) = self.reported.replace(report.sent)
-                    && let Some(reason) =
-                        report
-                            .sent
-                            .mismatch_since(old, received, &mut self.octet_basis)
-                {
+                let prior = self.reported.replace(report.sent);
+                let mismatch = prior.and_then(|old| {
+                    report
+                        .sent
+                        .mismatch_since(old, received, &mut self.octet_basis)
+                });
+                if let Some(reason) = mismatch {
                     self.frame = None;
                     // Keep the high-water mark, but never release a queued
                     // key from the disputed interval after this report.
                     self.order.discard_pending();
                     self.breaks();
                     self.skip = Some(reason);
+                } else if prior.is_some()
+                    && advances
+                    && self.octet_basis.is_some()
+                    && self.stationary().is_some()
+                {
+                    // Zero deltas may confirm silence but cannot establish a byte convention.
+                    self.covered = Some(now);
                 }
-                self.clock.compare(report, now);
                 if self.clock.span.is_zero() {
                     self.dated = None;
                 }
@@ -213,11 +268,13 @@ impl Reel {
         } else {
             i64::from(packet.sequence_number)
         };
+        self.covered = None;
         if !padding {
             self.last_rtp = Some(now);
         }
         let new_sender = self.sender.replace(packet.ssrc) != Some(packet.ssrc);
         if new_sender {
+            self.latest_ntp = None;
             self.octet_basis = None;
         }
         if new_sender || expired {
@@ -374,6 +431,7 @@ impl Reel {
     }
 
     fn breaks(&mut self) {
+        self.covered = None;
         self.dated = None;
         if !self.is_broken {
             self.asked = None;
@@ -596,12 +654,45 @@ impl RtpCounts {
     }
 }
 
-impl Report {
-    fn parse(datagram: &[u8]) -> Option<Self> {
-        let ([_, kind, ..], rest) = datagram.split_first_chunk::<4>()?;
-        if *kind != SENDER_REPORT {
+// RFC 3550 §§6.1, 6.4.1. Length counts 32-bit words minus one in
+// this member, including padding, not the entire compound datagram.
+fn rtcp_member(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let &[flags, kind, hi, lo] = bytes.first_chunk()?;
+    if flags >> 6 != 2 || !(192..=223).contains(&kind) {
+        return None;
+    }
+    let len = 4 * (1 + usize::from(u16::from_be_bytes([hi, lo])));
+    let (mut packet, rest) = bytes.split_at_checked(len)?;
+    if flags & 0x20 != 0 {
+        let pad = usize::from(*packet.last()?);
+        if !rest.is_empty() || pad == 0 || !pad.is_multiple_of(4) || pad > len - 4 {
             return None;
         }
+        packet = &packet[..len - pad];
+    }
+    // ReplayKit negotiates no profile-specific report extensions.
+    let blocks = usize::from(flags & 31) * 24;
+    match kind {
+        SENDER_REPORT if packet.len() != 28 + blocks => None,
+        201 if packet.len() != 8 + blocks => None,
+        _ => Some((packet, rest)),
+    }
+}
+
+impl Report {
+    fn parse(datagram: &[u8]) -> Option<Self> {
+        let (sr, mut tail) = rtcp_member(datagram)?;
+        if sr[1] != SENDER_REPORT {
+            return None;
+        }
+        while !tail.is_empty() {
+            let (member, rest) = rtcp_member(tail)?;
+            if member[1] == SENDER_REPORT {
+                return None;
+            }
+            tail = rest;
+        }
+        let rest = &sr[4..];
         let (sender, rest) = rest.split_first_chunk()?;
         let (time, rest) = rest.split_first_chunk()?;
         let (timestamp, rest) = rest.split_first_chunk()?;
@@ -1173,7 +1264,11 @@ mod tests {
             ] {
                 self.sends(unit);
             }
-            for i in 0..frames {
+            self.pictures(0..frames);
+        }
+
+        fn pictures(&mut self, frames: std::ops::Range<usize>) {
+            for i in frames {
                 if i != 0 {
                     self.next_frame();
                 }
@@ -1207,6 +1302,66 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .clone()
+        }
+    }
+
+    impl Reel {
+        // A single IDR followed by a launch animation. Keep the decoder
+        // running between bursts, well below the actual queue limit.
+        pub(crate) async fn stopped_animation() -> Duration {
+            use crate::control::TapFrame;
+            let (mut phone, _) = Phone::new();
+            let current = phone.reel.for_taps();
+            phone.now -= Duration::from_micros(556 * 16_667);
+            phone.animation(1);
+            let mut frames = current.borrow().clone().unwrap();
+            let mut through = 1;
+            let mut bytes = 0;
+            for second in 0..=9 {
+                let end = 17 + second * 60;
+                phone.pictures(through..end);
+                through = end;
+                let previous = phone.now - Duration::from_micros(16_667);
+                let ready = frames
+                    .wait_for(|v| matches!(v, TapFrame::Current { came, .. } if *came >= previous));
+                drop(
+                    tokio::time::timeout(Duration::from_secs(3), ready)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                );
+                bytes += phone.reel.received.payload_bytes;
+                let at = phone.now + Duration::from_millis(46);
+                phone
+                    .reel
+                    .sender_report_at(second as u32, through as u32 + 3, bytes, at);
+            }
+            assert_eq!(phone.reel.skip, None);
+            assert_eq!(phone.asked, 0);
+            tokio::time::sleep(Duration::from_millis(446)).await;
+            let TapFrame::Current { came, .. } = &*frames.borrow() else {
+                panic!()
+            };
+            let marker = phone.reel.stationary().unwrap();
+            assert_eq!(Some(marker), phone.reel.last_rtp);
+            marker - *came
+        }
+
+        pub(crate) fn quiet_key(came: Instant) -> (Self, u32) {
+            let (mut phone, film) = Phone::new();
+            let _viewer = film.watch();
+            phone.now = came - Duration::from_secs(1);
+            phone.marked_key();
+            phone
+                .reel
+                .sender_report_at(8, 1659, 10000, came - Duration::from_millis(954));
+            phone.now = came;
+            phone.time = phone.time.wrapping_add(24_000);
+            let bytes = 10000 + phone.marked_key() + 5 * 12;
+            phone
+                .reel
+                .sender_report_at(9, 1664, bytes, came + Duration::from_millis(46));
+            (phone.reel, bytes)
         }
     }
 
@@ -1545,6 +1700,10 @@ mod tests {
         }
 
         fn sender_report_at(&mut self, second: u32, packets: u32, bytes: u32, now: Instant) {
+            self.take(&Self::sr(second, packets, bytes), now, false);
+        }
+
+        fn sr(second: u32, packets: u32, bytes: u32) -> Vec<u8> {
             let of = report(second * 1000, 24);
             let mut packet = vec![0x80, SENDER_REPORT, 0, 6];
             packet.extend(of.sender.to_be_bytes());
@@ -1552,8 +1711,183 @@ mod tests {
             packet.extend(of.timestamp.to_be_bytes());
             packet.extend(packets.to_be_bytes());
             packet.extend(bytes.to_be_bytes());
-            self.take(&packet, now, false);
+            packet
         }
+
+        pub(crate) fn disputed_key(came: Instant, header: u32, case: &str) -> Self {
+            let (mut phone, _) = Phone::new();
+            let _current = phone.reel.for_taps();
+            phone.disputed_key(came, header, case);
+            // Release the blocking decoder before advancing the fake clock.
+            phone.reel.decoder = None;
+            phone.reel
+        }
+    }
+
+    impl Phone {
+        fn disputed_key(&mut self, came: Instant, header: u32, case: &str) -> u32 {
+            self.now = came - Duration::from_secs(2);
+            let bytes = self.marked_key() + 5 * header;
+            self.reel.sender_report_at(8, 5, bytes, self.now);
+            let mut last = Reel::sr(9, 10, 2 * bytes);
+            if case == "truncated" {
+                last[3] = 8; // declares 36 bytes but contains only 28
+            } else {
+                self.next_frame();
+                self.now = came - Duration::from_secs(1);
+                self.marked_key();
+                self.reel.sender_report_at(9, 10, 2 * bytes, self.now);
+                if case == "backwards" {
+                    self.reel.sender_report_at(10, 10, 2 * bytes, self.now);
+                }
+                // A late report breaks the chain and rebases the counts.
+                self.reel.sender_report_at(8, 5, bytes, self.now);
+                self.reel.assert_rtcp_skip(VideoSkip::RtcpPackets);
+            }
+            self.next_frame();
+            self.now = came;
+            self.marked_key();
+            assert_eq!(self.reel.received.packets, 5);
+            self.reel
+                .take(&last, came + Duration::from_millis(46), false);
+            assert_eq!(self.reel.stationary(), Some(came));
+            2 * bytes
+        }
+    }
+
+    #[tokio::test]
+    async fn device564_disputed_report_cannot_confirm_a_decoded_key() {
+        use crate::control::TapFrame;
+        for header in [0, 12] {
+            for case in ["duplicate", "backwards", "truncated"] {
+                let (mut phone, _) = Phone::new();
+                let current = phone.reel.for_taps();
+                let total =
+                    phone.disputed_key(Instant::now() - Duration::from_millis(462), header, case);
+                let TapFrame::Current { came, .. } = phone.decoded(&current).await else {
+                    panic!()
+                };
+                assert!(
+                    !phone.reel.marker().unwrap().proves(came),
+                    "{header} {case}"
+                );
+                phone.reel.sender_report(11, 10, total);
+                assert!(phone.reel.marker().unwrap().proves(came));
+            }
+        }
+    }
+
+    #[test]
+    fn device564_rtcp_lengths_are_per_member() {
+        let sr = Reel::sr(9, 10, 200);
+        let mut blocks = sr.clone();
+        blocks[0] |= 1;
+        blocks[3] = 12;
+        blocks.extend([0; 24]);
+        let rr = [0x80, 201, 0, 1, 0, 0, 0, 5];
+        let sdes = [0x81, 202, 0, 2, 0, 0, 0, 5, 1, 1, b'x', 0];
+        let compound = [&blocks[..], &rr, &sdes].concat();
+        let parsed = Report::parse(&compound).unwrap();
+        assert_eq!((parsed.sent.packets, parsed.sent.octets), (10, 200));
+        assert!(Report::parse(&compound[..compound.len() - 1]).is_none());
+        assert!(Report::parse(&[&sr[..], &sr].concat()).is_none());
+
+        let mut padded = sr.clone();
+        padded[0] |= 0x20;
+        padded[3] = 7;
+        padded.extend([0, 0, 0, 4]);
+        assert!(Report::parse(&padded).is_some());
+        assert!(Report::parse(&[&padded[..], &rr].concat()).is_none());
+        for pad in [0, 1, 8, 32, 255] {
+            *padded.last_mut().unwrap() = pad;
+            assert!(Report::parse(&padded).is_none());
+        }
+        for (flags, words) in [(0x40, 6), (0x81, 6), (0x80, 5), (0x80, 8)] {
+            let mut bad = sr.clone();
+            bad[0] = flags;
+            bad[3] = words;
+            assert!(Report::parse(&bad).is_none());
+            // A report cannot claim the next RR as part of its own body.
+            bad.extend(rr);
+            assert!(Report::parse(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn device564_a_timeout_does_not_rewind_the_sender_clock() {
+        let (mut phone, film) = Phone::new();
+        let _viewer = film.watch();
+        phone.now -= super::super::STREAM_TIMEOUT + Duration::from_secs(2);
+        phone.marked_key();
+        phone.reel.sender_report_at(10, 10, 200, phone.now);
+        phone.now += super::super::STREAM_TIMEOUT;
+        phone.time = 0;
+        phone.marked_key();
+        phone.reel.sender_report_at(8, 5, 100, phone.now);
+        phone.next_frame();
+        let bytes = 100 + phone.marked_key();
+        let came = phone.now;
+        phone.reel.sender_report(9, 10, bytes);
+        assert!(!phone.reel.marker().unwrap().proves(came));
+        phone.reel.sender_report(10, 10, bytes);
+        assert!(!phone.reel.marker().unwrap().proves(came));
+        phone.reel.sender_report(11, 10, bytes);
+        assert!(phone.reel.marker().unwrap().proves(came));
+        let mut short = Reel::sr(12, 10, bytes);
+        short[3] = 8;
+        phone.reel.take(&short, Instant::now(), false);
+        assert!(!phone.reel.marker().unwrap().proves(came));
+        phone.reel.sender_report(12, 10, bytes);
+        assert!(phone.reel.marker().unwrap().proves(came));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn device564_reports_cover_only_the_last_received_picture() {
+        let came = Instant::now();
+        let (mut reel, bytes) = Reel::quiet_key(came);
+        let original = reel.marker().unwrap();
+        tokio::time::sleep(Duration::from_millis(462)).await;
+        assert!(original.proves(came));
+        assert!(!original.proves(came - Duration::from_millis(16)));
+        // An unrelated SSRC cannot corroborate our video or consume its totals.
+        let mut foreign = vec![0x80, SENDER_REPORT, 0, 6];
+        foreign.extend(6u32.to_be_bytes());
+        let next = report(10000, 24);
+        foreign.extend(next.time.to_be_bytes());
+        foreign.extend(next.timestamp.to_be_bytes());
+        foreign.extend(1664u32.to_be_bytes());
+        foreign.extend(bytes.to_be_bytes());
+        reel.take(&foreign, Instant::now(), false);
+        assert!(!reel.marker().unwrap().proves(came));
+        for second in 1..=9 {
+            tokio::time::sleep_until(came + Duration::from_millis(46 + second * 1000)).await;
+            reel.sender_report(9 + second as u32, 1664, bytes);
+            assert_eq!(reel.last_rtp, Some(came));
+            assert!(reel.marker().unwrap().proves(came));
+            if second >= 5 {
+                assert!(!original.proves(came));
+            }
+        }
+        let last = reel.marker().unwrap();
+        tokio::time::sleep_until(came + super::super::STREAM_TIMEOUT).await;
+        assert!(!last.proves(came));
+        assert!(reel.marker().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn device564_a_new_marker_needs_its_own_report() {
+        let (mut phone, film) = Phone::new();
+        let _viewer = film.watch();
+        phone.marked_key();
+        phone.reel.sender_report(1, 5, 1000);
+        phone.next_frame();
+        let bytes = 1000 + phone.marked_key();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        phone.reel.sender_report(2, 10, bytes);
+        assert!(phone.reel.marker().unwrap().proves(phone.now));
+        phone.next_frame();
+        phone.marked_key();
+        assert!(!phone.reel.marker().unwrap().proves(phone.now));
     }
 
     #[tokio::test]

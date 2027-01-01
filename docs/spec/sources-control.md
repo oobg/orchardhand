@@ -600,6 +600,24 @@ The worker requires the exact marked time, decoder generation, app pixels, scene
 monitored view. A wait during permission also requires fresh direction and foreground replies
 before contact. This path never requests a key frame or retries a tap.
 
+When ReplayKit stops sending RTP on a still screen, HEVC can hold one last picture
+even with an empty input queue. Between packets the worker advances a separate decoder
+from the last key frame. Its compressed data and index share an 8 MiB limit, independent
+of the 320-picture input queue. After 100 ms of silence it drains only that decoder.
+Only the actual final picture in display order can match the last marker. The live
+decoder keeps its references for the next redraw.
+
+For launch, result delivery and All Clear, retaining an iPhone picture at 150 ms or
+older requires a matching sender report covering that marker. The same sender must
+advance NTP and match both counts under an established byte convention. A count
+mismatch or media timeout preserves the highest NTP time seen for that sender.
+The sender report must fit its own declared length, including report blocks and
+padding. Each following RTCP packet has its own boundary. Reports with unchanged
+counts can maintain this evidence for a still display. A new packet revokes
+coverage, and five seconds without fresh confirmation expires it. The ten-second limit
+still starts at the first packet of the picture. Neither a report nor a completed
+decode changes that time or supersedes an input, listener event or changed scene.
+
 On iPhone, these checks bind the learned points to the same display without querying AX for the
 logical bounds. This assumes the point scale stays fixed at the same video size and direction.
 A device offering separate live bounds must still report the learned size in points. Losing that

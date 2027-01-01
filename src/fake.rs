@@ -1094,14 +1094,13 @@ impl Device for Fake {
     #[cfg(test)]
     fn stationary_frame(&self, came: tokio::time::Instant) -> bool {
         let state = self.state();
+        if let Some(reel) = &state.reel {
+            return !state.without_changes && reel.marker().is_some_and(|m| m.proves(came));
+        }
         if state.pulsing {
             return !state.without_changes && state.frozen_frame == Some(came);
         }
         state.stationary
-            && state
-                .reel
-                .as_ref()
-                .is_none_or(|reel| reel.stationary() == Some(came))
             && !state.without_changes
             && state.frozen_frame.is_none()
             && state

@@ -1578,8 +1578,7 @@ impl Device for IPhone {
             let seen = *stream.reception.borrow();
             stream.is_live()
                 && !self.film.is_paused()
-                && seen.marked == Some(came)
-                && came.elapsed() < STREAM_TIMEOUT
+                && seen.marked.is_some_and(|marker| marker.proves(came))
         })
     }
 
@@ -1763,7 +1762,7 @@ struct Reception {
     skip: Option<super::VideoSkip>,
     // Grace from opening the stream, renewed only by actual video RTP.
     video_packet: Instant,
-    marked: Option<Instant>,
+    marked: Option<video::Marker>,
     launch_frame_start: Option<Instant>,
     video: Option<(Instant, Instant)>,
     dated: Option<(Instant, Instant)>,
@@ -1849,7 +1848,7 @@ impl LiveStream {
                     reception.video_packet = last;
                 }
                 reception.skip = reel.skip;
-                reception.marked = reel.stationary();
+                reception.marked = reel.marker();
                 reception.launch_frame_start = reel.launch_frame_start();
                 reception.video = motion.video_span;
                 reception.dated = reel.dated;
