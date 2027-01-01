@@ -41,6 +41,20 @@ impl Clear {
         self.keypad.matches(frame) && self.toolbar.as_ref().is_none_or(|band| band.matches(frame))
     }
 
+    // Only a keypad redraw can outlast the normal settling window. A
+    // toolbar change, an unsplit toolbar or a different decoder cannot
+    // buy time even if the last output would restore the original pixels.
+    pub(super) fn pending_keypad(&self, frame: crate::control::TapFrame) -> bool {
+        self.keypad.region.top >= crate::control::TOP_EDGE
+            && self
+                .toolbar
+                .as_ref()
+                .is_none_or(|guard| guard.matches(&frame))
+            && seen::mark_region(frame, self.keypad.region).is_some_and(|mark| {
+                mark.same_source(self.keypad.pixels) && mark != self.keypad.pixels
+            })
+    }
+
     // Compare every control against the original scan, including buttons
     // above AC. A new button can appear below the original controls,
     // so the post-lift mark must extend to the bottom of the picture.

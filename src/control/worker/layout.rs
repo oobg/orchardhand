@@ -863,15 +863,17 @@ impl<C: Connect> Worker<C> {
         if opening.is_some() && cache.known.is_none() {
             return Err(Reason::Interrupted);
         }
-        // A marker can finish decoding during the first direct query.
-        // Bound that query too. An ordinary AX reconciliation with no
-        // marker or decoder wait retains its own foreground timeout.
+        // A stale output may acquire a marker during the first query.
+        // Budget both from launch. Ordinary AX, including a fully retained
+        // fallback with no decoder wait, keeps its own foreground timeout.
         if let Some(opening) = &opening
-            && self
+            && opening.retained.is_none()
+            && (self
                 .device
                 .as_ref()
                 .and_then(Device::launch_frame_start)
                 .is_some()
+                || self.layout_frame(None) != Ok(opening.frame))
         {
             self.confirm_launch(expect, opening.settle_by).await?;
         } else {
@@ -918,6 +920,17 @@ impl<C: Connect> Worker<C> {
         use crate::control::TapFrame;
         let frame = opening.frame;
         let video = &Some((opening.scene, opening.stream.clone()));
+        if let Some(came) = opening.retained {
+            // The ordinary AX path already checks direction and foreground
+            // after permission. The retained picture can only veto it.
+            // No decoder wait or newer picture is allowed on this path.
+            self.check_prepared_view()?;
+            self.check_retained(frame, came)?;
+            if !self.same_video(None, video) {
+                return Err(Reason::ScreenMoved);
+            }
+            return Ok(false);
+        }
         let deadline = self.deadline.min(opening.settle_by);
         let mut until = deadline.min(Instant::now() + seen::PAD_QUIET);
         let mut draining = None;
@@ -1280,11 +1293,27 @@ impl<C: Connect> Worker<C> {
             })
     }
 
+    pub(super) fn check_retained(
+        &mut self,
+        frame: seen::FrameMark,
+        came: Instant,
+    ) -> Result<(), Reason> {
+        if self.completed_result() != Some((frame, came))
+            || self.device.as_ref().and_then(Device::launch_frame_start) != Some(came)
+        {
+            return Err(Reason::ScreenMoved);
+        }
+        Ok(())
+    }
+
     pub(super) fn check_layout(&mut self) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
         if let Some(opening) = &cache.learning {
             let frame = cache.known.as_ref().ok_or(Reason::Interrupted)?.frame;
             let video = Some((opening.scene, opening.stream.clone()));
+            if let Some(came) = opening.retained {
+                self.check_retained(frame, came)?;
+            }
             if !self.same_video(None, &video) || self.calculator_frame() != Some(frame) {
                 return Err(Reason::ScreenMoved);
             }

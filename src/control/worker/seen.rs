@@ -95,9 +95,18 @@ pub(super) struct FrameMark {
     pub(super) geometry: [usize; 6],
 }
 
+impl FrameMark {
+    pub(super) fn same_source(self, other: Self) -> bool {
+        self.generation == other.generation && self.geometry == other.geometry
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Opening {
     pub settle_by: Instant,
+    // Only for the ordinary AX fallback. This exact picture must already
+    // have been quiet at the sender before the opening window closed.
+    pub retained: Option<Instant>,
     pub frame: FrameMark,
     pub scene: Scene,
     pub stream: Changes,
@@ -139,9 +148,26 @@ impl<C: Connect> Worker<C> {
         // Neither a stalled decoder nor a redraw extends the launch itself.
         let deadline = settle_by.min(self.deadline);
         let mut until = deadline.min(began + PICTURE_CALM + PAD_QUIET);
+        let mut retained = None;
         while quiet.is_none_or(|first| first.elapsed() < PAD_QUIET) {
+            // A queued picture can reach us with less than 150 ms left.
+            // Record a fully decoded, sender-confirmed final picture while
+            // the window is open. A duplicate poll alone proves nothing.
+            if quiet.is_some_and(|since| since + PAD_QUIET > until)
+                && retained.is_none()
+                && let Some((mark, came)) = self.completed_result()
+                && frame == mark
+                && came.elapsed() >= PAD_QUIET
+                && self.device.as_ref().and_then(Device::launch_frame_start) == Some(came)
+                && Instant::now() < until
+            {
+                retained = Some(came);
+            }
             if Instant::now() >= until {
-                // No coordinates or AX data have been selected.
+                if let Some(came) = retained {
+                    self.check_retained(frame, came)?;
+                    break;
+                }
                 self.skip(CalculatorSkip::Frame(VideoSkip::NotStill));
                 return Ok(None);
             }
@@ -155,6 +181,13 @@ impl<C: Connect> Worker<C> {
                 .filter(|live| stream.same_channel(live) && live.has_changed().is_ok())
                 .ok_or(Reason::ScreenMoved)?;
             let now = *live.borrow();
+            if let Some(came) = retained {
+                self.check_retained(frame, came)?;
+                if scene != now {
+                    return Err(Reason::ScreenMoved);
+                }
+                continue;
+            }
             let next = match self.layout_frame(None) {
                 Ok(next) => next,
                 Err(
@@ -176,7 +209,7 @@ impl<C: Connect> Worker<C> {
                 }
                 Err(_) => return Err(Reason::ScreenMoved),
             };
-            if next.generation != frame.generation || next.geometry != frame.geometry {
+            if !next.same_source(frame) {
                 return Err(Reason::ScreenMoved);
             }
             if scene != now || frame != next {
@@ -190,6 +223,7 @@ impl<C: Connect> Worker<C> {
         }
         Ok(Some(Opening {
             settle_by: deadline,
+            retained,
             frame,
             scene,
             stream,
