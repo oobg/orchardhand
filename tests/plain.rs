@@ -4,6 +4,9 @@ mod common;
 
 use std::time::Duration;
 
+use orchardhand::cli::saved::write_private;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
 use common::{APP, Fake, Folder, keep, ohand, run, text};
 
 /// Whether something on a line stands in a column.
@@ -16,7 +19,17 @@ async fn plain_output_has_no_columns() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, Duration::from_secs(600)).await;
     run(&folder, &["alias", "add", "diary", APP]).await;
-    run(&folder, &["screen", "--image", "-"]).await;
+    // A command can finish before its history entry reaches the disk.
+    let at = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+    let entry = serde_json::json!({
+        "v": 1, "at": at.format(&Rfc3339).unwrap(), "command": "screen",
+        "outcome": "ok", "reason": null, "ms": 1,
+    });
+    write_private(
+        &folder.0.join("history.jsonl"),
+        format!("{entry}\n").as_bytes(),
+    )
+    .unwrap();
     for args in [
         &["alias", "list"][..],
         &["preset", "list"],
