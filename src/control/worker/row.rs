@@ -308,7 +308,9 @@ impl<C: Connect> Worker<C> {
             };
             // An ordinary AX scan without a layout proof must recheck
             // direction and foreground after permission, before first down.
-            self.verify_launch |= frame.is_none();
+            self.verify_launch |= frame
+                .as_ref()
+                .is_none_or(|opening| opening.retained.is_some());
             frame
         } else {
             None

@@ -5320,6 +5320,9 @@ async fn device566_launch_drains_a_confirmed_backlog() {
         ("late", 2752, 56),
         ("late", 2788, 57),
         ("late", 2800, 57),
+        // A stale decode with its marker first reported during the
+        // foreground check must still stop at the same deadline.
+        ("late marker", 2800, 57),
         // Output at 5046: a wait would also require fresh direction
         // and foreground answers before the original deadline.
         ("late", 2720, 56),
@@ -5346,7 +5349,7 @@ async fn device566_launch_drains_a_confirmed_backlog() {
                         let mut state = device.state();
                         state.pace.as_mut().unwrap().front = front * MS;
                         state.reel = Some(Box::new(reel));
-                        if case != "no report" {
+                        if !matches!(case, "no report" | "late marker") {
                             state.pending_marker = Some(marker);
                         }
                         state.frozen_frame = Some(marker - lag);
@@ -5362,6 +5365,9 @@ async fn device566_launch_drains_a_confirmed_backlog() {
                     tokio::spawn(async move {
                         for i in 1..=51 {
                             sleep(step * MS).await;
+                            if case == "late marker" && i == 3 {
+                                decoder.state().pending_marker = Some(marker);
+                            }
                             if i == 5 {
                                 decoder.state().pace.as_mut().unwrap().front = 250 * MS;
                             }
@@ -5402,7 +5408,7 @@ async fn device566_launch_drains_a_confirmed_backlog() {
             assert!(!trace.iter().any(|c| c.call == "touch"), "{case}");
             assert!(!store.dir().join("fixed-layout.json").exists());
             assert!(start.elapsed() <= 5062 * MS, "{case}");
-            if case == "late" {
+            if case.starts_with("late") {
                 assert_eq!(start.elapsed(), 5062 * MS, "{front} {step}");
             }
             if case == "no report" {
@@ -5442,4 +5448,309 @@ async fn device566_launch_drains_a_confirmed_backlog() {
             assert_eq!(first, 930);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device567_last_launch_output_before_the_quiet_deadline() {
+    use crate::control::iphone::Reel;
+    let store = temporary();
+    let file = store.dir().join("fixed-layout.json");
+    for case in [
+        "cold", "cached", "pixels", "marker", "report", "turn", "missing", "motion",
+    ] {
+        let cold = case != "cached";
+        let other = temporary();
+        let store = if matches!(case, "cold" | "cached") {
+            &store
+        } else {
+            &other
+        };
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        let device = phone.clone();
+        phone.after_reading(move || {
+            let mut s = device.state();
+            match case {
+                "pixels" => s.keypad = Some(1),
+                "marker" => s.pending_marker = Some(Instant::now()),
+                "report" => s.reel = None,
+                "turn" => s.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown),
+                "missing" => s.tree.as_mut().unwrap().orientation = None,
+                _ => (),
+            }
+        });
+        let start = Instant::now();
+        let animation = async {
+            if !cold {
+                return;
+            }
+            for n in 1..=40 {
+                tokio::time::sleep_until(start + n * 120 * MS).await;
+                phone.state().keypad = Some(n as u16);
+                phone.stops_moving();
+            }
+            // The last packet arrives at 4800 ms. Its matching sender
+            // report precedes decode, with only 62 ms left at publication.
+            let marker = Instant::now();
+            let (reel, _) = Reel::quiet_key(marker);
+            {
+                let mut s = phone.state();
+                s.frozen_frame = Some(marker - 250 * MS);
+                s.pending_marker = Some(marker);
+                s.reel = Some(Box::new(reel));
+            }
+            sleep(200 * MS).await;
+            phone.state().keypad = Some(0);
+            phone.state().frozen_frame = Some(marker);
+            if case == "motion" {
+                // Orientation is in flight from 6552 to 6672 ms. A
+                // successful answer cannot overrule listener motion.
+                tokio::time::sleep_until(start + 6600 * MS).await;
+                phone.state().moving_keypad = true;
+                phone.tell();
+            }
+            let device = phone.clone();
+            phone.during_input(move || {
+                let mut s = device.state();
+                s.frozen_frame = None;
+                s.pending_marker = None;
+                s.reel = None;
+            });
+        };
+        let (report, ()) = tokio::join!(control.taps_with_result(open_sum()), animation);
+        let trace = calls.since(start);
+        if cold {
+            assert_eq!(
+                trace
+                    .iter()
+                    .find(|c| c.call == "read elements")
+                    .unwrap()
+                    .at_ms,
+                5062
+            );
+        }
+        if !matches!(case, "cold" | "cached") {
+            assert!(report.stopped.is_some(), "{case}");
+            assert!(!trace.iter().any(|c| c.call == "touch"), "{case}");
+            assert!(!store.dir().join("fixed-layout.json").exists());
+            if matches!(case, "turn" | "missing" | "motion") {
+                let reason = report
+                    .stopped
+                    .as_ref()
+                    .unwrap()
+                    .report
+                    .reason
+                    .as_ref()
+                    .unwrap();
+                let why = crate::cli::answer::Why::from(reason);
+                if case == "motion" {
+                    assert_eq!(*reason, crate::control::Reason::ScreenMoved);
+                    assert_eq!(why.code, "refused");
+                } else {
+                    assert_eq!(why.code, "orientation_unknown");
+                }
+                assert_eq!(
+                    calls.skips().taps_stop,
+                    Some(crate::control::TapsStop::RowDirection)
+                );
+                assert_eq!(
+                    trace.iter().filter(|c| c.call == "ask orientation").count(),
+                    1
+                );
+            }
+            continue;
+        }
+        assert_eq!(report.done.len(), 11, "{:?} {trace:?}", report.stopped);
+        let first = trace.iter().find(|c| c.call == "touch").unwrap().at_ms;
+        let scans = trace
+            .iter()
+            .filter(|c| c.call == "read elements" && c.at_ms < first)
+            .count();
+        eprintln!(
+            "cold={cold} first={first} preTouchAX={scans} {:?}",
+            *calls.skips()
+        );
+        assert_eq!(scans, usize::from(cold));
+        assert!(cold || first < 1000);
+        assert_eq!(
+            phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down "))
+                .count(),
+            10
+        );
+        assert!(file.is_file(), "{:?} {trace:?}", *calls.skips());
+        check_result_and_clears(&phone, &control, &calls, true).await;
+        assert!(file.is_file());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device567_confirmed_result_behind_a_key_highlight() {
+    use crate::control::iphone::Reel;
+    for case in [
+        "restored",
+        "no toolbar",
+        "changed",
+        "replaced",
+        "revoked",
+        "late",
+        "toolbar",
+    ] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        let pad = toolbar_pad(&phone, false, false);
+        let single = matches!(case, "restored" | "no toolbar");
+        if case == "no toolbar" {
+            phone.state().tree.as_mut().unwrap().elements.remove(0);
+        }
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        let start = Instant::now();
+        let mut result = (*pad).clone();
+        for i in 0..444_266 {
+            result.planes[0].row_mut(680 + i / 1296)[i % 1296] = 240;
+        }
+        let mut intermediate = result.clone();
+        for i in 0..15_050 {
+            intermediate.planes[0].row_mut(1161 + i / 282)[354 + i % 282] = 127;
+        }
+        if case == "toolbar" {
+            intermediate.planes[0].row_mut(155)[45] = 127;
+        }
+        phone.state().burst = Some(Ok(toolbar_frame(Arc::new(intermediate))));
+        let decode = async {
+            sleep(1400 * MS).await;
+            let marker = Instant::now();
+            let (reel, _) = Reel::quiet_key(marker);
+            {
+                let mut state = phone.state();
+                state.dated_video = Some(start);
+                state.pending_marker = Some(marker);
+                state.reel = Some(Box::new(reel));
+                state.frozen_frame = Some(marker - 160 * MS);
+            }
+            sleep(if case == "late" { 400 } else { 280 } * MS).await;
+            {
+                let mut s = phone.state();
+                if case == "changed" {
+                    s.tree.as_mut().unwrap().elements[18].name = Some("Send payment".into());
+                } else {
+                    s.burst = Some(Ok(toolbar_frame(Arc::new(result))));
+                }
+                s.frozen_frame = Some(marker);
+                if case == "replaced" {
+                    s.pending_marker = Some(Instant::now());
+                }
+                if case == "revoked" {
+                    s.reel = None;
+                }
+            }
+            let device = phone.clone();
+            phone.during_input(move || {
+                let mut state = device.state();
+                state.dated_video = None;
+                state.pending_marker = None;
+                state.reel = None;
+                state.frozen_frame = None;
+                state.burst = Some(Ok(toolbar_frame(pad)));
+            });
+        };
+        phone.state().actions.clear();
+        let ((how, trace), ()) =
+            tokio::join!(read_result_calls(&phone, &control, &calls, single), decode);
+        if !single {
+            assert_eq!(
+                trace.iter().filter(|c| c.call == "read elements").count(),
+                1,
+                "{case}"
+            );
+            assert!(!trace.iter().any(|c| c.call == "read element identifier"));
+            if case == "changed" {
+                assert_eq!(clear_once(&control, how).await.outcome, Outcome::NotSent);
+            }
+            assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+            continue;
+        }
+        assert_eq!(calls.skips().display_why, None);
+        for _ in 0..2 {
+            let start = Instant::now();
+            let done = clear_once(&control, how.clone()).await;
+            assert_eq!(done.outcome, Outcome::Sent, "{done:?}");
+            assert!(
+                !calls
+                    .since(start)
+                    .iter()
+                    .any(|c| c.call.starts_with("read element"))
+            );
+            assert!(start.elapsed() < 1000 * MS);
+        }
+        assert!(store.dir().join("fixed-layout.json").is_file());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device567_delayed_poll_cannot_renew_the_result_budget() {
+    // Wake between the two deadlines, then beyond both with the
+    // restored output already available on the first poll.
+    check_result_fallback(false, 95, 1780, 1735).await;
+    check_result_fallback(false, 215, 1790, 1790).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn device567_unsplit_history_is_not_a_key_highlight() {
+    check_result_fallback(true, 0, 1680, 1585).await;
+}
+
+async fn check_result_fallback(unsplit: bool, delay: u32, publish: u32, fallback: u64) {
+    use crate::control::iphone::Reel;
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    let pad = toolbar_pad(&phone, false, false);
+    if unsplit {
+        let mut state = phone.state();
+        let keys = &mut state.tree.as_mut().unwrap().elements;
+        keys[0].frame.as_mut().unwrap()[1] = 100.; // History, above the display.
+        keys.last_mut().unwrap().frame.as_mut().unwrap()[2] = 429.; // Screen width 428.
+    }
+    assert_eq!(control.taps_with_result(open_sum()).await.done.len(), 11);
+    phone.state().actions.clear();
+    let start = Instant::now();
+    let mut intermediate = (*pad).clone();
+    let (row, col) = if unsplit { (340, 45) } else { (1161, 354) };
+    intermediate.planes[0].row_mut(row)[col] = 127;
+    phone.state().burst = Some(Ok(toolbar_frame(Arc::new(intermediate))));
+    let decode = async {
+        sleep(1400 * MS).await;
+        let marker = Instant::now();
+        let (reel, _) = Reel::quiet_key(marker);
+        {
+            let mut state = phone.state();
+            state.dated_video = Some(start);
+            state.pending_marker = Some(marker);
+            state.reel = Some(Box::new(reel));
+            state.frozen_frame = Some(marker - 160 * MS);
+        }
+        if delay > 0 {
+            tokio::time::sleep_until(start + 1575 * MS).await;
+            tokio::time::advance(delay * MS).await;
+        }
+        tokio::time::sleep_until(start + publish * MS).await;
+        let mut state = phone.state();
+        state.burst = Some(Ok(toolbar_frame(pad)));
+        state.frozen_frame = Some(marker);
+    };
+    let ((_, trace), ()) = tokio::join!(read_result_calls(&phone, &control, &calls, false), decode);
+    assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|c| c.call == "read elements")
+            .map(|c| c.at_ms)
+            .collect::<Vec<_>>(),
+        [fallback],
+        "{trace:?}"
+    );
+    assert!(!trace.iter().any(|c| c.call == "read element identifier"));
 }

@@ -27,6 +27,7 @@ pub(super) struct Display {
     frame: tree::Frame,
     clear: Option<snapshot::Clear>,
     settled: Option<(seen::FrameMark, bool)>,
+    read_before: Option<Instant>,
     view: snapshot::View,
     how: Read,
     began: Instant,
@@ -85,6 +86,7 @@ impl Display {
             frame,
             clear: None,
             settled: None,
+            read_before: None,
             handle: display
                 .handle
                 .as_ref()
@@ -331,7 +333,14 @@ impl<C: Connect> Worker<C> {
         } else {
             Duration::from_millis(650)
         };
-        let until = self.deadline.min(Instant::now() + budget);
+        let mut until = self.deadline.min(Instant::now() + budget);
+        // A late wake consumes the remaining decode allowance. Never
+        // restart it from the time the worker next happens to run.
+        let finish_by = self.deadline.min(until + seen::PAD_QUIET);
+        if decoded && let Ok(Some(display)) = &mut end.display {
+            display.read_before = Some(finish_by);
+        }
+        let mut finishing = None;
         let mut first = None;
         loop {
             if stream.has_changed().is_err()
@@ -355,12 +364,23 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .ok()
                 .and_then(|d| d.as_ref()?.clear.as_ref());
+            let pending = self.device.as_ref().and_then(Device::launch_frame_start);
             let sample = if flicker || decoded && display {
                 self.display_sample(clear)
             } else {
                 Err(DisplayWhy::NoSample)
             };
-            let pending = self.device.as_ref().and_then(Device::launch_frame_start);
+            if let Some((marker, pinned)) = finishing
+                && (scene != pinned
+                    || pending != Some(marker)
+                    || !self.stationary_picture(marker)
+                    || Instant::now() >= until
+                    || sample.is_err() && !self.pending_keypad_output(clear, marker))
+            {
+                self.skip(CalculatorSkip::Moving(DisplayWhy::IncompleteFrame));
+                end.display = Ok(None);
+                return Ok(());
+            }
             let why = match sample {
                 Ok((mark, came, complete)) => {
                     let current = (scene, mark);
@@ -370,7 +390,9 @@ impl<C: Connect> Worker<C> {
                     }
                     if !scene.is_still {
                         DisplayWhy::NotStill
-                    } else if !complete && (flicker || pending.is_some()) {
+                    } else if finishing.is_some_and(|(marker, _)| marker != came)
+                        || !complete && (flicker || pending.is_some())
+                    {
                         DisplayWhy::IncompleteFrame
                     } else if since.elapsed() < seen::PAD_QUIET {
                         DisplayWhy::MarkUnstable
@@ -394,6 +416,22 @@ impl<C: Connect> Worker<C> {
                 }
             };
             if Instant::now() >= until {
+                // A changed key on an intermediate output is not the
+                // sender's final picture. Finish only that already covered
+                // marker, once. The final output still has to pass every
+                // original control comparison and the full quiet period.
+                if finishing.is_none()
+                    && why == DisplayWhy::KeypadChanged
+                    && let Some(marker) = pending
+                    && marker.elapsed() >= seen::PAD_QUIET
+                    && self.stationary_picture(marker)
+                    && self.pending_keypad_output(clear, marker)
+                    && Instant::now() < finish_by
+                {
+                    finishing = Some((marker, scene));
+                    until = finish_by;
+                    continue;
+                }
                 if display {
                     self.skip(CalculatorSkip::Moving(why));
                     end.display = Ok(None);
@@ -414,6 +452,13 @@ impl<C: Connect> Worker<C> {
                 .map_err(Unread::Refused)?;
             self.check_sequence_end(end, true)?;
         }
+    }
+
+    fn pending_keypad_output(&mut self, clear: Option<&snapshot::Clear>, marker: Instant) -> bool {
+        let Some(frame @ TapFrame::Current { came, .. }) = self.result_picture() else {
+            return false;
+        };
+        came < marker && clear.is_some_and(|guard| guard.pending_keypad(frame))
     }
 
     // The next marker may overtake the decoder while AX or the closing
@@ -508,6 +553,11 @@ impl<C: Connect> Worker<C> {
         };
         let limit = Duration::from_millis(500);
         let began = Instant::now();
+        // The last video check can itself wait for a decoder output.
+        if display.read_before.is_some_and(|until| began >= until) {
+            self.skip(CalculatorSkip::Moving(DisplayWhy::Expired));
+            return Ok(None);
+        }
         let answer = tokio::select! {
             biased;
             () = over(self.turn.clone(), self.closing.clone()) => return Err(Unread::Refused(Reason::Interrupted)),

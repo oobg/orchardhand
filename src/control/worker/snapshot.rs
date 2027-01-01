@@ -9,6 +9,7 @@ use crate::control::PermitWhy;
 pub(super) struct Clear {
     pad: Tree,
     keypad: Band,
+    isolated_keypad: bool,
     toolbar: Option<Toolbar>,
     stream: Changes,
     reported: bool,
@@ -39,6 +40,21 @@ impl Toolbar {
 impl Clear {
     fn matches(&self, frame: &crate::control::TapFrame) -> bool {
         self.keypad.matches(frame) && self.toolbar.as_ref().is_none_or(|band| band.matches(frame))
+    }
+
+    // Only a keypad redraw can outlast the normal settling window. A
+    // toolbar change, an unsplit toolbar or a different decoder cannot
+    // buy time even if the last output would restore the original pixels.
+    pub(super) fn pending_keypad(&self, frame: crate::control::TapFrame) -> bool {
+        self.isolated_keypad
+            && self.keypad.region.top >= crate::control::TOP_EDGE
+            && self
+                .toolbar
+                .as_ref()
+                .is_none_or(|guard| guard.matches(&frame))
+            && seen::mark_region(frame, self.keypad.region).is_some_and(|mark| {
+                mark.same_source(self.keypad.pixels) && mark != self.keypad.pixels
+            })
     }
 
     // Compare every control against the original scan, including buttons
@@ -412,6 +428,10 @@ impl<C: Connect> Worker<C> {
         Some(Clear {
             pad,
             keypad,
+            // With or without a toolbar, the keypad band must start
+            // below the display. A failed cut keeps all controls in one
+            // band for exact comparisons, never for a late redraw.
+            isolated_keypad: display.is_some_and(|d| top >= (d.y + d.height) / height),
             toolbar,
             stream,
             reported,
