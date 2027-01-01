@@ -858,33 +858,55 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) async fn verify_launch_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
-        // A late listener or missing video cannot rule out a silent
-        // half-turn during permission. Keep the AX direction pinned.
-        if self.reader.managed
-            || matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad))
+        let cache = &self.reader.state.layouts;
+        let opening = cache.learning.clone();
+        if opening.is_some() && cache.known.is_none() {
+            return Err(Reason::Interrupted);
+        }
+        // A marker can finish decoding during the first direct query.
+        // Bound that query too. An ordinary AX reconciliation with no
+        // marker or decoder wait retains its own foreground timeout.
+        if let Some(opening) = &opening
+            && self
+                .device
+                .as_ref()
+                .and_then(Device::launch_frame_start)
+                .is_some()
         {
+            self.confirm_launch(expect, opening.settle_by).await?;
+        } else {
+            // A late listener or missing video cannot rule out a silent
+            // half-turn during permission. Keep the AX direction pinned.
+            if self.reader.managed
+                || matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad))
+            {
+                let way = self.orientation_now().await;
+                self.pin_direction(way)?;
+            }
+            self.ask_for(expect).await?;
+        }
+        if let Some(opening) = opening
+            && self.await_launch_picture(&opening).await?
+        {
+            self.confirm_launch(expect, opening.settle_by).await?;
+        }
+        Ok(())
+    }
+
+    async fn confirm_launch(&mut self, expect: &Expect, settle_by: Instant) -> Result<(), Reason> {
+        let deadline = self.deadline.min(settle_by);
+        if Instant::now() >= deadline {
+            return Err(Reason::ScreenMoved);
+        }
+        tokio::time::timeout_at(deadline, async {
             let way = self.orientation_now().await;
             self.pin_direction(way)?;
-        }
-        self.ask_for(expect).await?;
-        let cache = &self.reader.state.layouts;
-        if let Some(opening) = cache.learning.clone() {
-            cache.known.as_ref().ok_or(Reason::Interrupted)?;
-            if self.await_launch_picture(&opening).await? {
-                // Recheck both after waiting, even if the listener and
-                // pixels would otherwise allow a silent switch or turn.
-                let deadline = opening.settle_by.min(self.deadline);
-                tokio::time::timeout_at(deadline, async {
-                    let way = self.orientation_now().await;
-                    self.pin_direction(way)?;
-                    self.ask_for_until(expect, deadline).await
-                })
-                .await
-                .map_err(|_| Reason::ScreenMoved)??;
-                if Instant::now() >= deadline {
-                    return Err(Reason::ScreenMoved);
-                }
-            }
+            self.ask_for_until(expect, deadline).await
+        })
+        .await
+        .map_err(|_| Reason::ScreenMoved)??;
+        if Instant::now() >= deadline {
+            return Err(Reason::ScreenMoved);
         }
         Ok(())
     }
@@ -924,7 +946,14 @@ impl<C: Connect> Worker<C> {
                     {
                         return Err(Reason::ScreenMoved);
                     }
-                    if waited && Instant::now() >= deadline {
+                    if Instant::now() >= deadline
+                        && (waited
+                            || self
+                                .device
+                                .as_ref()
+                                .and_then(Device::launch_frame_start)
+                                .is_some())
+                    {
                         return Err(Reason::ScreenMoved);
                     }
                     return Ok(waited);
@@ -1026,11 +1055,11 @@ impl<C: Connect> Worker<C> {
             }
             match device.tap_frame() {
                 picture @ TapFrame::Current { came, .. } => {
-                    if came > start || seen::guarded_mark(picture, toolbar) != Some(frame) {
+                    if came > start || seen::guarded_mark(picture, toolbar)? != frame {
                         return Ok(None);
                     }
                     if came == start {
-                        return Ok((self.completed_result_with(toolbar) == Some((frame, start))
+                        return Ok((self.completed_result_with(toolbar)? == (frame, start)
                             && Instant::now() < until)
                             .then_some(start));
                     }

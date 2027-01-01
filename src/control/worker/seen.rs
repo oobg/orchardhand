@@ -244,19 +244,21 @@ impl<C: Connect> Worker<C> {
     // A fully received, decoded picture can also be the newest of a
     // continuous series. Keep its original receipt time for comparison.
     pub(super) fn completed_result(&mut self) -> Option<(FrameMark, Instant)> {
-        self.completed_result_with(None)
+        self.completed_result_with(None).ok()
     }
 
     pub(super) fn completed_result_with(
         &mut self,
         toolbar: Option<&snapshot::Toolbar>,
-    ) -> Option<(FrameMark, Instant)> {
-        let frame = self.result_picture()?;
+    ) -> Result<(FrameMark, Instant), Reason> {
+        let frame = self.result_picture().ok_or(Reason::Interrupted)?;
         let TapFrame::Current { came, .. } = frame else {
-            return None;
+            return Err(Reason::Interrupted);
         };
-        self.stationary_picture(came).then_some(())?;
-        Some((guarded_mark(frame, toolbar)?, came))
+        if !self.stationary_picture(came) {
+            return Err(Reason::Interrupted);
+        }
+        Ok((guarded_mark(frame, toolbar)?, came))
     }
 
     pub(super) fn stationary_mark(&mut self) -> Option<FrameMark> {
@@ -488,11 +490,11 @@ pub(super) fn mark(frame: TapFrame) -> Option<FrameMark> {
 pub(super) fn guarded_mark(
     frame: TapFrame,
     toolbar: Option<&snapshot::Toolbar>,
-) -> Option<FrameMark> {
+) -> Result<FrameMark, Reason> {
     if toolbar.is_some_and(|guard| !guard.matches(&frame)) {
-        return None;
+        return Err(Reason::ScreenMoved);
     }
-    mark(frame)
+    mark(frame).ok_or(Reason::Interrupted)
 }
 
 pub(super) fn mark_region(frame: TapFrame, region: Region) -> Option<FrameMark> {

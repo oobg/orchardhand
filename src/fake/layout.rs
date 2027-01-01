@@ -4556,8 +4556,9 @@ async fn device563_stationary_promotion_cannot_cross_a_veto() {
 
 async fn early_clear(case: &'static str, dir: &Path) {
     let (phone, control, calls) = setup(dir);
+    let overlap = case.starts_with("decoding overlap");
     let toolbar = if case.ends_with("toolbar") {
-        Some(toolbar_pad(&phone, false, false))
+        Some(toolbar_pad(&phone, false, overlap))
     } else {
         dual_trait_pad(&phone);
         None
@@ -4624,8 +4625,9 @@ async fn early_clear(case: &'static str, dir: &Path) {
                 sleep(30 * MS).await;
                 let mut state = phone.state();
                 state.frozen_frame = Some(came);
-                if case == "decoding toolbar" {
-                    let (frame, name) = toolbar_output(toolbar.as_ref().unwrap(), came == second);
+                if case == "decoding toolbar" || overlap && !case.contains("quiet") {
+                    let changed = came == second || case == "decoding overlap persistent toolbar";
+                    let (frame, name) = toolbar_output(toolbar.as_ref().unwrap(), changed);
                     state.burst = Some(Ok(frame));
                     state.tree.as_mut().unwrap().elements[0].name = Some(name.into());
                 }
@@ -4636,7 +4638,7 @@ async fn early_clear(case: &'static str, dir: &Path) {
                     return;
                 }
             }
-            if case == "decoding quiet toolbar" {
+            if case.ends_with("quiet toolbar") {
                 for changed in [true, false] {
                     sleep(30 * MS).await;
                     let (frame, name) = toolbar_output(toolbar.as_ref().unwrap(), changed);
@@ -4697,8 +4699,19 @@ async fn early_clear(case: &'static str, dir: &Path) {
         *calls.skips(),
         path.is_file()
     );
-    // A failed direction check requests an observation, never another tap.
-    if case != "turn" {
+    // An ambiguous control or failed direction check can request a
+    // fresh observation, never another tap.
+    if overlap {
+        assert_eq!(
+            trace.iter().filter(|c| c.call == "read elements").count(),
+            1,
+            "{case}"
+        );
+        assert_eq!(
+            calls.skips().permit_why,
+            Some(crate::control::PermitWhy::FrameChanged)
+        );
+    } else if case != "turn" {
         assert!(!trace.iter().any(|c| c.call == "read elements"), "{case}");
         assert!(began.elapsed() < 1000 * MS, "{case}");
     }
@@ -5218,12 +5231,62 @@ async fn device566_only_the_display_rectangle_can_redraw() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn device566_invalid_display_bounds_keep_the_original_controls() {
+    // The screen is 428 points wide. Exercise both edges, a display
+    // wider than the screen, and two valid controls for comparison.
+    for (x, width) in [
+        (-1., 214.),
+        (107., 322.),
+        (0., 429.),
+        (0., 428.),
+        (107., 214.),
+    ] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        let mut picture = toolbar_pad(&phone, true, false);
+        {
+            let mut state = phone.state();
+            let elements = &mut state.tree.as_mut().unwrap().elements;
+            let frame = elements.last_mut().unwrap().frame.as_mut().unwrap();
+            frame[0] = x;
+            frame[2] = width;
+        }
+        assert_eq!(control.taps_with_result(open_sum()).await.done.len(), 11);
+        Arc::make_mut(&mut picture).planes[0].row_mut(1500)[100] = 191;
+        {
+            let mut state = phone.state();
+            state.actions.clear();
+            state.tree.as_mut().unwrap().elements[1].name = Some("Send payment".into());
+            state.burst = Some(Ok(toolbar_frame(picture)));
+        }
+        let (how, trace) = read_result_calls(&phone, &control, &calls, false).await;
+        assert_eq!(
+            trace.iter().filter(|c| c.call == "read elements").count(),
+            1,
+            "{x} {width}"
+        );
+        assert!(!trace.iter().any(|c| c.call == "read element identifier"));
+        let start = Instant::now();
+        assert_eq!(
+            clear_once(&control, how).await.outcome,
+            Outcome::NotSent,
+            "{x} {width}"
+        );
+        assert!(!calls.since(start).iter().any(|c| c.call == "read elements"));
+        assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn device566_decode_two_received_pictures_before_clear() {
     for case in [
         "decoding",
         "decoding changed",
         "decoding toolbar",
         "decoding quiet toolbar",
+        "decoding overlap toolbar",
+        "decoding overlap persistent toolbar",
+        "decoding overlap quiet toolbar",
         "decoding late",
         "decoding unmarked",
         "decoding stalled",
@@ -5252,6 +5315,11 @@ async fn device566_launch_drains_a_confirmed_backlog() {
         ("late", 2740, 57),
         ("late", 2740, 58),
         ("late", 2740, 60),
+        // Even a completed decode cannot authorize a first foreground
+        // answer at the deadline, at 5098 ms, or at 5110 ms.
+        ("late", 2752, 56),
+        ("late", 2788, 57),
+        ("late", 2800, 57),
         // Output at 5046: a wait would also require fresh direction
         // and foreground answers before the original deadline.
         ("late", 2720, 56),
