@@ -148,6 +148,8 @@ async fn device559_a_pulse_cannot_restore_a_spent_clear() {
         let report = control.taps_with_result(open_sum()).await;
         assert_eq!(report.done.len(), 11);
         let how = read_result(&phone, &control, &calls, true).await;
+        let path = store.dir().join("fixed-layout.json");
+        let saved = fs::read(&path).unwrap();
         phone.state().actions.clear();
         let interrupt = async {
             sleep(70 * MS).await;
@@ -180,7 +182,8 @@ async fn device559_a_pulse_cannot_restore_a_spent_clear() {
             !phone.actions().iter().any(|a| a.starts_with("down")),
             "{case}"
         );
-        assert!(!store.dir().join("fixed-layout.json").exists(), "{case}");
+        // That says nothing about the pad, which every launch compares anew.
+        assert_eq!(fs::read(path).unwrap(), saved, "{case}");
     }
 }
 
@@ -3062,7 +3065,8 @@ async fn a_layout_must_match_the_live_version_pixels_and_record() {
         }
         phone.show(Front::Home);
         sleep(60 * MS).await;
-        run(&control, &calls, true).await;
+        // Another app in between says nothing about the pad on disk.
+        run(&control, &calls, case != "detour").await;
     }
 }
 
@@ -5019,7 +5023,7 @@ async fn early_clear(case: &'static str, dir: &Path) {
                     Some(crate::control::PermitWhy::FrameChanged)
                 );
             }
-            assert!(!path.exists(), "{case}");
+            assert_eq!(fs::read(path).unwrap(), saved, "{case}");
             return;
         }
         assert_eq!(

@@ -1632,7 +1632,9 @@ impl<C: Connect> Worker<C> {
                         {
                             self.reader.state.layouts.timeout(false);
                         } else {
-                            self.reader.state.layouts.invalidate();
+                            // A key that did not go out says nothing about the
+                            // pad. The next launch still compares every pixel.
+                            self.reader.state.layouts.forget();
                         }
                     }
                     self.button = None;
@@ -6823,8 +6825,10 @@ impl<C: Connect> Worker<C> {
         // A listener that settled before the launch proves the arrival, so
         // a pad from an earlier run needs nothing to overlap with. Where the
         // answers take long, that would still cost one before the pad is even
-        // looked for, and another one if it is not there.
+        // looked for, and another one if it is not there. A listener that has
+        // to be confirmed first proves nothing.
         if answer <= APP_KNOWN
+            && !self.reader.verify_front
             && self.reader.state.layouts.may_reuse()
             && launch_events.watched_origin()
         {

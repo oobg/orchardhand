@@ -108,7 +108,7 @@ impl<C: Connect> Worker<C> {
                 .and_then(|e| e.timing)
                 .ok_or(Reason::Interrupted)?;
             let overlaps = self.cold.is_some();
-            let has_pad = overlaps && self.reader.state.layouts.may_try();
+            let has_pad = overlaps && self.reader.state.layouts.saved_pad();
             if self.reader.state.layouts.enabled() && !overlaps {
                 Box::pin(self.reconcile_keypad(&expect))
                     .await

@@ -208,11 +208,7 @@ pub(super) struct Cache {
     hit: bool,
     recheck: Option<Recheck>,
     pub(super) changed_result: bool,
-    tried_disk: bool,
     restore: bool,
-    /// The saved pad was not tried before in this process, or nothing came
-    /// between its last use and this launch.
-    may_try: bool,
 }
 
 fn calculator_version(apps: &[App]) -> Option<&str> {
@@ -316,7 +312,8 @@ impl Cache {
         self.forget();
     }
 
-    fn forget(&mut self) {
+    /// The file stays. Every launch compares it with the screen anyway.
+    pub(super) fn forget(&mut self) {
         self.known = None;
         self.hit = false;
     }
@@ -324,7 +321,6 @@ impl Cache {
     pub(super) fn before_launch(&mut self, rev: Option<&FrontRevision>, origin: &Front) {
         self.restore = self.sequence
             && self.file.is_some()
-            && !self.tried_disk
             && origin == &Front::Home
             && rev.is_some_and(|r| {
                 r.screen.is_some()
@@ -332,27 +328,22 @@ impl Cache {
                     && !r.provisional
                     && r.last.as_deref() == Some(origin)
             });
-        let is_first = !std::mem::replace(&mut self.tried_disk, true);
-        // Only the expected journey from Calculator to Home can
-        // separate uses. No file I/O between permission and dispatch.
+        // Only the expected journey from Calculator to Home can separate uses
+        // of what this process knows. The file is checked like that of any
+        // other run. No file I/O between permission and dispatch.
         if let Some(old) = &mut self.known
             && (origin != &Front::Home || old.history.opening(rev, &Expect::Home) != Ok(false))
         {
             self.known = None;
         }
-        self.may_try = is_first || self.known.is_some();
     }
 
     /// A pad is there that a launch from a settled Home could use again.
     fn needs_origin(&self) -> bool {
-        self.known.is_some() || !self.tried_disk && self.saved_pad()
+        self.known.is_some() || self.saved_pad()
     }
 
-    pub(super) fn may_try(&self) -> bool {
-        self.may_try && self.saved_pad()
-    }
-
-    fn saved_pad(&self) -> bool {
+    pub(super) fn saved_pad(&self) -> bool {
         let saved = self.file.as_ref().and_then(LayoutFile::load::<Saved>);
         matches!(saved, Some(Saved::Pad(_)))
     }
@@ -372,7 +363,7 @@ impl Cache {
 
     // A native stream can keep the same pixels after a resize. Only an
     // untried launch from Home can keep a reported pad, whose bounds are
-    // independently checked. A failed AC permit always costs a new scan.
+    // independently checked. An AC that got no picture costs a new scan.
     pub(super) fn timeout(&mut self, stopped_at_home: bool) {
         self.forget();
         if let Some(file) = &self.file
@@ -654,7 +645,6 @@ impl<C: Connect> Worker<C> {
             return Ok(None);
         };
         if !self.reader.managed
-            || self.reader.verify_front
             || self.reached.is_some()
             || self.protected_seen
             || self.screen_blocked()
@@ -710,6 +700,9 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Layout(SkipReason::Monitor));
             return Ok(None);
         }
+        // Whatever made the listener doubtful came before this launch. The
+        // direct answer from after it names the same app as the listener.
+        self.reader.verify_front = false;
         self.prepare(Input::Touch).await?;
         // The direction is asked for after permission, and has to be this.
         self.pin_direction(Some(layout.orientation))?;

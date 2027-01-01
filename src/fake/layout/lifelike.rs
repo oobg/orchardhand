@@ -241,6 +241,17 @@ impl Lifelike {
         self.world().decoded = None;
     }
 
+    fn goes_home(&self) {
+        {
+            let mut world = self.world();
+            world.front = Front::Home;
+            world.taps = 0;
+            world.downs.clear();
+        }
+        self.phone.answer_home();
+        self.phone.change(1, "com.apple.springboard", 8);
+    }
+
     fn locks(&self) {
         self.world().front = Front::Locked;
         self.phone.locked();
@@ -730,5 +741,29 @@ async fn the_second_launch_needs_no_reading() {
         // The third one is still refined when the saved pad is looked for.
         assert_eq!(reads, [1, 0, 1]);
         assert!(runs[1].0 + 1000 < runs[0].0, "{runs:?}");
+    }
+}
+
+/// The same, but all of them in one process.
+#[tokio::test(start_paused = true)]
+async fn every_launch_looks_for_the_saved_pad() {
+    for home in [900, 4000] {
+        let store = temporary();
+        let phone = Lifelike::new(Timeline {
+            exact: Some(0),
+            ..DEVICE
+        });
+        let (control, calls) = start(&phone, store.dir());
+        let mut reads = vec![];
+        for run in 0..3 {
+            phone.goes_home();
+            sleep(home * MS).await;
+            let before = phone.world().reads.len();
+            let ran = launch(phone.clone(), &control, &calls, &[]).await;
+            ran.tell(&format!("run {run}"));
+            assert_eq!((ran.downs(), ran.wrong()), (10, 0), "{run}");
+            reads.push(phone.world().reads.len() - before);
+        }
+        assert_eq!(reads, [1, 0, 0], "{home}");
     }
 }
