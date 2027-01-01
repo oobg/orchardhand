@@ -25,9 +25,14 @@ struct Sample {
 
 impl Sample {
     fn data(&self) -> &[u8] {
+        // Occupy the CPU for the cost, as decoding does. A thread sleep can
+        // take far longer: in a launchd job on macOS, 11.6 ms became 100 ms.
         #[cfg(test)]
-        if !self.cost.is_zero() {
-            std::thread::sleep(self.cost);
+        {
+            let began = std::time::Instant::now();
+            while began.elapsed() < self.cost {
+                std::hint::spin_loop();
+            }
         }
         &self.data
     }
