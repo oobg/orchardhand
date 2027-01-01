@@ -913,3 +913,26 @@ async fn missing_display_returns_the_actual_open_error_and_reoffers_idle() {
         (2, 0, 0, 0, 0, 0)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn invalidated_before_dispatch_sends_no_process_or_lock_request() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    let stale = device.ask_front();
+    device.front.invalidate();
+    assert_eq!(stale.await, Err(Fault::ForegroundChanged));
+    // Also invalidate after coalescing while a preceding question owns
+    // the service. The queued request must never reach either transport.
+    let slot = device.front.questions.end().await;
+    let waiting = device.ask_front();
+    let invalidate = async {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        device.front.invalidate();
+        drop(slot);
+    };
+    let (answer, ()) = tokio::join!(waiting, invalidate);
+    assert_eq!(answer, Err(Fault::ForegroundChanged));
+    assert_eq!((phone.counts().lists, phone.counts().locks), (0, 0));
+    assert_eq!(device.ask_front().await, Ok(Front::App(CALC.into())));
+    assert_eq!((phone.counts().lists, phone.counts().locks), (1, 1));
+}

@@ -377,27 +377,40 @@ impl<C: Connect> Worker<C> {
             } else if sequence || self.prepared_view.is_some() {
                 if let Some(reason) = self
                     .arm_and_turn(&expect, Press::Once, shown.said.as_ref(), launch)
-                    .await?
+                    .await
+                    .inspect_err(|_| self.skip(CalculatorSkip::Row(RowWhy::Preparation)))?
                 {
+                    self.skip(CalculatorSkip::Row(match reason {
+                        Reason::OrientationUnknown => RowWhy::OrientationMissing,
+                        _ => RowWhy::OrientationChanged,
+                    }));
                     return Err(reason);
                 }
                 if let Some(events) = &mut opening {
                     layout_changed |= self.launch_view(events, &expect, true).await?;
                 }
-                self.check_prepared_view()?;
+                self.check_prepared_view()
+                    .inspect_err(|_| self.skip(CalculatorSkip::Row(RowWhy::PreparedView)))?;
                 Instant::now()
             } else {
                 let is_ready = match &shown.said.take() {
-                    Some(said) => self.arm_after(said, &expect).await?,
+                    Some(said) => self
+                        .arm_after(said, &expect)
+                        .await
+                        .inspect_err(|_| self.skip(CalculatorSkip::Row(RowWhy::ArmAfter)))?,
                     None => false,
                 };
                 match is_ready {
                     true => shown.began,
-                    false => self.arm_touch(&expect).await?,
+                    false => self
+                        .arm_touch(&expect)
+                        .await
+                        .inspect_err(|_| self.skip(CalculatorSkip::Row(RowWhy::ArmTouch)))?,
                 }
             };
             self.stay_in(&expect);
-            self.go_on()?;
+            self.go_on()
+                .inspect_err(|_| self.skip(CalculatorSkip::Row(RowWhy::Cancelled)))?;
             times.push(("get ready", began.elapsed()));
             if !layout_changed
                 && (((sequence || shown.monitored) && self.prepared_view.is_some())
@@ -410,6 +423,8 @@ impl<C: Connect> Worker<C> {
                     self.verify_launch |= !self.reader.managed && events.watched_origin();
                     self.pending_tap = Some(events);
                 }
+                self.check_launch_veto()
+                    .inspect_err(|_| self.skip(CalculatorSkip::Row(RowWhy::FallbackFrame)))?;
                 if readings == 1
                     && let Some(before) = frame
                 {
@@ -502,13 +517,21 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         armed: bool,
     ) -> Result<bool, Reason> {
+        let report = |worker: &Self, why| {
+            if armed {
+                worker.skip(CalculatorSkip::Row(why));
+            }
+        };
         let began = Instant::now();
         let mut moved = false;
         loop {
             let revision = self.device.as_ref().and_then(Device::front_revision);
-            moved |= events.opening(revision.as_ref(), expect)?;
+            moved |= events
+                .opening(revision.as_ref(), expect)
+                .inspect_err(|_| report(self, RowWhy::LaunchEvents))?;
             if let Some(view) = self.monitored() {
-                self.judge(view.front.clone(), expect)?;
+                self.judge(view.front.clone(), expect)
+                    .inspect_err(|_| report(self, RowWhy::LaunchFront))?;
                 self.prepared_view = Some(view);
                 return Ok(moved);
             }
@@ -518,6 +541,7 @@ impl<C: Connect> Worker<C> {
                 && matches!(expect, Expect::App(id) if id == crate::elements::CALCULATOR)
                 && self.news().is_some_and(|h| h.moving_since.is_some())
             {
+                report(self, RowWhy::LaunchMoving);
                 return Err(Reason::ScreenMoved);
             }
             let publishing = publishing(revision.as_ref(), expect, began);
@@ -531,9 +555,12 @@ impl<C: Connect> Worker<C> {
                 return Ok(moved);
             }
             if began.elapsed() >= self.limits.settle {
+                report(self, RowWhy::LaunchTimeout);
                 return Err(Reason::Interrupted);
             }
-            self.hold(NOTICE).await?;
+            self.hold(NOTICE)
+                .await
+                .inspect_err(|_| report(self, RowWhy::LaunchWait))?;
         }
     }
 

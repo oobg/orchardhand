@@ -62,6 +62,15 @@ codes! {
     AppChanged "app_changed"
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";
+    ResultLayoutChanged "result_layout_changed"
+        "The screen layout or orientation no longer matches the reading."
+        "Check the screen before sending more input.";
+    ResultMonitorLost "result_monitor_lost"
+        "The foreground monitor could not confirm the same app throughout the reading."
+        "Check the screen before sending more input.";
+    ResultChannelChanged "result_channel_changed"
+        "The video stream stopped or changed during the reading."
+        "Check the screen before sending more input.";
     WrongApp "wrong_app"
         "The app in front is not the one in your last picture, not the one of the screen that --screen names, or not the one of a saved place."
         "Look again with `ohand screen --image now.png` or `ohand screen`, and check where you are.";

@@ -346,6 +346,7 @@ pub enum CalculatorSkip {
     Display(SkipReason),
     Moving(DisplayWhy),
     Permit(PermitWhy),
+    Row(RowWhy),
     Ac(SkipReason),
     Taps(TapsStop),
 }
@@ -362,6 +363,31 @@ pub enum DisplayWhy {
     ChannelChanged,
     SceneChanged,
     Expired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowWhy {
+    Preparation,
+    OrientationMissing,
+    OrientationChanged,
+    LaunchEvents,
+    LaunchFront,
+    LaunchMoving,
+    LaunchTimeout,
+    LaunchWait,
+    PreparedView,
+    ArmAfter,
+    ArmTouch,
+    Cancelled,
+    LayoutVideo,
+    LayoutFront,
+    RetainedFrame,
+    LayoutDeadline,
+    LayoutFrame,
+    LayoutWatch,
+    LayoutMarker,
+    FallbackFrame,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2785,9 +2811,22 @@ enum TreeUse {
     Check(CheckPair),
 }
 
+/// Evidence for a refused sequence result, never an authorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResultIssue {
+    App,
+    Layout,
+    Monitor,
+    Channel,
+}
+
 /// A changed AX root can veto a reading and still identify a system cover.
 /// The caller must independently confirm the same allowed foreground first.
-pub(crate) type TreeReply = (Result<Tree, Unread>, Option<(Front, tree::Overlay)>);
+pub(crate) type TreeReply = (
+    Result<Tree, Unread>,
+    Option<(Front, tree::Overlay)>,
+    Option<ResultIssue>,
+);
 
 enum Ask {
     Front(bool, oneshot::Sender<Result<Front, Reason>>),
@@ -3333,7 +3372,7 @@ impl Control {
     async fn ask_tree(&self, how: Read, purpose: TreeUse) -> TreeReply {
         self.ask(|tx| Ask::Tree(how, purpose, tx))
             .await
-            .unwrap_or_else(|(_, why)| (Err(Unread::Refused(why)), None))
+            .unwrap_or_else(|(_, why)| (Err(Unread::Refused(why)), None, None))
     }
 
     /// The screen as a complete PNG.

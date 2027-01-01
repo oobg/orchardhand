@@ -115,9 +115,33 @@ pub(super) struct Opening {
     pub stream: Changes,
 }
 
+// A scan may overlap confirmation of a final picture. It may never
+// authorize contact on a later frame, or supply a persistent map.
+pub(super) struct LaunchVeto {
+    frame: FrameMark,
+    came: Instant,
+    scene: Scene,
+    stream: Changes,
+}
+
 pub(super) const PAD_QUIET: Duration = crate::control::PAD_QUIET;
 
 impl<C: Connect> Worker<C> {
+    pub(super) fn check_launch_veto(&mut self) -> Result<(), Reason> {
+        let Some(veto) = &self.launch_veto else {
+            return Ok(());
+        };
+        let video = Some((veto.scene, veto.stream.clone()));
+        let expected = (veto.frame, veto.came);
+        if expected.1.elapsed() < PAD_QUIET
+            || !self.same_video(None, &video)
+            || self.completed_result() != Some(expected)
+        {
+            return Err(Reason::ScreenMoved);
+        }
+        Ok(())
+    }
+
     fn confirmed_launch_picture(&mut self, frame: FrameMark, until: Instant) -> Option<Instant> {
         let (mark, came) = self.completed_result()?;
         (frame == mark
@@ -155,12 +179,13 @@ impl<C: Connect> Worker<C> {
         };
         let stream = stream.ok_or(Reason::ScreenMoved)?;
         let mut scene = *stream.borrow();
-        // Budget silence from the last redraw, not from the first sampled
-        // picture. Only a new usable picture can buy another quiet interval.
-        // Neither a stalled decoder nor a redraw extends the launch itself.
+        // Keep the existing detector safety wait. Within one still scene
+        // allow one decoder catch-up window and one quiet interval total.
+        // Decoder output alone cannot keep renewing a cache attempt.
         let deadline = settle_by.min(self.deadline);
         let mut until = deadline.min(began + PICTURE_CALM + PAD_QUIET);
         let mut retained = None;
+        let mut redrawn = false;
         while quiet.is_none_or(|first| first.elapsed() < PAD_QUIET) {
             // A queued picture can reach us with less than 150 ms left.
             // Record a fully decoded, sender-confirmed final picture while
@@ -174,6 +199,24 @@ impl<C: Connect> Worker<C> {
                     break;
                 }
                 self.skip(CalculatorSkip::Frame(VideoSkip::NotStill));
+                if redrawn {
+                    // Start ordinary AX, but require proof at its end and
+                    // again through dispatch that this exact frame was
+                    // already the final one before the scan.
+                    let picture = self.device.as_ref().ok_or(Reason::ScreenMoved)?.tap_frame();
+                    let TapFrame::Current { came, .. } = picture else {
+                        return Err(Reason::ScreenMoved);
+                    };
+                    if !scene.is_still || came > Instant::now() || mark(picture) != Some(frame) {
+                        return Err(Reason::ScreenMoved);
+                    }
+                    self.launch_veto = Some(Box::new(LaunchVeto {
+                        frame,
+                        came,
+                        scene,
+                        stream,
+                    }));
+                }
                 return Ok(None);
             }
             self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
@@ -217,8 +260,11 @@ impl<C: Connect> Worker<C> {
             if !next.same_source(frame) {
                 return Err(Reason::ScreenMoved);
             }
-            if scene != now || frame != next {
+            if scene != now {
                 until = deadline.min(Instant::now() + PICTURE_CALM + PAD_QUIET);
+                redrawn = false;
+            } else if frame != next {
+                redrawn = true;
             }
             if quiet.is_none() || scene != now || frame != next {
                 scene = now;

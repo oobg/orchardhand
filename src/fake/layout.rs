@@ -5894,6 +5894,15 @@ async fn last_launch_output(frames: u32, cases: &[&'static str]) {
                     .as_ref()
                     .unwrap();
                 let why = crate::cli::answer::Why::from(reason);
+                use crate::control::RowWhy;
+                assert_eq!(
+                    calls.skips().row_why,
+                    Some(if case == "motion" {
+                        RowWhy::LaunchMoving
+                    } else {
+                        RowWhy::OrientationMissing
+                    })
+                );
                 if case == "motion" {
                     assert_eq!(*reason, crate::control::Reason::ScreenMoved);
                     assert_eq!(why.code, "refused");
@@ -6110,4 +6119,133 @@ async fn check_result_fallback(unsplit: bool, delay: u32, publish: u32, fallback
         "{trace:?}"
     );
     assert!(!trace.iter().any(|c| c.call == "read element identifier"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn launch_cache_budget_does_not_restart_on_decoder_output() {
+    for case in [
+        "quiet",
+        "switch",
+        "lock",
+        "protected",
+        "rotate",
+        "pixels",
+        "motion",
+        "stream",
+        "redraw",
+    ] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        let start = Instant::now();
+        let mut batch = open_sum();
+        batch.keep_out.push("protected.app".into());
+        let device = phone.clone();
+        let control = control.asking_first(move || {
+            let mut s = device.state();
+            if s.front == Front::App(CALCULATOR.into()) {
+                s.listener_front = Some(s.front.clone());
+                match case {
+                    "switch" => s.front = Front::App("other.app".into()),
+                    "lock" => s.front = Front::Locked,
+                    "protected" => s.front = Front::App("protected.app".into()),
+                    "rotate" => {
+                        s.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                    }
+                    "pixels" => s.keypad = Some(99),
+                    "stream" => s.without_changes = true,
+                    "motion" => {
+                        // Begin during the 40 ms post-permit front check.
+                        s.pace.as_mut().unwrap().change = 5 * MS;
+                        drop(s);
+                        device.moves();
+                    }
+                    _ => (),
+                }
+            }
+            Ok(())
+        });
+        let animation = async {
+            // Detector already quiet, decoder still catching up. Only its
+            // final marker can prove the exact picture from before the scan.
+            for n in 1..=14 {
+                tokio::time::sleep_until(start + n * 120 * MS).await;
+                let mut s = phone.state();
+                s.keypad = Some(n as u16);
+                if n == 14 {
+                    s.pulsing = true;
+                    s.frozen_frame = Some(Instant::now());
+                }
+            }
+            if case == "redraw" {
+                sleep(220 * MS).await;
+                phone.state().frozen_frame = Some(Instant::now());
+            }
+        };
+        let (report, ()) = tokio::join!(control.taps_with_result(batch), animation);
+        let trace = calls.since(start);
+        let read = trace.iter().find(|c| c.call == "read elements").unwrap();
+        assert!(read.at_ms <= 1800, "{case} {trace:?}");
+        assert!(!store.dir().join("fixed-layout.json").exists());
+        if case == "quiet" {
+            assert_eq!(report.done.len(), 11, "{report:?} {trace:?}");
+        } else {
+            assert!(report.stopped.is_some(), "{case} {trace:?}");
+            assert!(!trace.iter().any(|c| c.call == "touch"), "{case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn result_refusal_reports_only_the_observed_evidence() {
+    use crate::control::ResultIssue;
+    for expected in [
+        ResultIssue::Monitor,
+        ResultIssue::Layout,
+        ResultIssue::App,
+        ResultIssue::Channel,
+    ] {
+        let store = temporary();
+        let (phone, control, _) = setup(store.dir());
+        dual_trait_pad(&phone);
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        let invalidate = async {
+            match expected {
+                ResultIssue::Monitor => phone.state().log = Default::default(),
+                ResultIssue::Layout => {
+                    phone.state().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
+                }
+                ResultIssue::App => {
+                    // Keep the listener steady. Only the closing direct
+                    // question sees the other app.
+                    let mut s = phone.state();
+                    s.tree
+                        .as_mut()
+                        .unwrap()
+                        .elements
+                        .last_mut()
+                        .unwrap()
+                        .identifier = Some("StandardInputView;value:6,912".into());
+                    s.launch_samples
+                        .push_back(Ok(Front::App("other.app".into())));
+                }
+                ResultIssue::Channel => {
+                    // Hold the decoder behind the lift while the pinned
+                    // stream disappears during the settling loop.
+                    phone.state().decoding_until = Some(Instant::now() + 900 * MS);
+                    sleep(340 * MS).await;
+                    phone.hide_changes();
+                }
+            }
+        };
+        let how = Read {
+            reader: "cli".into(),
+            is_result: true,
+            ..Read::default()
+        };
+        let ((), (tree, _, issue)) =
+            tokio::join!(biased; invalidate, control.read_for_state(how, false));
+        assert!(tree.is_err(), "{expected:?}");
+        assert_eq!(issue, Some(expected));
+    }
 }

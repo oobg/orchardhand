@@ -2547,7 +2547,7 @@ impl Hands<'_> {
         let inspect = is_part
             && guided.is_none()
             && matches!(run.order, Order::Read { .. } | Order::Choices { .. });
-        let (tree, cover) = self.phone.read_for_state(how, inspect).await;
+        let (tree, cover, _) = self.phone.read_for_state(how, inspect).await;
         if tree.is_ok() {
             // Only now the control module has heard of them.
             self.readers.retain(|reader| !gone.contains(reader));

@@ -20,10 +20,10 @@ use super::{
     App, Ask, Avoid, Basis, Button, CalculatorSkip, Candidate, Change, Changes, Connect, Device,
     Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job,
     Key, KeyPress, KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS,
-    Method, Moves, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT,
-    Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, StopKind, StopStage, Swipe, Tap, TapRead,
-    TapsStop, Target, Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed, VideoSkip,
-    Wait,
+    Method, Moves, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, ResultIssue,
+    RowWhy, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, StopKind, StopStage,
+    Swipe, Tap, TapRead, TapsStop, Target, Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type,
+    Typed, VideoSkip, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -581,6 +581,7 @@ pub(super) struct Worker<C: Connect> {
     app_label: Option<(u64, u64, u64)>,
     // Only for the current tree request, never for reuse or input.
     refused_cover: Option<(Front, tree::Overlay)>,
+    result_issue: Option<ResultIssue>,
     button: Option<snapshot::Button>,
     // Recheck the same listener and layout through permission and finger down.
     prepared_view: Option<snapshot::View>,
@@ -588,6 +589,7 @@ pub(super) struct Worker<C: Connect> {
     pending_tap: Option<batch::TapEvents>,
     // Survives the row's preflight updates until the first actual down.
     verify_launch: bool,
+    launch_veto: Option<Box<seen::LaunchVeto>>,
     // A picture tap needs a new foreground reply after arming, before permission.
     verify_point: bool,
     // First contact from a learned row or a delivered All Clear result.
@@ -760,6 +762,7 @@ impl<C: Connect> Worker<C> {
             prepared_view: None,
             pending_tap: None,
             verify_launch: false,
+            launch_veto: None,
             verify_point: false,
             keypad_contact: None,
             point_watch: None,
@@ -770,6 +773,7 @@ impl<C: Connect> Worker<C> {
             trust_events: false,
             app_label: None,
             refused_cover: None,
+            result_issue: None,
             button: None,
             last_button: None,
             last_app: None,
@@ -1400,9 +1404,17 @@ impl<C: Connect> Worker<C> {
         }
         let sample = self.reader.sample.take();
         let sequence_end = self.sequence_end.take();
+        // A quick scan may already have failed inside the preceding batch.
+        // Only its matching result request can consume that evidence.
+        if sequence_end.is_none()
+            || !matches!(&job.ask, Ask::Tree(how, TreeUse::Screen, _) if how.is_result)
+        {
+            self.result_issue = None;
+        }
         self.prepared_view = None;
         self.pending_tap = None;
         self.verify_launch = false;
+        self.launch_veto = None;
         self.verify_point = false;
         self.choice_watch = None;
         self.trust_events = false;
@@ -1560,7 +1572,7 @@ impl<C: Connect> Worker<C> {
                     .refused_cover
                     .take()
                     .filter(|_| matches!(tree, Err(Unread::Refused(Reason::ScreenMoved))));
-                let _ = tx.send((tree, cover));
+                let _ = tx.send((tree, cover, self.result_issue.take()));
             }
             Ask::Capture(front, compare, tx) => {
                 if let Some((_, stage)) = compare {
@@ -1775,6 +1787,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn invalidate_input(&mut self, at: Instant) {
+        self.launch_veto = None;
         self.reader.state.layouts.learning = None;
         self.reader.state.ax = None;
         self.keypad_contact = None;
@@ -1971,31 +1984,55 @@ impl<C: Connect> Worker<C> {
 
     // --- Reading ---
 
+    fn result_moved(&mut self, issue: ResultIssue) -> Unread {
+        self.result_issue = Some(issue);
+        Unread::Refused(Reason::ScreenMoved)
+    }
+
     fn check_sequence_end(&mut self, end: &mut SequenceEnd, scanning: bool) -> Result<(), Unread> {
         self.check_news()?;
-        let moved = || Unread::Refused(Reason::ScreenMoved);
         if let Some(view) = &mut end.view {
-            let now = self.monitored().ok_or_else(moved)?;
+            let now = self
+                .monitored()
+                .ok_or_else(|| self.result_moved(ResultIssue::Monitor))?;
             // The points are spent. A layout change before the fresh scan
             // no longer moves a target. Pin the layout for the scan itself.
             if !scanning {
                 view.layout = now.layout;
             }
             if now != *view {
-                return Err(moved());
+                let issue = if now.source == view.source
+                    && now.app_changes == view.app_changes
+                    && now.front == view.front
+                {
+                    ResultIssue::Layout
+                } else {
+                    ResultIssue::Monitor
+                };
+                return Err(self.result_moved(issue));
             }
         } else {
             // A process list can still be pending when the last key lifts.
             // A round trip in its log vetoes the result even if both
             // foreground checks and the final AX root agree.
             let revision = self.device.as_ref().and_then(Device::front_revision);
-            let events = end.pending.as_mut().ok_or_else(moved)?;
+            let events = end
+                .pending
+                .as_mut()
+                .ok_or_else(|| self.result_moved(ResultIssue::Monitor))?;
             if scanning {
-                events.update(revision.as_ref())
+                events.update_point(revision.as_ref()).map_err(|kind| {
+                    self.result_moved(if kind == StopKind::PointLayout {
+                        ResultIssue::Layout
+                    } else {
+                        ResultIssue::Monitor
+                    })
+                })?;
             } else {
-                events.before_result(revision.as_ref())
+                events
+                    .before_result(revision.as_ref())
+                    .map_err(|_| self.result_moved(ResultIssue::Monitor))?;
             }
-            .map_err(|_| moved())?;
             if revision.is_some_and(|r| {
                 r.unclear
                     || r.provisional
@@ -2003,7 +2040,7 @@ impl<C: Connect> Worker<C> {
                         .as_deref()
                         .is_some_and(|f| !is_expected(f, &end.expect))
             }) {
-                return Err(moved());
+                return Err(self.result_moved(ResultIssue::Monitor));
             }
             if !scanning {
                 end.view = self
@@ -2066,11 +2103,14 @@ impl<C: Connect> Worker<C> {
             .front
             .as_ref()
             .is_none_or(|f| !is_expected(f, &end.expect))
-            || read.tree.app_mark() != end.app_mark
+        {
+            return Err(self.result_moved(ResultIssue::Monitor));
+        }
+        if read.tree.app_mark() != end.app_mark
             || end.way.is_none()
             || read.tree.screen.orientation != end.way
         {
-            return Err(Unread::Refused(Reason::ScreenMoved));
+            return Err(self.result_moved(ResultIssue::Layout));
         }
         if !read.is_sure {
             return Err(Unread::Refused(Reason::KeptChanging));
@@ -2598,6 +2638,9 @@ impl<C: Connect> Worker<C> {
         let root_changed = baseline.is_some_and(|previous| previous != label);
         let protected = self.protected_root(&raw);
         if (self.reader.managed || launching) && (root_changed || protected) {
+            if how.is_result && root_changed {
+                self.result_issue = Some(ResultIssue::Layout);
+            }
             if raw.has_ended
                 && root_changed
                 && !protected
@@ -2670,6 +2713,9 @@ impl<C: Connect> Worker<C> {
         };
         // A matching process list cannot overrule a different AX root.
         if (!is_open && after != before) || (sequence_result && root_changed) {
+            if sequence_result && root_changed {
+                self.result_issue = Some(ResultIssue::Layout);
+            }
             return Err(moved());
         }
         // A direct closing answer can itself supply the first process
@@ -4126,6 +4172,7 @@ impl<C: Connect> Worker<C> {
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
         self.check_layout()?;
+        self.check_launch_veto()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
         if let Some(events) = &mut self.point_watch {
             events

@@ -1429,11 +1429,27 @@ When `display_skip=moving`, `display_why` identifies the failed display check. T
 `no_changes`, `no_sample`, `not_still`, `mark_unstable`, `incomplete_frame`, `keypad_changed`,
 `channel_changed`, `scene_changed` and `expired`. The comparison during the display read includes
 the bottom of the screen. A fading Home indicator can trigger a full screen read.
+When `taps_stop=row_direction`, `row_why` identifies the check that stopped the row.
+It distinguishes preparation, missing or changed orientation, launch events and foreground,
+motion, a timeout, a lost watch, a retained or incomplete frame, and a missed layout deadline.
 When `taps_stop=permit`, `permit_why` distinguishes `deadline_dynamic` and `deadline_static`
 from a failed repeat check at entry (`repeat_entry`) or during a wait (`repeat_poll`).
 Other codes are `dispatch`, `no_contact`, `surface`, `frame_changed`, `incomplete_frame`,
 `direction`, `heartbeat`, `foreground`, `layout`, `cancelled` and `launch`.
 These fields appear only with `--timing`. Codes contain no screen text, identifiers or paths.
+
+For a sequence result, `app_changed` requires a direct check that found a different app.
+`result_layout_changed` means the AX root, layout or direction failed its check.
+`result_monitor_lost` means continuous foreground confirmation was lost.
+`result_channel_changed` means the video channel disappeared or was replaced.
+A missing result does not undo any taps. Check the screen before sending more input.
+
+After motion stops, the layout cache allows one second for decoded pictures and 150 ms
+to verify a quiet picture. More decoded pictures alone cannot extend that budget.
+A new motion event still requires a fresh settle. If the decoder keeps redrawing, the
+ordinary accessibility scan can start without saving a layout. Contact still requires
+confirmation of the same pre-scan frame on the same stream through permission.
+The result screen cannot prove where the keys were before the first tap.
 
 With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.

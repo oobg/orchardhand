@@ -485,6 +485,7 @@ impl<C: Connect> Worker<C> {
             None => self.layout_version().await,
         };
         if !self.same_video(None, &video) {
+            self.skip(CalculatorSkip::Row(RowWhy::LayoutVideo));
             return Err(Reason::ScreenMoved);
         }
         let Some(view) = self
@@ -496,6 +497,7 @@ impl<C: Connect> Worker<C> {
         };
         if tree.front.as_ref() != Some(&view.front) {
             self.skip(CalculatorSkip::Frame(VideoSkip::Mismatch));
+            self.skip(CalculatorSkip::Row(RowWhy::LayoutFront));
             return Err(Reason::ScreenMoved);
         }
         // A fully settled picture can precede a slow AX scan just as it
@@ -507,7 +509,12 @@ impl<C: Connect> Worker<C> {
             opening.retained = Some(came);
             self.verify_launch = true;
         }
-        self.await_launch_picture(&opening).await?;
+        self.await_launch_picture(&opening)
+            .await
+            .map_err(|(why, reason)| {
+                self.skip(CalculatorSkip::Row(why));
+                reason
+            })?;
         let Some(version) = version else {
             self.skip(CalculatorSkip::Layout(SkipReason::Version));
             return Ok(());
@@ -523,6 +530,7 @@ impl<C: Connect> Worker<C> {
             .is_some();
         let Some(pixels) = self.keypad_digest(layout.keypad_y / layout.height, frame) else {
             self.skip(CalculatorSkip::Layout(SkipReason::Pixels));
+            self.skip(CalculatorSkip::Row(RowWhy::LayoutFrame));
             return Err(Reason::ScreenMoved);
         };
         layout.check = layout.checksum(&version, frame, pixels);
@@ -897,7 +905,10 @@ impl<C: Connect> Worker<C> {
             self.ask_for(expect).await?;
         }
         if let Some(opening) = opening
-            && self.await_launch_picture(&opening).await?
+            && self
+                .await_launch_picture(&opening)
+                .await
+                .map_err(|(_, reason)| reason)?
         {
             self.confirm_launch(expect, opening.settle_by).await?;
         }
@@ -925,7 +936,10 @@ impl<C: Connect> Worker<C> {
     // Reconciliation can outlast the freshness of the last decoded picture.
     // A fragmented unit can also hide the decoder until its last packet.
     // Only finish a specific, already arriving picture on the same chain.
-    async fn await_launch_picture(&mut self, opening: &seen::Opening) -> Result<bool, Reason> {
+    async fn await_launch_picture(
+        &mut self,
+        opening: &seen::Opening,
+    ) -> Result<bool, (RowWhy, Reason)> {
         use crate::control::TapFrame;
         let frame = opening.frame;
         let video = &Some((opening.scene, opening.stream.clone()));
@@ -933,10 +947,12 @@ impl<C: Connect> Worker<C> {
             // The ordinary AX path already checks direction and foreground
             // after permission. The retained picture can only veto it.
             // No decoder wait or newer picture is allowed on this path.
-            self.check_prepared_view()?;
-            self.check_retained(frame, came)?;
+            self.check_prepared_view()
+                .map_err(|e| (RowWhy::LayoutWatch, e))?;
+            self.check_retained(frame, came)
+                .map_err(|e| (RowWhy::RetainedFrame, e))?;
             if !self.same_video(None, video) {
-                return Err(Reason::ScreenMoved);
+                return Err((RowWhy::LayoutVideo, Reason::ScreenMoved));
             }
             return Ok(false);
         }
@@ -945,20 +961,24 @@ impl<C: Connect> Worker<C> {
         let mut draining = None;
         let mut waited = false;
         loop {
-            self.check_prepared_view()?;
+            self.check_prepared_view()
+                .map_err(|e| (RowWhy::LayoutWatch, e))?;
             if !self.same_video(None, video) {
-                return Err(Reason::ScreenMoved);
+                return Err((RowWhy::LayoutVideo, Reason::ScreenMoved));
             }
             if waited && Instant::now() >= deadline {
-                return Err(Reason::ScreenMoved);
+                return Err((RowWhy::LayoutDeadline, Reason::ScreenMoved));
             }
             if let Some((start, _)) = draining {
-                let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
+                let device = self
+                    .device
+                    .as_ref()
+                    .ok_or((RowWhy::LayoutMarker, Reason::ScreenMoved))?;
                 if device.launch_frame_start() != Some(start)
                     || !device.stationary_frame(start)
                     || Instant::now() >= until
                 {
-                    return Err(Reason::ScreenMoved);
+                    return Err((RowWhy::LayoutMarker, Reason::ScreenMoved));
                 }
             }
             let reason = match self.calculator_layout_frame(None) {
@@ -966,7 +986,7 @@ impl<C: Connect> Worker<C> {
                     if let Some((start, _)) = draining
                         && self.completed_result() != Some((frame, start))
                     {
-                        return Err(Reason::ScreenMoved);
+                        return Err((RowWhy::LayoutMarker, Reason::ScreenMoved));
                     }
                     if Instant::now() >= deadline
                         && (waited
@@ -976,20 +996,23 @@ impl<C: Connect> Worker<C> {
                                 .and_then(Device::launch_frame_start)
                                 .is_some())
                     {
-                        return Err(Reason::ScreenMoved);
+                        return Err((RowWhy::LayoutDeadline, Reason::ScreenMoved));
                     }
                     return Ok(waited);
                 }
                 Ok(_) => VideoSkip::Mismatch,
                 Err(reason) => reason,
             };
-            let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
+            let device = self
+                .device
+                .as_ref()
+                .ok_or((RowWhy::LayoutFrame, Reason::ScreenMoved))?;
             if reason == VideoSkip::StaleAge
                 && Instant::now() < until
                 && let picture @ TapFrame::Current { came, .. } = device.tap_frame()
             {
                 if seen::mark(picture) != Some(frame) {
-                    return Err(Reason::ScreenMoved);
+                    return Err((RowWhy::LayoutFrame, Reason::ScreenMoved));
                 }
                 // Only advancing output behind one already SR-covered
                 // marker buys more time. Neither a new packet, an open
@@ -1001,7 +1024,7 @@ impl<C: Connect> Worker<C> {
                 {
                     if let Some((_, previous)) = draining {
                         if came < previous {
-                            return Err(Reason::ScreenMoved);
+                            return Err((RowWhy::LayoutFrame, Reason::ScreenMoved));
                         }
                         if came > previous {
                             until = deadline.min(Instant::now() + seen::PAD_QUIET);
@@ -1011,7 +1034,8 @@ impl<C: Connect> Worker<C> {
                 }
                 waited = true;
                 self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
-                    .await?;
+                    .await
+                    .map_err(|e| (RowWhy::LaunchWait, e))?;
                 continue;
             }
             if draining.is_none()
@@ -1024,13 +1048,14 @@ impl<C: Connect> Worker<C> {
                 && start <= Instant::now()
                 && self
                     .finish_marked_frame(frame, video, start, FrameWait::Launch { deadline })
-                    .await?
+                    .await
+                    .map_err(|e| (RowWhy::LayoutMarker, e))?
                     .is_some()
             {
                 return Ok(true);
             }
             self.skip(CalculatorSkip::Frame(reason));
-            return Err(Reason::ScreenMoved);
+            return Err((RowWhy::LayoutFrame, Reason::ScreenMoved));
         }
     }
 

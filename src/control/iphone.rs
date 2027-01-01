@@ -892,6 +892,9 @@ const NEXT_QUESTION: Duration = Duration::from_secs(2);
 
 impl Questions {
     async fn front(&mut self, epoch: &front::Epoch) -> Result<Front, Fault> {
+        // A previous question may have occupied this slot across a change.
+        // Check inside the serialized service before sending either RPC.
+        epoch.check()?;
         let asked = Instant::now();
         let keyboard_asked = KeyboardOrder::next();
         let service = Processes::rsd_service_name();

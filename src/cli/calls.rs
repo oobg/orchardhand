@@ -54,6 +54,8 @@ pub struct Skips {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permit_why: Option<crate::control::PermitWhy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_why: Option<crate::control::RowWhy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ac_skip: Option<SkipReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taps_stop: Option<TapsStop>,
@@ -405,6 +407,9 @@ impl<D: Device> Device for Measured<D> {
                     skips.display_skip = Some(SkipReason::Moving);
                     skips.display_why = Some(why);
                 }
+            }
+            CalculatorSkip::Row(why) => {
+                skips.row_why.get_or_insert(why);
             }
             CalculatorSkip::Permit(why) => {
                 if skips.taps_stop.is_none() {

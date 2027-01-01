@@ -1559,12 +1559,24 @@ impl Session {
         };
         let control = self.control.clone();
         let asked = self.switcher.asks();
+        let result = how.is_result;
         let reading = self.watched(control.read_for_state(how, query == Query::Inspect));
-        let ((tree, cover), stopped) = timer.time("read", reading).await;
+        let ((tree, cover, issue), stopped) = timer.time("read", reading).await;
         if let Some(why) = stopped {
             return Err(why);
         }
-        let changed = || Why::new(Code::AppChanged, CHANGED_WHILE_READING);
+        let changed = || {
+            use control::ResultIssue;
+            if !result || issue == Some(ResultIssue::App) {
+                return Why::new(Code::AppChanged, CHANGED_WHILE_READING);
+            }
+            let code = match issue {
+                Some(ResultIssue::Layout) => Code::ResultLayoutChanged,
+                Some(ResultIssue::Channel) => Code::ResultChannelChanged,
+                _ => Code::ResultMonitorLost,
+            };
+            Why::new(code, code.means())
+        };
         let tree = match tree {
             Ok(tree) => tree,
             Err(unread @ Unread::Refused(_)) => {
