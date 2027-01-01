@@ -96,6 +96,7 @@ pub struct Phone {
     pub during_arm: Option<ArmEdit>,
     pub after_capture: Option<ArmEdit>,
     pub during_front: Option<ArmEdit>,
+    pub during_direction: Option<ArmEdit>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -226,6 +227,7 @@ impl Fake {
             during_arm: None,
             after_capture: None,
             during_front: None,
+            during_direction: None,
             edit_tree: None,
             no_changes: false,
             capture_time: Duration::ZERO,
@@ -425,7 +427,10 @@ impl Device for Fake {
         let phone = self.clone();
         Box::pin(async move {
             ready.await.ok()?;
-            let p = phone.at();
+            let mut p = phone.at();
+            if let Some(edit) = p.during_direction.take() {
+                edit(&mut p);
+            }
             if p.missing_direction == Some(p.orientation_requests) {
                 return None;
             }
