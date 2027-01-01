@@ -8,6 +8,7 @@ use super::*;
 pub(super) struct Clear {
     pad: Tree,
     top: f64,
+    bottom: f64,
     pixels: seen::FrameMark,
     stream: Changes,
     reported: bool,
@@ -285,9 +286,21 @@ impl<C: Connect> Worker<C> {
         if !(crate::control::TOP_EDGE..1.).contains(&top) {
             return None;
         }
+        // The system Home indicator can redraw independently of the
+        // keypad. Keep the full width and every row touched by a control,
+        // including fractional luma/chroma rows at the edge. If AX cannot
+        // bound a control, compare through the very last pixel.
+        let height = tree.screen.height?;
+        let bottom = tree
+            .elements
+            .iter()
+            .filter(|key| matches!(key.kind, tree::Kind::Key | tree::Kind::Button))
+            .map(|key| key.frame.map_or(1., |f| (f.y + f.height) / height))
+            .fold(crate::control::BOTTOM_EDGE, f64::max)
+            .min(1.);
         let (pixels, stream) = match picture {
-            Some((frame, stream)) => (seen::mark_from(frame, top)?, stream),
-            None => (self.pad_pixels(top)?, self.watched_still()?.1),
+            Some((frame, stream)) => (seen::mark_between(frame, top, bottom)?, stream),
+            None => (self.pad_pixels(top, bottom)?, self.watched_still()?.1),
         };
         let reported = match self.device.as_ref()?.input_surface() {
             Some((front, size)) if Some(&front) == tree.front.as_ref() && size == tree.screen => {
@@ -299,16 +312,22 @@ impl<C: Connect> Worker<C> {
         Some(Clear {
             pad,
             top,
+            bottom,
             pixels,
             stream,
             reported,
         })
     }
 
-    pub(super) fn same_keypad(&mut self, clear: &Clear) -> bool {
+    // Bind the post-lift comparison and the original pad comparison to
+    // one decoded picture, including its generation and receipt time.
+    pub(super) fn same_keypad(&mut self, clear: &Clear, expected: seen::FrameMark) -> bool {
         self.watched_still()
             .is_some_and(|(_, live)| live.same_channel(&clear.stream))
-            && self.pad_pixels(clear.top) == Some(clear.pixels)
+            && self.result_picture().is_some_and(|picture| {
+                seen::mark(picture.clone()) == Some(expected)
+                    && seen::mark_between(picture, clear.top, clear.bottom) == Some(clear.pixels)
+            })
     }
 
     pub(super) fn offer_clear(
@@ -328,7 +347,7 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Ac(SkipReason::Frame));
             return;
         };
-        if !self.same_keypad(&clear) {
+        if !self.same_keypad(&clear, frame) {
             self.skip(CalculatorSkip::Ac(SkipReason::Pixels));
             return;
         }
@@ -608,7 +627,10 @@ impl<C: Connect> Worker<C> {
                 && (self.calculator_frame_after(selected_at) == cached.frame
                     || cached.result_bounds.is_some()
                         && selected_at.is_none()
-                        && self.result_frame() == cached.frame)
+                        && (self.result_frame() == cached.frame
+                            || cached
+                                .frame
+                                .is_some_and(|frame| self.pending_clear_frame(frame))))
                 && self.same_video(None, &cached.video)
                 && self.monitored_screen().as_ref() == Some(&cached.view);
         }

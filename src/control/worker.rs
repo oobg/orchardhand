@@ -4728,9 +4728,14 @@ impl<C: Connect> Worker<C> {
                         contact.live = true;
                     }
                     if contact.stationary_since.is_some()
-                        && self.stationary_mark() == Some(contact.frame)
+                        && let Some((frame, came)) = self.completed_result()
+                        && frame == contact.frame
+                        && came.elapsed() >= seen::PAD_QUIET
                     {
-                        contact.confirmed = Some(Instant::now());
+                        contact.confirmed = Some(layout::Confirmed {
+                            came,
+                            checked: Instant::now(),
+                        });
                     }
                     self.keypad_contact = Some(contact);
                     // Confirm again after permission, including a direct

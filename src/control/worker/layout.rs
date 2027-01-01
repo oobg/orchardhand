@@ -32,7 +32,13 @@ pub(super) struct Contact {
     pub(super) live: bool,
     pub(super) isolated: bool,
     pub(super) stationary_since: Option<Instant>,
-    pub(super) confirmed: Option<Instant>,
+    pub(super) confirmed: Option<Confirmed>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Confirmed {
+    pub(super) came: Instant,
+    pub(super) checked: Instant,
 }
 
 impl Layout {
@@ -203,6 +209,12 @@ impl Cache {
         }
     }
 
+    pub(super) fn check_pad(&mut self, tree: &Tree) {
+        if self.known.is_some() && !self.matches_pad(tree) {
+            self.invalidate();
+        }
+    }
+
     pub(super) fn check_version(&mut self, apps: &[App]) {
         if let Some(old) = &self.known
             && calculator_version(apps) != Some(old.version.as_str())
@@ -293,7 +305,18 @@ impl Cache {
         self.version.is_some() || self.checking_version()
     }
 
-    pub(super) fn finish(&mut self, ok: bool, launched: bool) -> Result<(), SkipReason> {
+    pub(super) fn finish(
+        &mut self,
+        ok: bool,
+        launched: bool,
+        stopped_at_home: bool,
+    ) -> Result<(), SkipReason> {
+        // A Home reply before selection says nothing about the saved pad.
+        // Drop the session candidate, never save a failed launch.
+        if stopped_at_home && !self.hit && self.learning.is_none() {
+            self.known = None;
+            return Ok(());
+        }
         self.learning = None;
         let hit = std::mem::take(&mut self.hit);
         if !ok {
@@ -937,7 +960,9 @@ impl<C: Connect> Worker<C> {
         if let Some(since) = stationary {
             while !self.stationary_contact(since, after, frame) {
                 self.check_prepared_view()?;
-                if Instant::now() >= until || self.result_frame() != Some(frame) {
+                if Instant::now() >= until
+                    || self.result_frame() != Some(frame) && !self.pending_clear_frame(frame)
+                {
                     return Err(Reason::Interrupted);
                 }
                 self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))

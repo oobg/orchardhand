@@ -24,7 +24,7 @@ impl Drop for Pending {
 pub(super) struct Display {
     handle: Vec<u8>,
     clear: Option<snapshot::Clear>,
-    settled: Option<seen::FrameMark>,
+    settled: Option<(seen::FrameMark, bool)>,
     view: snapshot::View,
     how: Read,
     began: Instant,
@@ -326,17 +326,21 @@ impl<C: Connect> Worker<C> {
             // than 150 ms forever. Require identical app pixels over that
             // interval, or a single retained, fully decoded final picture.
             let flicker = self.is_flickering();
-            let sample = flicker.then(|| self.result_sample()).flatten();
+            // A quiet motion detector can miss small app changes. Keep a
+            // full post-lift reference even when it reports no flicker.
+            let sample = (flicker || decoded && display)
+                .then(|| self.result_sample())
+                .flatten();
             let stable = if let Some((mark, came, complete)) = sample {
                 let current = (scene, mark);
                 let (old, since) = first.get_or_insert((current, came));
                 if *old != current || came < *since {
                     (*old, *since) = (current, came);
                 }
-                complete && since.elapsed() >= seen::PAD_QUIET
+                (complete || !flicker) && since.elapsed() >= seen::PAD_QUIET
             } else {
                 first = None;
-                !flicker && (!decoded || self.result_frame().is_some())
+                !flicker && (!decoded || !display && self.result_frame().is_some())
             };
             if scene.is_still
                 && stable
@@ -345,10 +349,12 @@ impl<C: Connect> Worker<C> {
                     .as_ref()
                     .ok()
                     .and_then(|candidate| candidate.as_ref()?.clear.as_ref())
-                    .is_none_or(|clear| self.same_keypad(clear))
+                    .is_none_or(|clear| {
+                        sample.is_some_and(|(mark, _, _)| self.same_keypad(clear, mark))
+                    })
             {
                 if let Ok(Some(display)) = &mut end.display {
-                    display.settled = sample.map(|(mark, _, _)| mark);
+                    display.settled = sample.map(|(mark, _, _)| (mark, flicker));
                 }
                 return Ok(());
             }
@@ -366,11 +372,13 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    fn same_display(&mut self, settled: Option<seen::FrameMark>) -> bool {
+    fn same_display(&mut self, settled: Option<(seen::FrameMark, bool)>) -> bool {
         match settled {
-            Some(before) => self
-                .completed_result()
-                .is_some_and(|(mark, _)| mark == before),
+            Some((before, required_complete)) => {
+                let flicker = required_complete || self.is_flickering();
+                self.result_sample()
+                    .is_some_and(|(mark, _, complete)| mark == before && (!flicker || complete))
+            }
             None => !self.is_flickering(),
         }
     }

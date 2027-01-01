@@ -483,8 +483,12 @@ identifiers. It compares the public labels and kinds, requires the same reader a
 acknowledgement of the full result. Clear can consume this map once. A tap on C cannot establish
 All Clear. For an explicit AC tapped with `--wait seen`, a changed display can supply a second
 one-use AC candidate. It requires a new stationary picture after lift on the same stream, the
-original listener generation and identical pixels from the top of AC down. The second selection
-repeats the bounds, direction and post-permission foreground checks and cannot renew itself.
+original listener generation and identical keypad pixels. The comparison covers the full width
+from the top of AC through at least 95% of the display height. It extends through the lowest
+button or key, including partial chroma rows. Missing control bounds require the entire bottom
+strip. Only the comparison with the pre-tap keypad can exclude a Home indicator redraw
+below the controls. The second selection repeats the bounds, direction and post-permission
+foreground checks and cannot renew itself.
 
 When a Calculator row has to read its keys, a cold decoder can request its first key frame
 on the existing stream during that scan. For a single named Calculator tap that needs feedback,
@@ -566,7 +570,10 @@ The minimum animation hold still starts at the actual launch reply. After the an
 it allows up to 500 ms within the launch deadline for the monitored app and keypad picture
 before looking up the layout or starting the first scan. When the arrival
 invalidates its process list, the worker asks for the replacement during the launch animation.
-Only the listener can reconcile it on a later lock heartbeat. A matching app version, file and
+Only the listener can reconcile it on a later lock heartbeat. A failed launch that stays on Home
+before selecting keys discards the session candidate and leaves the saved file alone. An idle
+refresh without video coverage drops the live screen. A conflicting keypad, protected app
+or lock still invalidates the file. A matching app version, file and
 portrait picture are also required. On the first launch after reconnecting, the worker checks a
 checksum of the private layout, build, encoded dimensions, visible crop and keypad. The worker
 hashes the visible planes from the top edge of the first fixed key down. The number above the
@@ -592,9 +599,12 @@ frame is still required. The direction check catches a silent half turn even whe
 
 If no new decoded frame arrives in 60 ms, only a standalone All Clear from a delivered result
 can use the stationary path. The last frame must match, the scene and listener must remain
-unchanged, and uninterrupted dated video must extend past permission. The worker requires
-a new orientation check and a post-permission lock heartbeat. A decoder or stream loss
-invalidates this check. The ordinary path retains its original frame deadline.
+unchanged, and the worker needs a caught-up decoder or uninterrupted dated video through
+permission. A new packet can temporarily remove the completion mark from a previously
+confirmed picture. While the exact picture, receipt time and stream still match, the worker
+can wait within the original 450 ms selection window. Dispatch still requires a complete
+picture or dated coverage, a new orientation check and a post-permission lock heartbeat.
+A decoder or stream loss invalidates this check. Active video keeps its 60 ms deadline.
 
 All Clear remembers whether a separate bounds report was available when the result was delivered.
 If that report disappears before selection, a fresh AX comparison must confirm the same public map
@@ -637,17 +647,21 @@ that same Home Screen (SpringBoard) or permitted app before naming the requested
 the order of both against the pre-launch observation, including the first publication even though it does
 not invalidate a snapshot. If the launch answer precedes the notification and the listener still names
 the permitted starting app, the worker waits up to the settling limit before the first scan, keeping
-the same channel and history. Once the target arrives, every subsequent foreground must name it.
-A new list naming the starting screen again counts as a return even if the listener last published it
-provisionally. A heartbeat repeating a cached screen supplies no new foreground evidence.
+the same channel and history. Once the target settles, every subsequent foreground must name it.
+A return to the starting screen after reconciliation stops the row. A heartbeat repeating a
+cached screen supplies no new foreground evidence.
 A direct answer naming Home before the first publication still counts in the launch history.
 It stops a launch from another app, even if the only notification so far was that app leaving.
 The answer alone cannot establish a monitor baseline.
 A process notification can also name an app that is not in front. The listener keeps its identity
 without publishing it as an arrival. The starting screen's departure can arrive late, even during
 the first scan. The requested app may report a background state before it first comes to the front.
-A departure of that app after its arrival
-stops the row. SpringBoard has the same identity in a list and a notification, even if only its
+A departure after arrival stops the row, with one launch exception. Before the first
+reconciliation, removing Calculator from a cached process list can expose the original
+Home screen. A direct Home answer can then authorize waiting within the original launch
+deadline. The worker still needs a new Calculator arrival. A Home notification, a departure
+after reconciliation or a different intervening process vetoes this exception.
+SpringBoard has the same identity in a list and a notification, even if only its
 name or bundle ID is present. The system UI and widget processes excluded from the foreground
 list can still invalidate the layout. The launch check fails if its bounded history is incomplete.
 A touch, lock, gap, unknown departure, different app or return to the starting screen still stops the row.
@@ -741,7 +755,11 @@ It cannot make a fresh protected result available within a second at these devic
 
 When a reconciled listener covers the keypad scan and the whole row, the worker can instead
 ask for the display's `Identifier` on that listener using [the attribute query](screen-reading-protocol.md#54-reading-attributes).
-Only a numeric `StandardInputView;value:` reply qualifies. The response contains just that element.
+With decoded video the worker compares post-lift app pixels over 150 ms even when the motion
+detector reports no flicker. This comparison includes the bottom strip. The same picture
+must also match the original keypad if the scan supplied an AC candidate. A persistent key
+change requires a full reading. Only a numeric `StandardInputView;value:` reply qualifies.
+The response contains just that element.
 A new process list checks the bundle even without exclusions because an identifier has no AX root
 and a heartbeat can miss a switch. Lock and orientation checks run alongside the list.
 In `one_display_question_replaces_the_result_dump`, a simulated 240 ms query and a 150 ms
