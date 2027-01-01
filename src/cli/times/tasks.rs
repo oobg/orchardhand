@@ -159,12 +159,21 @@ fn is_counted(dir: &Path) -> bool {
 pub struct Began {
     address: Address,
     at: SystemTime,
+    history: Option<history::Since>,
 }
 
 impl Began {
-    pub fn now(address: Address) -> Self {
+    pub fn now(dir: &Path, address: Address) -> Self {
         let at = SystemTime::now();
-        Self { address, at }
+        Self {
+            address,
+            at,
+            history: history::since(dir),
+        }
+    }
+
+    pub fn in_history(&self, dir: &Path) -> bool {
+        self.history.is_some() && self.history == history::since(dir)
     }
 }
 
@@ -181,7 +190,11 @@ pub fn note(
     }
     let lock = saved::lock(dir, super::FILE)?;
     // The owner may have turned it off or chosen another iPhone meanwhile.
-    if !is_counted(dir) || !began.address.is_saved_in(dir) || was_forgotten(&lock, began.at) {
+    if !is_on(dir)
+        || !began.in_history(dir)
+        || !began.address.is_saved_in(dir)
+        || was_forgotten(&lock, began.at)
+    {
         return Ok(());
     }
     let mut tasks = load(dir);
@@ -273,7 +286,7 @@ mod tests {
     fn the_first_times_are_compared_with_the_last_ones() {
         let store = temporary();
         let dir = store.dir();
-        let began = Began::now(saved_iphone(dir));
+        let began = Began::now(dir, saved_iphone(dir));
         let add = |ms| {
             let took = Duration::from_millis(ms);
             note(dir, (Kind::Preset, "x"), Some("a"), &began, took).unwrap();
@@ -307,11 +320,67 @@ mod tests {
     }
 
     #[test]
+    fn a_run_counts_only_when_it_started_with_history_on() {
+        use crate::cli::runs::{Run, State};
+
+        let store = temporary();
+        let dir = store.dir();
+        let address = saved_iphone(dir);
+        let start = || {
+            let run = Run::start(dir, None, "daily", None).unwrap().unwrap();
+            let mut run = run.timed_on(Some(address.clone()));
+            run.begins();
+            run
+        };
+        start().finish(State::Sent);
+        let run = start();
+        history::switch(dir, true).unwrap();
+        run.finish(State::Sent);
+        assert_eq!(list(dir, |_| None)[0].count, 2);
+
+        history::switch(dir, false).unwrap();
+        let run = start();
+        history::switch(dir, true).unwrap();
+        run.finish(State::Sent);
+        assert!(!dir.join(FILE).exists(), "{:?}", list(dir, |_| None));
+        start().finish(State::Sent);
+        assert_eq!(list(dir, |_| None)[0].count, 1);
+    }
+
+    #[test]
+    fn a_preset_counts_only_when_it_started_with_history_on() {
+        let store = temporary();
+        let dir = store.dir();
+        let address = saved_iphone(dir);
+        let record = |began: &Began| {
+            note(
+                dir,
+                (Kind::Preset, "daily"),
+                Some("a"),
+                began,
+                Duration::from_millis(123),
+            )
+            .unwrap();
+        };
+        history::switch(dir, false).unwrap();
+        let began = Began::now(dir, address.clone());
+        history::switch(dir, true).unwrap();
+        record(&began);
+        assert!(
+            !dir.join(FILE).exists(),
+            "{:?}",
+            list(dir, |_| Some("a".into()))
+        );
+        record(&Began::now(dir, address));
+        assert_eq!(names(dir), ["daily"]);
+    }
+
+    #[test]
     fn nothing_is_noted_when_it_is_off_or_for_another_iphone() {
         let store = temporary();
         let dir = store.dir();
         let address = saved_iphone(dir);
-        let began = Began::now(address.clone());
+        let began = Began::now(dir, address.clone());
         let add = |began: &Began| {
             note(dir, (Kind::Run, "x"), None, began, Duration::ZERO).unwrap();
         };
@@ -328,14 +397,14 @@ mod tests {
         // It was under way when the owner deleted the times.
         add(&began);
         assert!(!dir.join(FILE).exists());
-        add(&Began::now(address.clone()));
+        add(&Began::now(dir, address.clone()));
         assert_eq!(names(dir), ["x"]);
         drop(super::super::forget(dir).unwrap());
         assert!(!dir.join(FILE).exists());
 
         let pairing = dir.join("pairing.plist");
         let other = Address::new("100.64.0.9".parse().unwrap(), 1, &pairing).unwrap();
-        add(&Began::now(other));
+        add(&Began::now(dir, other));
         assert!(!dir.join(FILE).exists());
         // A damaged one is like none.
         fs::write(dir.join(FILE), "{").unwrap();
@@ -346,7 +415,7 @@ mod tests {
     fn many_runs_push_out_no_preset() {
         let store = temporary();
         let dir = store.dir();
-        let began = Began::now(saved_iphone(dir));
+        let began = Began::now(dir, saved_iphone(dir));
         let add = |kind, name: &str, steps| {
             note(dir, (kind, name), steps, &began, Duration::ZERO).unwrap();
         };
