@@ -869,15 +869,15 @@ async fn device556_a_late_publication_cannot_erase_a_veto() {
 async fn device555_saved_layout_does_not_extend_a_persistent_home() {
     use crate::control::{Reason, TapsStop};
 
-    for confirmed in [false, true] {
+    for (confirmed, cached) in [(false, false), (false, true), (true, false), (true, true)] {
         for delay in [320, 300, 280, 60, 0] {
             let store = temporary();
-            {
+            if cached {
                 let (phone, control, calls) = setup(store.dir());
                 stationary_pad(&phone);
                 run(&control, &calls, true).await;
             }
-            assert!(store.dir().join("fixed-layout.json").is_file());
+            assert_eq!(store.dir().join("fixed-layout.json").is_file(), cached);
             let (phone, control, calls) = setup(store.dir());
             stationary_pad(&phone);
             assert_eq!(control.front().await.unwrap(), Front::Home);
@@ -1556,7 +1556,7 @@ async fn late_full_result_frame_keeps_the_delivered_clear() {
 
 #[tokio::test(start_paused = true)]
 async fn relaunch_invalidated_arm_sample_only_repeats_the_question() {
-    for veto in [false, true] {
+    for (veto, moving) in [(false, false), (false, true), (true, false), (true, true)] {
         let store = temporary();
         let (phone, control, calls) = setup(store.dir());
         stationary_pad(&phone);
@@ -1564,6 +1564,15 @@ async fn relaunch_invalidated_arm_sample_only_repeats_the_question() {
         phone.state().moving_keypad = true;
         let device = phone.clone();
         phone.after_reading(move || {
+            // The closing question and the invalidated arm reply both
+            // race motion. Only a settled retry may authorize the row.
+            if !moving {
+                let listener = device.clone();
+                device.at_question(device.questions() + 3, move || {
+                    listener.state().moving_keypad = false;
+                    listener.tell();
+                });
+            }
             let mut state = device.state();
             state.launch_samples.extend([
                 Ok(Front::App(CALCULATOR.into())),
@@ -1580,11 +1589,15 @@ async fn relaunch_invalidated_arm_sample_only_repeats_the_question() {
         let began = Instant::now();
         let report = control.tap_sequence(batch).await;
         let trace = calls.since(began);
-        assert_eq!(report.stopped.is_some(), veto, "{report:?} {trace:?}");
+        assert_eq!(
+            report.stopped.is_some(),
+            veto || moving,
+            "{report:?} {trace:?}"
+        );
         assert_eq!(calls.skips().front_changed, Some(1), "{trace:?}");
         assert_eq!(trace.iter().filter(|c| c.call == "launch").count(), 1);
-        assert_eq!(trace.iter().any(|c| c.call == "touch"), !veto);
-        if veto {
+        assert_eq!(trace.iter().any(|c| c.call == "touch"), !veto && !moving);
+        if veto || moving {
             assert_eq!(
                 calls.skips().taps_stop,
                 Some(crate::control::TapsStop::RowDirection)
@@ -3576,4 +3589,52 @@ async fn device560_replacement_scan_reports_the_missing_opening_proof() {
         calls.skips().layout_skip,
         Some(crate::control::SkipReason::Recheck)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn device560_moving_listener_vetoes_the_row_even_without_a_disk_candidate() {
+    for native in [false, true] {
+        for case in ["available", "busy", "removed", "cold"] {
+            let store = temporary();
+            let (phone, control, calls) = setup(store.dir());
+            phone.state().no_surface = native;
+            let file = store.dir().join("fixed-layout.json");
+            if case != "cold" {
+                run(&control, &calls, true).await;
+                assert!(file.is_file());
+                phone.show(Front::Home);
+                sleep(60 * MS).await;
+                phone.state().actions.clear();
+            }
+            let _held = match case {
+                "busy" => Some(crate::cli::saved::lock(store.dir(), "fixed-layout.json").unwrap()),
+                "removed" => {
+                    fs::remove_file(&file).unwrap();
+                    None
+                }
+                _ => None,
+            };
+            phone.state().moving_keypad = true;
+            let mut batch = open_sum();
+            batch.keep_out.push("protected.app".into());
+            calls.clear();
+            let began = Instant::now();
+            let report = control.tap_sequence(batch).await;
+            let trace = calls.since(began);
+            let downs = phone
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("down"))
+                .count();
+            let ax = trace.iter().filter(|c| c.call == "read elements").count();
+            eprintln!(
+                "{native} {case} AX={ax} downs={downs} stopped={}",
+                report.stopped.is_some()
+            );
+            assert!(phone.state().moving_keypad);
+            assert_eq!(ax, 1);
+            assert_eq!(downs, 0, "{native} {case}");
+            assert!(report.stopped.is_some(), "{native} {case}");
+        }
+    }
 }

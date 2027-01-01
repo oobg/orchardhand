@@ -510,6 +510,14 @@ impl<C: Connect> Worker<C> {
                 self.prepared_view = Some(view);
                 return Ok(moved);
             }
+            // A cold launch can settle during AX. Once armed, explicit
+            // listener motion still vetoes the row even without a saved pad.
+            if armed
+                && matches!(expect, Expect::App(id) if id == crate::elements::CALCULATOR)
+                && self.news().is_some_and(|h| h.moving_since.is_some())
+            {
+                return Err(Reason::ScreenMoved);
+            }
             let publishing = publishing(revision.as_ref(), expect, began);
             let pending = revision
                 .is_some_and(|r| r.needs_first_list() || r.last.as_deref() == Some(&Front::Home));

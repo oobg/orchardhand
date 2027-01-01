@@ -541,6 +541,16 @@ impl<C: Connect> Worker<C> {
         let version = self.layout_version().await;
         let sampled = self.layout_frame(None);
         let frame = sampled.ok();
+        // A learned pad has already bound this launch to a live listener.
+        // Losing the disk copy or version cannot turn a missing view into
+        // permission to dispatch the replacement AX reading.
+        if self.reader.state.layouts.known.is_some() && self.monitored().is_none() {
+            self.skip(CalculatorSkip::Layout(SkipReason::Bounds));
+            let cache = &mut self.reader.state.layouts;
+            cache.invalidate();
+            cache.recheck = Some(Recheck::Stop);
+            return Ok(None);
+        }
         if candidate.is_some()
             && self.reader.state.layouts.restore
             && let Err(reason) = sampled
