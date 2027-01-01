@@ -6338,3 +6338,26 @@ async fn timed_open_and_tap_ignores_a_used_picture() {
     assert_eq!(answer.png.as_deref(), Some(PNG));
     assert_eq!(phone.at().captures, before + 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn vision_pixels_check_every_press_and_the_first_image_tap_in_a_run() {
+    for request in [
+        tap(),
+        batch(vec![tap_step()]),
+        batch(vec![tap_step(), tap_step()]),
+        pressing(Press::Twice),
+        pressing(Press::Seconds(1.)),
+    ] {
+        for wait in [0, 12, 50] {
+            let (phone, folder, _) = on_canvas();
+            let mut session = start(&phone, &folder);
+            phone.at().picture = labeled_canvas(24, "Pay $10");
+            assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+            sleep(Duration::from_secs(wait)).await;
+            phone.at().picture = labeled_canvas(24, "Pay $90");
+            let answer = ask(&mut session, request.clone()).await;
+            assert!(phone.at().touches.is_empty(), "after {wait}s");
+            assert_refused(&answer, "screen_changed");
+        }
+    }
+}

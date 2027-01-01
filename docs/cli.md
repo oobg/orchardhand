@@ -67,14 +67,15 @@ To tap several times quickly, use `run`, which compares only once. After `swipe`
 `key`, `type` or `open`, a new picture is needed. Use `--capture <NAME>` when
 someone else may have taken a picture in between.
 
-A single point tap also compares a watched picture after ten seconds. For a single tap, every pixel must
+After ten seconds, a point tap also compares a watched picture before the first contact. This includes
+double taps, long presses and the first point tap in a `run` that starts with taps. Every pixel must
 match unless the phone can confirm a moving background as described below. Even one changed digit that
 stays changed stops the tap. The comparison for other inputs samples every third
 pixel on every third row in 30 × 30 pixel squares. A mean difference of 10 out of 255 counts as a change.
 No square near the point (within 7% of the screen width, allowing for the square's size) may change. Away from
 the point the top 6% is ignored and up to 20% of the remaining squares may change.
 
-On a canvas with complete accessibility readings but no controls before and after preparation, a single tap can
+On a canvas with complete accessibility readings but no controls before and after preparation, a point tap can
 also reach a fixed button over an animated background. The original and two private pictures must show
 that each pixel either stays fixed or changes in both comparisons. Fixed letters can share a square with
 moving pixels. A change that settles or first appears in the third picture stops the tap. A pixel or

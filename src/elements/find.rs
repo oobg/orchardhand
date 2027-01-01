@@ -723,6 +723,7 @@ fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
     let plain = tree.elements.iter().filter(|e| choices::is_plain(e));
     let plain: Vec<_> = plain.flat_map(choices::texts_of).collect();
     submits
+        || risk::asks(name) == risk::Asks::NearRisk && choices::has_risk(tree)
         || risk::asks_on(name, &texts, &plain)
         || risk::ends_what_is_asked(name, &texts, &plain).is_some()
 }
@@ -892,6 +893,28 @@ mod tests {
         });
         let control = Control::start(phone, Limits::default());
         control.read_tree(Read::default()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn repro_e1_withheld_amount_beside_next() {
+        for (name, value) in [
+            ("결제 금액 49,000원", "49,000원"),
+            ("Total", "$49.99"),
+            ("결제 금액", ""),
+        ] {
+            let about = RawElement {
+                value: Some(value.into()).filter(|v: &String| !v.is_empty()),
+                ..element(name, 0, 100.)
+            };
+            let tree = tree(vec![about, element("다음", BUTTON, 300.)], false).await;
+            let next = find(&tree, &named("다음")).unwrap();
+            let (plain, dangers) = choices::dangers(&tree);
+            assert!(
+                choices::care(&tree, &plain, &dangers)(next).is_some(),
+                "{name}"
+            );
+            assert!(is_risky(&tree, next, "다음"), "{name}");
+        }
     }
 
     fn named(name: &str) -> Named {

@@ -59,7 +59,7 @@ impl<C: Connect> Worker<C> {
                     steps: steps.collect(),
                     ..Batch::default()
                 };
-                let mut run = Run::on(ready.ground, ready.expect.clone());
+                let mut run = Run::on(ready.ground.clone(), ready.expect.clone());
                 let (first_tap, all) = (Instant::now(), (0, row.count));
                 Box::pin(self.quick(&mut batch, all, &mut run, &mut taps)).await;
                 times.push(("taps", first_tap.elapsed()));
@@ -439,6 +439,7 @@ impl<C: Connect> Worker<C> {
                     keys,
                     expect,
                     ground: Ground {
+                        keys: quick::key_regions(&shown.tree),
                         read,
                         known,
                         app_mark: shown.tree.app_mark(),

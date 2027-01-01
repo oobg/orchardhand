@@ -1549,7 +1549,7 @@ async fn late_full_result_frame_keeps_the_delivered_clear() {
             tree.elements.last_mut().unwrap().handle = None;
         }
         run(&control, &calls, true).await;
-        phone.state().decoding_until = Some(Instant::now() + delay * MS);
+        phone.state().decoding_until = Some(replay_start(&phone) + delay * MS);
         result_and_seen_clear(&phone, &control, &calls, false).await;
     }
 }
@@ -1604,6 +1604,12 @@ async fn relaunch_invalidated_arm_sample_only_repeats_the_question() {
             );
         }
     }
+}
+
+// These video traces start 15 ms after lift. The closing process list
+// now takes 250 ms, so part of the recorded animation has already elapsed.
+fn replay_start(phone: &Fake) -> Instant {
+    Instant::now() - phone.state().pace.unwrap().front + 15 * MS
 }
 
 fn stationary_pad(phone: &Fake) {
@@ -3511,9 +3517,10 @@ async fn device560_eighty_decodes_during_key_feedback() {
         phone.state().burst = Some(Ok(plain.clone()));
         let report = control.taps_with_result(open_sum()).await;
         assert_eq!(report.done.len(), 11);
+        let start = replay_start(&phone);
         let stream = async {
             for n in 1..=80 {
-                sleep(18 * MS).await;
+                tokio::time::sleep_until(start + n * 18 * MS).await;
                 let mut state = phone.state();
                 let current = if restored && n >= 70 {
                     &plain
@@ -4767,7 +4774,7 @@ async fn device563_review_footer_change_during_display_requires_ax() {
             assert_eq!(report.done.len(), 11);
             phone.state().actions.clear();
             let packet = async {
-                sleep(480 * MS).await;
+                tokio::time::sleep_until(replay_start(&phone) + 480 * MS).await;
                 let mut frame = phone.tap_frame();
                 let crate::control::TapFrame::Current { picture, .. } = &mut frame else {
                     panic!()
@@ -5052,7 +5059,7 @@ async fn device563_last_marker_overtakes_display_close() {
         let report = control.taps_with_result(open_sum()).await;
         assert_eq!(report.done.len(), 11);
         let packet = async {
-            sleep(480 * MS).await;
+            tokio::time::sleep_until(replay_start(&phone) + 480 * MS).await;
             let mut state = phone.state();
             state.pending_marker = Some(Instant::now());
             state.frozen_frame = state.pending_marker;
@@ -5894,7 +5901,7 @@ async fn device567_confirmed_result_behind_a_key_highlight() {
         }
         let report = control.taps_with_result(open_sum()).await;
         assert_eq!(report.done.len(), 11);
-        let start = Instant::now();
+        let start = replay_start(&phone);
         let mut result = (*pad).clone();
         for i in 0..444_266 {
             result.planes[0].row_mut(680 + i / 1296)[i % 1296] = 240;
@@ -5908,7 +5915,7 @@ async fn device567_confirmed_result_behind_a_key_highlight() {
         }
         phone.state().burst = Some(Ok(toolbar_frame(Arc::new(intermediate))));
         let decode = async {
-            sleep(1400 * MS).await;
+            tokio::time::sleep_until(start + 1400 * MS).await;
             let marker = Instant::now();
             let (reel, _) = Reel::quiet_key(marker);
             {
@@ -6003,13 +6010,13 @@ async fn check_result_fallback(unsplit: bool, delay: u32, publish: u32, fallback
     }
     assert_eq!(control.taps_with_result(open_sum()).await.done.len(), 11);
     phone.state().actions.clear();
-    let start = Instant::now();
+    let start = replay_start(&phone);
     let mut intermediate = (*pad).clone();
     let (row, col) = if unsplit { (340, 45) } else { (1161, 354) };
     intermediate.planes[0].row_mut(row)[col] = 127;
     phone.state().burst = Some(Ok(toolbar_frame(Arc::new(intermediate))));
     let decode = async {
-        sleep(1400 * MS).await;
+        tokio::time::sleep_until(start + 1400 * MS).await;
         let marker = Instant::now();
         let (reel, _) = Reel::quiet_key(marker);
         {
@@ -6036,7 +6043,7 @@ async fn check_result_fallback(unsplit: bool, delay: u32, publish: u32, fallback
             .filter(|c| c.call == "read elements")
             .map(|c| c.at_ms)
             .collect::<Vec<_>>(),
-        [fallback],
+        [fallback - 235],
         "{trace:?}"
     );
     assert!(!trace.iter().any(|c| c.call == "read element identifier"));

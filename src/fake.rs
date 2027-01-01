@@ -139,6 +139,8 @@ struct State {
     finger: bool,
     keys: BTreeSet<u8>,
     /// Every tap changes between the light and the dark screen.
+    #[cfg(test)]
+    changed_pixel: bool,
     is_dark: bool,
     /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
@@ -252,6 +254,8 @@ impl Default for Fake {
             has_keys: false,
             finger: false,
             keys: BTreeSet::new(),
+            #[cfg(test)]
+            changed_pixel: false,
             is_dark: false,
             #[cfg(test)]
             without_changes: false,
@@ -491,6 +495,11 @@ impl Fake {
         self.tells();
         self.tell();
         self.state().log.reconciled();
+    }
+
+    #[cfg(test)]
+    pub fn redraw_without_notification(&self) {
+        self.state().changed_pixel = true;
     }
 
     /// Only the layout changes. iOS still names the app underneath.
@@ -933,6 +942,10 @@ impl Device for Fake {
         }
         if state.pace.is_some() {
             return Ok(full_size());
+        }
+        #[cfg(test)]
+        if state.changed_pixel {
+            return Ok(BASE64_STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==").unwrap());
         }
         BASE64_STANDARD
             .decode(ONE_PIXEL)

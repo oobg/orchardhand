@@ -93,12 +93,13 @@ const RISKY: [&str; 81] = [
     "withdraw",
 ];
 /// Whole words, because other words begin like them, such as "Bookmark".
-const RISKY_WORDS: [&str; 11] = [
-    "bet", "book", "comment", "end", "enviar", "exchange", "get", "kaufen", "sos", "tip",
+const RISKY_WORDS: [&str; 12] = [
+    "bet", "book", "comment", "end", "enviar", "exchange", "get", "invest", "kaufen", "sos", "tip",
     "unfriend",
 ];
 /// Also with one word between them, such as "Try it free".
-const RISKY_PAIRS: [[&str; 2]; 10] = [
+const RISKY_PAIRS: [[&str; 2]; 11] = [
+    ["cash", "out"],
     ["check", "out"],
     ["continue", "with"],
     ["go", "live"],
@@ -111,7 +112,10 @@ const RISKY_PAIRS: [[&str; 2]; 10] = [
     ["try", "free"],
 ];
 /// Also with spaces inside, and inside of a longer word such as "회원탈퇴".
-const RISKY_KOREAN: [&str; 93] = [
+const RISKY_KOREAN: [&str; 96] = [
+    "투자하기",
+    "계약하기",
+    "호출하기",
     "보내",
     "전송",
     "전달",
@@ -508,7 +512,9 @@ const MONEY: [&str; 14] = [
 /// Between a number and the currency, as in "3만 5천원".
 const KOREAN_NUMBERS: [char; 6] = ['십', '백', '천', '만', '억', '조'];
 
+#[derive(Default)]
 struct Words {
+    oversized: bool,
     /// Also those inside of one like `btnSend`.
     all: Vec<String>,
     /// Only the letters and digits.
@@ -519,6 +525,14 @@ struct Words {
 
 impl Words {
     fn of(name: &str) -> Self {
+        // Bound normalization and quadratic word matching before allocating.
+        // Never treat a truncated label as a harmless action.
+        if name.len() > 4096 {
+            return Self {
+                oversized: true,
+                ..Self::default()
+            };
+        }
         let name: Vec<char> = name.nfkc().filter(|c| !is_hidden(*c)).collect();
         let (mut whole, mut parts) = (vec![String::new()], vec![String::new()]);
         let mut last = ' ';
@@ -555,6 +569,7 @@ impl Words {
         parts.append(&mut whole);
         parts.retain(|word| !word.is_empty());
         Self {
+            oversized: false,
             all: parts,
             joined,
             starts,
@@ -617,8 +632,11 @@ impl Words {
     }
 
     fn are_risky(&self) -> bool {
-        self.begin(&RISKY)
+        self.oversized
+            || self.begin(&RISKY)
             || self.have(&RISKY_WORDS)
+            || self.joined.ends_with("예매")
+            || self.joined.ends_with("대여")
             || self.have_pair(&RISKY_PAIRS, 1)
             || self.contain(&RISKY_KOREAN)
             || self.log_in()
@@ -678,7 +696,8 @@ impl Words {
     }
 
     fn are_risky_nearby(&self) -> bool {
-        self.begin(&NEAR)
+        self.oversized
+            || self.begin(&NEAR)
             || self.have_pair(&NEAR_PAIRS, 2)
             || self.contain(&NEAR_KOREAN)
             || self.contain(&ACCOUNT) && self.contain(&ACCOUNT_CHANGES)
@@ -746,7 +765,7 @@ pub enum Asks {
 pub fn asks(name: &str) -> Asks {
     let words = Words::of(name);
     // The short list too, so that no text can be risky next to a button but not on it.
-    if is_foreign(name) || words.are_risky() || risky_words(name, &words) || words.agree() {
+    if words.are_risky() || is_foreign(name) || risky_words(name, &words) || words.agree() {
         Asks::Always
     } else if words.depend() {
         Asks::NearRisk
@@ -1719,5 +1738,30 @@ mod tests {
         assert!(!is_foreign("Enviar") && !is_foreign("Guardar"));
         assert_eq!(asks("Enviar"), Asks::Always);
         assert_eq!(asks("Guardar"), Asks::Never);
+    }
+
+    #[test]
+    fn financial_and_booking_actions_require_confirmation() {
+        for name in [
+            "예매",
+            "대여",
+            "투자하기",
+            "계약하기",
+            "호출하기",
+            "Invest",
+            "Cash Out",
+        ] {
+            assert_eq!(asks(name), Asks::Always, "{name}");
+        }
+    }
+
+    #[test]
+    fn oversized_labels_are_risky_even_without_a_keyword() {
+        let label = (0..32_000)
+            .map(|i| format!("a{i}x"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(is_risky(&label));
+        assert_eq!(asks(&label), Asks::Always);
     }
 }

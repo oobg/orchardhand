@@ -4,9 +4,30 @@
 use super::{batch::Run, *};
 use crate::control::{Batch, BatchReport, Step, Stopped};
 
+/// Only the controls belong to the keypad. The display can change on every tap.
+pub(super) fn key_regions(tree: &Tree) -> Arc<[seen::Region]> {
+    tree.elements
+        .iter()
+        .filter_map(|e| {
+            if !matches!(e.kind, tree::Kind::Key | tree::Kind::Button) || e.tap.is_none() {
+                return None;
+            }
+            let frame = e.frame?;
+            let (w, h) = (tree.screen.width?, tree.screen.height?);
+            Some(seen::Region {
+                left: frame.x / w,
+                right: (frame.x + frame.width) / w,
+                top: frame.y / h,
+                bottom: (frame.y + frame.height) / h,
+            })
+        })
+        .collect()
+}
+
 /// What is known about the taps so far.
 struct Watch {
     expect: Expect,
+    untouched: Vec<(seen::Region, seen::FrameMark)>,
     question: Option<(Check, Question)>,
     /// Progress for pacing only. The listener may still name the previous app.
     paced_through: Instant,
@@ -159,11 +180,21 @@ impl<C: Connect> Worker<C> {
             } else {
                 After::Front
             };
-            let seen = self.aftermath(&watch.expect, before.as_ref(), after).await;
+            // A delayed listener can still name the old app even after the
+            // last up. Only a new direct answer can settle the open suffix.
+            self.guard = None;
+            let seen = async {
+                let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+                self.row_lift = None;
+                self.saw(front.clone(), asked);
+                self.judge(front.clone(), &watch.expect)?;
+                self.after_front(&watch.expect, before.as_ref(), after, asked, front)
+                    .await
+            }
+            .await;
             let released = self.finish_row_lift().await;
             match seen.and_then(|seen| released.map(|()| seen)) {
-                // One tap may open another app, like any last input.
-                Ok(seen) if seen.front_changed == Some(false) || watch.open.len() == 1 => {
+                Ok(seen) if seen.front_changed == Some(false) => {
                     let alone = watch.open.pop_back().map(|(step, _)| step);
                     self.settle_open(batch, &mut watch, asked, report);
                     let is_same = run.ground.is_some() && seen.front_changed == Some(false);
@@ -263,7 +294,7 @@ impl<C: Connect> Worker<C> {
             Step::TapRead { .. } => *run.points.get(i - run.at).ok_or(Reason::Moved)?,
             _ => return Err(Reason::Invalid("not a tap on a point".into())),
         };
-        let watch = match (watch, run.ground) {
+        let watch = match (watch, &run.ground) {
             (Some(watch), _) => {
                 self.nothing_on_top(run, before.as_ref(), false).await?;
                 self.keep_watch(batch, watch, end - i, report).await?;
@@ -283,6 +314,7 @@ impl<C: Connect> Worker<C> {
                 self.nothing_on_top(run, None, true).await?;
                 watch.insert(Watch {
                     expect: run.expect()?,
+                    untouched: Vec::new(),
                     question: None,
                     paced_through: ground.known,
                     open: VecDeque::new(),
@@ -292,20 +324,39 @@ impl<C: Connect> Worker<C> {
             (watch, None) => {
                 self.start_input();
                 let expect = self.expected(Some(run.expect()?))?;
-                *before = self.read_screen().await.ok();
-                self.point_direction(before.as_ref()).await?;
-                self.uncovered(before.as_ref())?;
-                self.check_point_cover(&expect, before.as_ref(), false)
-                    .await?;
+                let known = if let Some(decision) = self.tracks.picture.take() {
+                    let original = self.named.as_mut().ok_or(Reason::MayBeCovered)?;
+                    original.asked = original.asked.min(decision.delivered_at);
+                    let mut proof = rotation::CanvasProof::new(&decision);
+                    let tap = Tap {
+                        target: Target::Point(point),
+                        press: Press::Once,
+                        expect: Some(expect.clone()),
+                        seen: batch.seen,
+                        wait: Wait::Checked,
+                    };
+                    let (_, screen) =
+                        Box::pin(self.prepare_tap(&tap, &expect, None, Some(&mut proof))).await?;
+                    *before = screen;
+                    Instant::now()
+                } else {
+                    *before = self.read_screen().await.ok();
+                    self.point_direction(before.as_ref()).await?;
+                    self.uncovered(before.as_ref())?;
+                    self.check_point_cover(&expect, before.as_ref(), false)
+                        .await?;
+                    let known = self.arm_touch(&expect).await?;
+                    self.stay_in(&expect);
+                    known
+                };
                 // A screen that can tell is worth reading before every tap.
                 self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());
-                let known = self.arm_touch(&expect).await?;
-                self.stay_in(&expect);
                 if self.careful {
                     return Ok(());
                 }
                 watch.insert(Watch {
                     expect,
+                    untouched: Vec::new(),
                     question: None,
                     paced_through: known,
                     open: VecDeque::new(),
@@ -313,6 +364,26 @@ impl<C: Connect> Worker<C> {
                 })
             }
         };
+        // Pixels can stop a row, never authorize or settle a contact. Ignore
+        // keys already pressed since they may still show a highlight.
+        if let Some(ground) = &run.ground
+            && let Some(frame) = self.device.as_ref().map(Device::tap_frame)
+        {
+            if i == run.at {
+                watch.untouched = ground
+                    .keys
+                    .iter()
+                    .filter_map(|&region| Some((region, seen::mark_region(frame.clone(), region)?)))
+                    .collect();
+            } else if watch.untouched.iter().any(|&(region, old)| {
+                seen::mark_region(frame.clone(), region).is_some_and(|new| new != old)
+            }) {
+                return Err(Reason::ScreenMoved);
+            }
+            watch.untouched.retain(|(r, _)| {
+                !(r.left..=r.right).contains(&point.x()) || !(r.top..=r.bottom).contains(&point.y())
+            });
+        }
         // A fixed row checks its direction once after arming. The listener
         // can veto each subsequent down without another round trip.
         if run.ground.is_some() && i > run.at {
@@ -332,7 +403,7 @@ impl<C: Connect> Worker<C> {
                 &watch.expect,
                 TapPoint::Direct(point),
                 self.limits.tap_hold,
-                Some(&mut watched),
+                Contact::First(&mut watched),
                 run.ground.is_some(),
             )
             .await
@@ -372,7 +443,7 @@ impl<C: Connect> Worker<C> {
         before: Option<&Screen>,
         first: bool,
     ) -> Result<(), Reason> {
-        let Some(ground) = run.ground else {
+        let Some(ground) = &run.ground else {
             return self.uncovered(before);
         };
         if ground.read.elapsed() > self.limits.seen {
@@ -598,7 +669,7 @@ impl<C: Connect> Worker<C> {
                 &expect,
                 TapPoint::Direct(point),
                 self.limits.tap_hold,
-                Some(&mut watched),
+                Contact::First(&mut watched),
                 false,
             )
             .await?;

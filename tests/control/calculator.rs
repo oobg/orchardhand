@@ -1050,12 +1050,15 @@ async fn timed_calculator_taps() {
         }
         let p = at(&phone);
         check_sum(&p);
-        assert_eq!(p.questions, 0);
+        assert_eq!(p.questions, usize::from(mode == "row"));
         assert_eq!(p.trees_read, if mode == "row" { 2 } else { 1 });
         if mode == "batch" {
             assert_eq!(p.times_armed, 1);
         }
-        assert!(start.elapsed() <= Duration::from_millis(1150), "{mode}");
+        assert!(
+            start.elapsed() - p.front_delay * p.questions as u32 <= Duration::from_millis(1150),
+            "{mode}"
+        );
         println!(
             "{mode}: screen={screen:?}, inputs={:?}, scans={}, lists={}, beats={}, arms={}",
             start.elapsed(),
@@ -1223,7 +1226,7 @@ async fn the_first_list_can_cover_the_launch_while_confirmation_and_arming_overl
             );
             {
                 let p = at(&phone);
-                assert_eq!((p.questions, p.tree_requests), (2, 1));
+                assert_eq!((p.questions, p.tree_requests), (3, 1));
                 assert!(p.times[0] >= began + ready + p.read_delay);
                 check_sum(&p);
             }
@@ -1323,7 +1326,7 @@ async fn reopening_from_monitored_home_uses_only_the_current_launch_history() {
                 .filter(|call| call.call == "read elements")
                 .collect();
             assert_eq!(scans.len(), 1);
-            assert_eq!(scans[0].at_ms, 300);
+            assert_eq!(scans[0].at_ms, 1117);
             assert!(result.complete);
             assert_eq!(
                 result.elements.last().unwrap().identifier.as_deref(),
@@ -1465,13 +1468,13 @@ async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) 
         .unwrap();
     assert_eq!(first.at_ms, 242 + 300);
     assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
-    assert!(elapsed - (at(&phone).times[0] - began) <= ms(1100));
+    assert!(elapsed - (at(&phone).times[0] - began) <= ms(1100 + 1030));
     assert!(at(&phone).release_checks.is_empty());
     assert!(report.done.iter().all(|step| step.outcome == Outcome::Sent));
     {
         let mut p = at(&phone);
         check_sum(&p);
-        assert_eq!(p.questions, 1, "{:?}", calls.since(began));
+        assert_eq!(p.questions, 2, "{:?}", calls.since(began));
         p.ask_lock_delay = ms(391);
         // A live listener can still be settling when the next command starts.
         let heard = p.heard.as_ref().unwrap();
@@ -1511,7 +1514,7 @@ async fn warm_calculator_batch_and_home(launch_count: usize, home_count: usize) 
     );
     assert!(!calls.iter().any(|c| c.call == "app in front"), "{calls:?}");
     let p = at(&phone);
-    assert_eq!(p.questions, 1, "no new list for Home");
+    assert_eq!(p.questions, 2, "no new list for Home");
     assert_eq!(p.lock_checks, 1);
     assert_eq!(p.release_checks.last(), Some(&p.events.len()));
     assert_eq!(
@@ -1671,7 +1674,7 @@ async fn late_launch_result(
         let p = at(&phone);
         assert_eq!(p.times[0] - began, ms(231 + 300 + 1582 + 1059 + 124));
         assert!(p.release_checks.is_empty());
-        assert_eq!(p.questions, 1);
+        assert_eq!(p.questions, 2);
     }
     at(&phone).during_tree = during_result;
     let result = control
@@ -1685,14 +1688,14 @@ async fn late_launch_result(
     let p = at(&phone);
     assert_eq!(
         (p.tree_requests, p.questions, p.lock_checks),
-        (2, 2, 0),
+        (2, 3, 0),
         "result: {result:?}"
     );
     result
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_watched_launch_and_protected_result_need_two_lists() {
+async fn a_watched_launch_and_protected_result_need_three_lists() {
     for managed in [false, true] {
         let phone = watched_launch();
         {
@@ -1715,7 +1718,7 @@ async fn a_watched_launch_and_protected_result_need_two_lists() {
             assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
             assert_eq!(
                 (p.tree_requests, p.questions, p.orientation_requests),
-                (1, 1, 1),
+                (1, 2, 1),
                 "managed={managed}"
             );
             assert_eq!(
@@ -1733,7 +1736,7 @@ async fn a_watched_launch_and_protected_result_need_two_lists() {
             .unwrap();
         assert!(result.complete);
         let p = at(&phone);
-        assert_eq!((p.tree_requests, p.questions), (2, 2), "managed={managed}");
+        assert_eq!((p.tree_requests, p.questions), (2, 3), "managed={managed}");
     }
 }
 
@@ -2053,8 +2056,8 @@ async fn a_late_launch_and_listener_finish_before_the_first_down() {
             let p = at(&phone);
             check_sum(&p);
             assert_eq!((p.tree_requests, p.reads), (1, 0));
-            // Before launch, confirmation, then a list on each side of AX.
-            assert_eq!(p.questions, 4);
+            // Before launch, confirmation, a list on each side of AX and one after lift.
+            assert_eq!(p.questions, 5);
             println!(
                 "late={late}, first down {:?}, lists={}",
                 p.times[0] - began,
@@ -2776,7 +2779,7 @@ async fn the_last_highlight_can_outlive_the_start_of_the_identifier_scan() {
     }
     let timeline = calls.since(began);
     assert_eq!(up - at(&phone).times[0], ms(1100));
-    assert_eq!(began.elapsed() - (up - began), ms(300 + 2393 + 1011));
+    assert_eq!(began.elapsed() - (up - began), ms(1005 + 2393 + 1011));
     let result = result.unwrap();
     assert_eq!(
         result.elements.last().unwrap().identifier.as_deref(),
@@ -2790,7 +2793,7 @@ async fn the_last_highlight_can_outlive_the_start_of_the_identifier_scan() {
     assert_eq!(scans[1].ms, 2393);
     assert_eq!(
         u128::from(scans[1].at_ms),
-        (up - began + ms(300)).as_millis()
+        (up - began + ms(1005)).as_millis()
     );
     assert_eq!(timeline.last().unwrap().call, "app in front");
     assert_eq!(timeline.last().unwrap().ms, 1011);
@@ -3152,7 +3155,7 @@ async fn changing_digits_and_highlights_do_not_interrupt_the_row() {
             assert!(span <= Duration::from_millis(1000));
             assert_eq!(p.tree_requests, if named { 1 } else { 2 });
             assert_eq!(p.orientation_requests, 1);
-            assert_eq!((p.reads, p.questions, p.times_armed), (0, 0, 1));
+            assert_eq!((p.reads, p.questions, p.times_armed), (0, 1, 1));
         }
         if named {
             at(&phone).read_delay = Duration::from_millis(2359);
@@ -3175,7 +3178,7 @@ async fn changing_digits_and_highlights_do_not_interrupt_the_row() {
                 "result {:?}, one identifier scan and one direct question",
                 began.elapsed()
             );
-            assert_eq!((p.tree_requests, p.questions), (2, 1));
+            assert_eq!((p.tree_requests, p.questions), (2, 2));
             assert!(began.elapsed() < Duration::from_secs(4));
         }
     }
@@ -3309,7 +3312,7 @@ async fn a_managed_full_read_supplies_the_next_run_or_fixed_row() {
         let p = at(&phone);
         assert_eq!(
             (p.tree_requests, p.questions, p.orientation_requests),
-            (1, 1, 1),
+            (1, 1 + usize::from(case == "row"), 1),
             "{case}: {report:?}"
         );
         if case == "changed at arm" {
@@ -3518,7 +3521,11 @@ async fn a_fresh_result_map_covers_the_first_key_only_through_dispatch() {
                 assert!((75..100).contains(&down.as_millis()), "{path}: {down:?}");
                 // Presets also check the keys once after the last lift.
                 assert_eq!(p.tree_requests, 1 + usize::from(path == "preset"), "{path}");
-                assert_eq!(p.questions, 1, "{path}");
+                assert_eq!(
+                    p.questions,
+                    1 + usize::from(matches!(path, "preset" | "sequence")),
+                    "{path}"
+                );
             }
         }
     }
@@ -3539,7 +3546,11 @@ async fn a_map_without_video_needs_a_direct_check_and_the_same_key_positions() {
             }
             let outcome = use_map(&control, tap, path).await;
             let p = at(&phone);
-            assert_eq!(p.questions, 1, "{path}");
+            assert_eq!(
+                p.questions,
+                1 + usize::from(!moved && matches!(path, "preset" | "sequence")),
+                "{path}"
+            );
             if moved {
                 assert_eq!(outcome, Outcome::NotSent, "{path}");
                 assert!(p.events.is_empty(), "{path}");
@@ -3973,7 +3984,7 @@ async fn a_delivered_result_can_supply_a_quick_screen_and_one_clear() {
         if matches!(case, "direct" | "screen") {
             assert_eq!(
                 (p.tree_requests, p.questions, p.orientation_requests),
-                (2, 2, 3 + usize::from(case == "screen")),
+                (2, 3, 3 + usize::from(case == "screen")),
                 "{case}"
             );
             assert!(
@@ -4117,7 +4128,7 @@ async fn a_quiet_listener_and_the_same_root_allow_one_result_scan_without_video(
         .unwrap();
     assert_eq!(result.app.name.as_deref(), Some("Calculator"));
     let p = at(&phone);
-    assert_eq!((p.tree_requests, p.questions), (2, 1));
+    assert_eq!((p.tree_requests, p.questions), (2, 2));
     check_sum(&p);
 }
 
@@ -4182,7 +4193,7 @@ async fn a_single_result_scan_needs_the_same_app_and_an_uninterrupted_listener()
         assert!(result.is_err(), "case {case}");
         let p = at(&phone);
         assert_eq!(p.tree_requests, 2, "case {case}");
-        assert!(p.questions <= 1, "case {case}");
+        assert!(p.questions <= 2, "case {case}");
         check_sum(&p);
     }
 }
@@ -4317,7 +4328,7 @@ async fn an_open_and_its_keypad_share_one_arm() {
     let p = at(&phone);
     assert_eq!(p.times_armed, 1);
     assert_eq!(p.trees_read, 1);
-    assert_eq!(p.questions, 1);
+    assert_eq!(p.questions, 2);
     assert_eq!(p.orientation_requests, 1);
     println!("monitored open + ten taps: {:?}", began.elapsed());
     check_sum(&p);
@@ -4504,4 +4515,53 @@ async fn daemon_taps_do_not_scan_between_contacts_or_repeat_the_final_read() {
     sleep(Duration::from_secs(4)).await;
     assert_eq!(at(&phone).tree_requests, 2);
     assert!(at(&phone).pictured.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_row_needs_a_direct_answer_even_if_the_listener_stays_healthy() {
+    for named in [false, true] {
+        for lost in [false, true] {
+            let (phone, control, how) = keypad().await;
+            at(&phone).after_touches = Some((
+                1,
+                if lost {
+                    |p| p.front_lost = true
+                } else {
+                    |p| {
+                        p.lags = Some((
+                            Front::App(BANK.into()),
+                            Instant::now() + Duration::from_secs(5),
+                        ))
+                    }
+                },
+            ));
+            let report = sequence(&control, how, named).await;
+            assert!(report.done.is_empty(), "{report:?}");
+            let stop = report.stopped.unwrap();
+            assert_eq!(stop.report.outcome, Outcome::Unknown);
+            assert_eq!(stop.more_sent + 1, downs(&phone));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_on_an_untouched_key_stops_the_row() {
+    let (phone, control, how) = keypad().await;
+    at(&phone).tap_frame = Some(|p| {
+        let mut picture = rusty_h265::Picture::new(400, 800, 1, 8, 8);
+        if !p.downs.is_empty() {
+            picture.planes[0].row_mut(240)[240] = 255;
+        }
+        TapFrame::Current {
+            came: Instant::now(),
+            generation: 1,
+            picture: Arc::new(picture),
+        }
+    });
+    let report = sequence(&control, how, true).await;
+    assert_eq!(downs(&phone), 1, "{report:?}");
+    assert_eq!(
+        report.stopped.unwrap().report.reason,
+        Some(Reason::ScreenMoved)
+    );
 }

@@ -348,6 +348,13 @@ struct BatchWatch {
     last_clear: Option<usize>,
 }
 
+/// The second contact must preserve the first contact's observation.
+enum Contact<'a> {
+    First(&'a mut Watched),
+    Second(&'a Watched),
+    Other,
+}
+
 /// What the screen was doing when a finger went down.
 struct Watched {
     changes: Option<Changes>,
@@ -3965,7 +3972,6 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Report, Reason> {
         // Everything is out, and whatever comes to the front now may be its effect.
         self.guard = None;
-        let settle = after.is_shown();
         let sent = Instant::now();
         let front = if after == After::BeforeText && self.prepared_view.is_some() {
             // A heartbeat can still be reporting the pre-tap list while
@@ -3985,6 +3991,18 @@ impl<C: Connect> Worker<C> {
         } else {
             self.confirm().await?
         };
+        self.after_front(expect, before, after, sent, front).await
+    }
+
+    async fn after_front(
+        &mut self,
+        expect: &Expect,
+        before: Option<&Screen>,
+        after: After,
+        sent: Instant,
+        front: Front,
+    ) -> Result<Report, Reason> {
+        let settle = after.is_shown();
         let mut report = Report::new(Outcome::Sent, None);
         let mut pictured = None;
         let look = match after {
@@ -4052,7 +4070,7 @@ impl<C: Connect> Worker<C> {
             _ => (Touch::Move(point), pause),
         };
         let path: Vec<_> = path.iter().enumerate().map(touch).collect();
-        self.follow_path(expect, &path, None, false).await
+        self.follow_path(expect, &path, Contact::Other, false).await
     }
 
     async fn send_tap(
@@ -4060,14 +4078,14 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         aim: TapPoint,
         hold: Duration,
-        watched: Option<&mut Watched>,
+        contact: Contact<'_>,
         in_row: bool,
     ) -> Result<(), Reason> {
         // A banner can be missing from the tree, with or without a listener.
         if matches!(aim, TapPoint::Direct(p) if p.y() < super::TOP_EDGE) {
             return Err(Reason::OffLimits);
         }
-        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], watched, in_row)
+        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], contact, in_row)
             .await
     }
 
@@ -4186,7 +4204,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         path: &[(Touch, Duration)],
-        mut watched: Option<&mut Watched>,
+        mut contact: Contact<'_>,
         in_row: bool,
     ) -> Result<(), Reason> {
         self.stage = StopStage::PreDown;
@@ -4249,13 +4267,16 @@ impl<C: Connect> Worker<C> {
                 }
             }
             self.check_down(expect, &before)?;
+            if matches!(&contact, Contact::Second(first) if first.may_have_changed()) {
+                return Err(Reason::SecondTapUnsafe);
+            }
             self.goes_out()?;
             let Some(device) = self.device.as_mut() else {
                 return Err(Reason::Phone(Fault::Lost("not connected".into())));
             };
             // Permission and even the first poll can delay contact. Only
             // sample after both, before the final stop and deadline checks.
-            if let Some(watch) = watched.as_deref_mut()
+            if let Contact::First(watch) = &mut contact
                 && let Some(before) = watch.baseline.take()
             {
                 let confirmed = self
@@ -4308,7 +4329,7 @@ impl<C: Connect> Worker<C> {
         // The stream was subscribed before permission. Attribute motion from
         // the time recorded immediately before dispatch, even if touch awaited
         // a reply. Keep watch locks out of the final deadline-to-touch path.
-        if let Some(watch) = watched {
+        if let Contact::First(watch) = contact {
             if let Some(batch) = &mut self.batch_watch
                 && batch.first == watch.down
             {
@@ -4539,6 +4560,18 @@ impl<C: Connect> Worker<C> {
         found: Option<(Screen, Mark)>,
         proof: Option<&mut rotation::CanvasProof>,
     ) -> Result<Report, Reason> {
+        let (point, before) = self.prepare_tap(tap, expect, found, proof).await?;
+        self.press_at(expect, point, tap.press, before.as_ref(), after, None)
+            .await
+    }
+
+    async fn prepare_tap(
+        &mut self,
+        tap: &Tap,
+        expect: &Expect,
+        found: Option<(Screen, Mark)>,
+        proof: Option<&mut rotation::CanvasProof>,
+    ) -> Result<(TapPoint, Option<Screen>), Reason> {
         self.stage = StopStage::FrontBefore;
         let canvas_only = proof.as_ref().is_some_and(|proof| proof.required);
         let (point, before) = match &tap.target {
@@ -4567,8 +4600,6 @@ impl<C: Connect> Worker<C> {
         };
         let direct = matches!(point, TapPoint::Direct(_))
             && proof.is_some()
-            && tap.press == Press::Once
-            && self.tracks.batch.is_none()
             && self.named.is_some_and(|p| p.watch.is_some());
         let mut infer = direct && self.named.is_some_and(|p| p.way.is_none());
         let mut verify_canvas = None;
@@ -4617,8 +4648,7 @@ impl<C: Connect> Worker<C> {
             let proof = proof.ok_or(Reason::OrientationUnknown)?;
             Box::pin(self.confirm_canvas(expect, point.point(), proof, infer, no_bounds)).await?;
         }
-        self.press_at(expect, point, tap.press, before.as_ref(), after, None)
-            .await
+        Ok((point, before))
     }
 
     fn check_choice(&mut self, revision: Option<&super::FrontRevision>) -> Result<(), Reason> {
@@ -5452,11 +5482,12 @@ impl<C: Connect> Worker<C> {
             Press::Long(time) => time,
             Press::Once | Press::Twice => self.limits.tap_hold,
         };
-        self.send_tap(expect, aim, hold, Some(&mut watched), false)
+        self.send_tap(expect, aim, hold, Contact::First(&mut watched), false)
             .await?;
         if press == Press::Twice {
             self.may_tap_again(expect, &watched).await?;
-            self.send_tap(expect, aim, hold, None, false).await?;
+            self.send_tap(expect, aim, hold, Contact::Second(&watched), false)
+                .await?;
         }
         let after = if after == After::Once
             && self.prepared_view.is_some()
@@ -5629,8 +5660,10 @@ impl<C: Connect> Worker<C> {
         let before = self.read_screen().await.ok();
         self.point_direction(before.as_ref()).await?;
         self.uncovered(before.as_ref())?;
-        self.arm_touch(&expect).await?;
+        self.arm(&expect, Input::Touch).await?;
         self.stay_in(&expect);
+        // Ask directly after the final orientation reply in follow_path.
+        self.verify_point = true;
         self.gesture(&expect, &path).await?;
         self.aftermath(&expect, before.as_ref(), after).await
     }
@@ -5651,7 +5684,8 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
-        self.follow_path(&expect, &path, None, false).await?;
+        self.follow_path(&expect, &path, Contact::Other, false)
+            .await?;
         self.aftermath(&expect, before.as_ref(), after).await
     }
 

@@ -174,7 +174,7 @@ impl<C: Connect> Worker<C> {
         Self::display_picture(png, self.named.and_then(|p| p.way)).await
     }
 
-    // Only a single direct contact may use this proof. Never synthesize
+    // Only the first direct contact may use this proof. Never synthesize
     // a direction for a drag, keys, a named control or later batch steps.
     pub(super) async fn confirm_canvas(
         &mut self,

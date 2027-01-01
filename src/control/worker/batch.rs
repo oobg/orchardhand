@@ -435,8 +435,9 @@ pub(super) struct Run {
 }
 
 /// The reading that the points of a row of taps come from.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Ground {
+    pub keys: Arc<[seen::Region]>,
     /// AX root of the reading used to choose the points.
     pub app_mark: u64,
     /// When it began.
@@ -1491,7 +1492,12 @@ impl<C: Connect> Worker<C> {
                     press,
                     wait: Wait::Checked,
                 };
-                self.tap(tap, run.after(), found, None).await
+                let decision = if matches!(tap.target, Target::Point(_)) {
+                    self.tracks.picture.take().map(|d| *d)
+                } else {
+                    None
+                };
+                self.tap(tap, run.after(), found, decision).await
             }
             Step::TapRead { pick, press } => {
                 let expect = run.expect()?;

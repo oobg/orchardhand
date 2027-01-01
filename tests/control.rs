@@ -17398,3 +17398,24 @@ async fn a_turn_after_the_picture_stops_keys_before_the_first_letter() {
     assert_eq!(report.reason, Some(Reason::Landscape));
     assert!(key_downs(&phone).is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_second_down_observes_changes_during_the_direction_reply() {
+    let phone = changing(150);
+    at(&phone).front_delay = Duration::from_millis(20);
+    at(&phone).orientation_delay = Duration::from_millis(100);
+    let report = start(&phone).tap(twice()).await;
+    assert_eq!(downs(&phone), 1);
+    assert_eq!(report.reason, Some(Reason::SecondTapUnsafe));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drag_checks_the_app_after_the_last_direction_reply() {
+    let phone = phone();
+    let control = start(&phone);
+    control.front().await.unwrap();
+    at(&phone).during_orientation =
+        Some(|p| p.during_orientation = Some(|p| p.front = other_app()));
+    let report = control.swipe(drag(0, 300)).await;
+    assert_not_sent(&report, &phone);
+}

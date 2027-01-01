@@ -450,8 +450,11 @@ pub(super) fn is_plain(element: &Element) -> bool {
 }
 
 /// Whether a text on this screen may be about something that is hard to undo.
-fn has_risk(tree: &Tree) -> bool {
-    tree.elements.iter().any(|e| !e.withheld.is_empty()) || texts(tree).any(risk::is_risky)
+pub(super) fn has_risk(tree: &Tree) -> bool {
+    tree.elements.iter().any(|e| {
+        !e.withheld.is_empty()
+            || e.value_status == tree::ValueStatus::Withheld && !e.kind.is_field()
+    }) || texts(tree).any(risk::is_risky)
 }
 
 /// How many words of the name and the goal are the same. Korean adds endings to words,

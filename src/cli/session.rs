@@ -1707,14 +1707,8 @@ impl Session {
             } => vec![point(around.0, around.1)?],
             _ => Vec::new(),
         };
-        let single = matches!(
-            request,
-            Request::Tap {
-                press: Press::Once,
-                ..
-            }
-        );
-        let canvas = self.compare(&mut seen, points, single, timer).await?;
+        let tap = matches!(request, Request::Tap { .. });
+        let canvas = self.compare(&mut seen, points, tap, timer).await?;
         let shot = Some(seen.shot);
         let control = self.asking();
         // Until it is clear how this ends, also when it is dropped halfway.
@@ -1737,7 +1731,9 @@ impl Session {
                 };
                 let control = control.keeping_out(self.still_permitted()?.protected());
                 let decision = control::PictureDecision {
-                    unused_watch: seen.watch.filter(|_| !seen.is_used && single),
+                    unused_watch: seen
+                        .watch
+                        .filter(|_| !seen.is_used && *press == Press::Once),
                     delivered_at: seen.delivered_at,
                     original: seen.png.clone(),
                     canvas,
@@ -2285,16 +2281,14 @@ impl Session {
         &self,
         seen: &mut Seen,
         points: Vec<Point>,
-        single: bool,
+        tap: bool,
         timer: &mut Timer,
     ) -> Result<Option<Arc<[u8]>>, Why> {
         self.is_fresh(seen)?;
         // Review a slow visual decision, but never replace an invalidated
         // picture with a fresh one simply because both look the same.
         if !seen.is_used {
-            if !single
-                || seen.watch.is_none()
-                || seen.delivered_at.elapsed() < Duration::from_secs(10)
+            if !tap || seen.watch.is_none() || seen.delivered_at.elapsed() < Duration::from_secs(10)
             {
                 return self.still_permitted().map(|_| None);
             }
@@ -2315,7 +2309,7 @@ impl Session {
         };
         let target = points.first().copied();
         let original =
-            watch.filter(|_| single && !seen.is_used && matches!(seen.front, Front::App(_)));
+            watch.filter(|_| tap && !seen.is_used && matches!(seen.front, Front::App(_)));
         let sample = |stage| {
             self.control
                 .compare_capture(original.map(|watch| (watch, stage)))
@@ -2328,7 +2322,7 @@ impl Session {
             tokio::task::spawn_blocking(move || {
                 let mut pair = None;
                 let alike = (orientation == shot.orientation).then(|| {
-                    if single {
+                    if tap {
                         // One changed digit can disappear in a tile average.
                         let first = picture::Image::new(before);
                         let middle = picture::Image::new(std::mem::take(&mut shot.png));
@@ -2607,6 +2601,7 @@ impl Session {
             seen => problems.of(needs(), seen)?,
         };
         let mut is_compared = true;
+        let mut decision = None;
         if let Some(seen) = &mut seen {
             let points = moves.iter().map_while(|step| match step {
                 Move::Tap { x, y, .. }
@@ -2618,7 +2613,19 @@ impl Session {
             match problems {
                 Problems::First => {
                     let points = points.collect::<Result<Vec<_>, _>>()?;
-                    self.compare(seen, points, false, timer).await?;
+                    let tap = matches!(
+                        moves.iter().find(|m| needs_picture(m)),
+                        Some(Move::Tap { .. })
+                    );
+                    let canvas = self.compare(seen, points, tap, timer).await?;
+                    if tap {
+                        decision = Some(Box::new(control::PictureDecision {
+                            unused_watch: None,
+                            delivered_at: seen.delivered_at,
+                            original: seen.png.clone(),
+                            canvas,
+                        }));
+                    }
                 }
                 // Comparing takes another picture, and that one would count then.
                 Problems::All(_) => {
@@ -2660,6 +2667,7 @@ impl Session {
             })),
         };
         Ok(Prepared {
+            decision,
             moves,
             batch,
             whys,
@@ -2772,6 +2780,7 @@ impl Session {
         let mut problems = Problems::First;
         let ready = self.prepare(moves, capture, sequence, &mut problems, timer);
         let Prepared {
+            decision,
             moves,
             batch,
             whys,
@@ -2792,7 +2801,7 @@ impl Session {
             } else if sequence {
                 control.tap_sequence(batch).await
             } else {
-                control.batch(batch).await
+                control.batch_checked(batch, decision).await
             }
         };
         let (mut report, mut stopped) = timer.time("input", self.watched(send)).await;
@@ -3594,6 +3603,7 @@ impl Problems {
 
 /// Steps that can go to the control module.
 struct Prepared {
+    decision: Option<Box<control::PictureDecision>>,
     /// With the bundle IDs of the apps.
     moves: Vec<Move>,
     batch: Batch,
