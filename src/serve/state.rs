@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::{invite, journal, private, shortcut};
+use super::{handover, invite, journal, private, shortcut};
 use crate::{
     cli::{way::Computer, why},
     phone::{Error, Result},
@@ -1509,6 +1509,7 @@ impl Store {
                 state.end_welcome(Step::Over);
                 state.count(&marks);
                 state.taken |= marks.are_there();
+                handover::forget_answers(&self.dir);
                 state.welcome(now, name, rights, starts)
             })
         })?;
@@ -1520,7 +1521,11 @@ impl Store {
     /// were not changed.
     pub(super) fn take(&self) -> Result<Taken> {
         let had_control = self.read().is_ok_and(|state| state.is_taken());
-        match self.update_within(TAKING, |state| state.take()) {
+        let take = |state: &mut State| {
+            handover::forget_answers(&self.dir);
+            state.take()
+        };
+        match self.update_within(TAKING, take) {
             Ok((takes, is_new)) => {
                 let is_new = is_new && !had_control;
                 Ok(Taken {
@@ -1540,6 +1545,7 @@ impl Store {
 
     pub(super) fn take_by_mark(&self, why: Error) -> Result<Taken> {
         let had_control = self.read().is_ok_and(|state| state.is_taken());
+        handover::forget_answers(&self.dir);
         if Marks::add(&self.dir).is_err() {
             return Err(why);
         }

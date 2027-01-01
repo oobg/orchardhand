@@ -744,9 +744,10 @@ impl Page {
         let seen = *self.curtain.seen.borrow();
         let is_undated = self.is_undated.load(Ordering::SeqCst);
         // Read once, so that the two below never contradict each other.
-        let released = state
-            .as_ref()
-            .and_then(|s| handover::released(&self.store, s.takes()));
+        let taken = state.as_ref().filter(|s| s.is_taken());
+        let released = taken.and_then(|s| handover::released(&self.store, s.takes()));
+        let given = state.as_ref().filter(|s| !s.is_taken());
+        let was_in_doubt = given.is_some_and(|s| handover::was_in_doubt(&self.store, s.takes()));
         let rules = Rules::in_folder(self.store.dir().to_owned());
         let screen = self.desk.screen(&rules);
         // During an input it is there as well, and that is no doubt. So it only counts
@@ -754,14 +755,14 @@ impl Page {
         let is_idle = || live.working().is_none();
         let was_idle = is_idle();
         let may_be_held = handover::may_be_held(self.store.dir());
-        let is_doubt = released == Some(false) || was_idle && is_idle();
+        let is_doubt = released == Some(false) || was_in_doubt || was_idle && is_idle();
         Now {
             control: state
                 .as_ref()
                 .map(|s| if s.is_taken() { "owner" } else { "agent" }),
             // Whoever has control, and also when the owner never took it.
             held: may_be_held && is_doubt,
-            released: released.filter(|_| state.is_some_and(|s| s.is_taken())),
+            released,
             working: live.working(),
             waiting: self.desk.waiting(),
             connected: live.is_connected(),

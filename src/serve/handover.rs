@@ -9,6 +9,10 @@
 //! one writer at a time, and a late answer never replaces one of somebody else. That
 //! needs no lock, which a suspended process could keep from the owner.
 //!
+//! Every take removes the answers to earlier ones first, because the count can start over.
+//! Everybody reads them with [`find`]: [`wait`] for the take of a command, and
+//! [`released`] for whoever only knows the state, such as the page.
+//!
 //! Whoever may have left a finger or key down leaves a mark, because nobody else
 //! knows. It goes away once the same process hears from the iPhone that it was
 //! lifted, or when the owner has looked at the screen.
@@ -287,6 +291,13 @@ fn read(store: &Store, file: &str) -> Option<Answer> {
     serde_json::from_slice(&store.whole(file).ok()?).ok()
 }
 
+/// Right before a take counts. Whoever had to answer an earlier one answers this one too.
+pub(super) fn forget_answers(dir: &Path) {
+    for file in [FILE, PRETEND_FILE] {
+        let _ = fs::remove_file(dir.join(file));
+    }
+}
+
 /// What is there before a take.
 fn earlier(store: &Store) -> Vec<Uuid> {
     let files = [FILE, PRETEND_FILE].into_iter();
@@ -315,9 +326,18 @@ fn find(store: &Store, fits: impl Fn(&Answer) -> bool) -> Option<Answer> {
 }
 
 /// Whether the iPhone confirmed that nothing is held down after this take, which
-/// is the latest one. `None` until everything has stopped.
+/// is the latest one, and the owner still has control. `None` until everything has
+/// stopped. An older state can come back, so a mark that is there now counts as well.
 pub fn released(store: &Store, take: u64) -> Option<bool> {
-    find(store, |answer| answer.take == take).map(|answer| answer.released)
+    let answer = find(store, |answer| answer.take == take)?;
+    Some(answer.released && !may_be_held(store.dir()))
+}
+
+/// Whether the answer to this take was that something may still be held down. Unlike
+/// [`released`], this is for when the agents have control again: a mark alone is no
+/// doubt while one of them taps.
+pub fn was_in_doubt(store: &Store, take: u64) -> bool {
+    find(store, |answer| answer.take == take).is_some_and(|answer| !answer.released)
 }
 
 /// Gives control to the owner, who asks for it on this computer.
