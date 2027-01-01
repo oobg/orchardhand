@@ -35,10 +35,18 @@ impl Page {
         }
     }
 
-    fn take(&self) {
+    /// Only the server answers. An answer from here could be replaced by its late one to
+    /// an earlier take.
+    async fn take(&self) {
         let store = &self.server.store;
         let count = handover::take(store).unwrap().count;
-        handover::answer(store, count, true);
+        timeout(Duration::from_secs(8), async {
+            while handover::released(store, count) != Some(true) {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the server did not confirm that all input has stopped");
     }
 
     fn code(&self) -> String {
@@ -84,7 +92,7 @@ impl Page {
 #[tokio::test]
 async fn the_copy_button_is_labelled_and_uses_only_the_exact_scripts_and_styles() {
     let page = Page::new().await;
-    page.take();
+    page.take().await;
     let code = page.code();
     let key = page.prepare(&code).await;
     for (lang, label, done) in [
@@ -163,7 +171,7 @@ async fn only_the_iphone_and_its_own_page_can_use_the_one_time_setup() {
     let page = Page::new().await;
     let store = &page.server.store;
     assert!(link(store, "one", &page.site).is_err());
-    page.take();
+    page.take().await;
     let old = voice::turn_on(store).unwrap();
     let code = page.code();
     for path in ["/ask-setup", "/ask-setup/prepare", "/ask-setup/enable"] {
@@ -233,7 +241,7 @@ async fn only_the_iphone_and_its_own_page_can_use_the_one_time_setup() {
 async fn a_stale_copy_page_cannot_replace_or_revive_a_key() {
     let page = Page::new().await;
     let store = &page.server.store;
-    page.take();
+    page.take().await;
     for cause in [
         "timeout",
         "give",
@@ -250,7 +258,7 @@ async fn a_stale_copy_page_cannot_replace_or_revive_a_key() {
             "give" => {
                 handover::give(store).unwrap();
             }
-            "take" => page.take(),
+            "take" => page.take().await,
             "unprotected" => {
                 store.update(|s| s.unprotect(shortcut::APP)).unwrap();
             }
@@ -267,6 +275,6 @@ async fn a_stale_copy_page_cannot_replace_or_revive_a_key() {
         assert_eq!(page.post("enable", &key).await.status(), 403, "{cause}");
         assert!(!shortcut::is_key(store, voice::FILE, &key));
         store.update(|s| s.protect(shortcut::APP.into())).unwrap();
-        page.take();
+        page.take().await;
     }
 }
