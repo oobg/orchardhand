@@ -1843,6 +1843,9 @@ impl LiveStream {
                     }
                     stream.answer(port, request);
                 }
+                if let Some(scene) = motion.silent_since(reel.silent_since(now), now) {
+                    changed.send_replace(scene);
+                }
                 let mut reception = *seen.borrow();
                 if let Some(last) = reel.last_rtp {
                     reception.video_packet = last;

@@ -214,12 +214,22 @@ impl Button {
             && view != Some(&self.screen.view)
     }
 
+    pub(super) fn is_result(&self) -> bool {
+        self.screen.result_bounds.is_some()
+    }
+
     /// Only a delivered result can attest to AC after the last digit.
     /// Both the moving and stationary paths check the same picture,
     /// stream and listener through dispatch.
     pub(super) fn result_clear(&self) -> Option<layout::Contact> {
+        self.screen.result_bounds?;
+        self.map_clear(self.selected_at?)
+    }
+
+    // A public map can also supply AC. Only a delivered result can
+    // promote that contact to stationary or renew it after a change.
+    pub(super) fn map_clear(&self, selected: Instant) -> Option<layout::Contact> {
         let tree = &self.screen.tree;
-        let bounds = self.screen.result_bounds?;
         if tree.screen.direction() != Ok(Orientation::Portrait)
             || !tree
                 .elements
@@ -231,11 +241,10 @@ impl Button {
         Some(layout::Contact {
             screen: tree.screen.clone(),
             frame: self.screen.frame?,
-            after: self.selected_at?,
-            until: self.selected_at?
-                + Duration::from_millis(if self.stationary { 450 } else { 60 }),
-            live: bounds == ResultBounds::Reported,
-            isolated: self.clear_only,
+            after: selected,
+            until: selected + Duration::from_millis(if self.stationary { 450 } else { 60 }),
+            live: self.screen.result_bounds == Some(ResultBounds::Reported),
+            clear: true,
             stationary_since: self.stationary.then_some(self.screen.began),
             confirmed: None,
             timed_out: false,
@@ -914,6 +923,23 @@ impl<C: Connect> Worker<C> {
             }
         }
         Ok(self.can_repeat(button))
+    }
+
+    // Only a plain absence of new pixels can restart selection. Never
+    // retry an interrupted decoder, a changed toolbar or a rejected
+    // marked picture. This check confers no permission to touch.
+    pub(super) fn missed_clear_frame(&mut self, button: &Button) -> bool {
+        let Some(selected) = button.selected_at else {
+            return false;
+        };
+        let Some(device) = self.device.as_ref() else {
+            return false;
+        };
+        selected.elapsed() >= Duration::from_millis(60)
+            && device.launch_frame_start().is_none()
+            && matches!(device.tap_frame(), crate::control::TapFrame::Current { came, .. }
+                if came.elapsed() < seen::PAD_QUIET && !device.stationary_frame(came))
+            && self.current_since(&button.screen, None)
     }
 
     // A final picture already received inside the dynamic window

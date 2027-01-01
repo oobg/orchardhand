@@ -252,6 +252,29 @@ impl Output {
         self.last = Some(pts);
     }
 
+    // rusty_h265 =1.0.0 has no public finish_picture. push_slice finishes
+    // the previous picture on the first-slice bit, before reading the PPS
+    // id. End the local delimiter there, so it cannot start another picture
+    // or consume a timestamp. EOS and flush would change reference state.
+    // Only do this for one new slice with no backlog or known reordering.
+    fn finish_marked(&self, live: &mut Decoder) -> bool {
+        let stats = &live.stats;
+        if self.reordered
+            || stats.skipped_rasl != 0
+            || stats.pictures != self.count
+            || stats.slices != self.count + 1
+        {
+            return false;
+        }
+        let boundary = live.push_nal(&[2, 1, 0x80], None);
+        matches!(boundary, Err(rusty_h265::Error::InvalidData(ref reason))
+            if reason == "bit reader ran out of data")
+            && live.stats.pictures == self.count + 1
+            && live.stats.slices == live.stats.pictures
+            && live.stats.errors == 0
+            && live.stats.generated_refs == 0
+    }
+
     fn complete(&self, live: &Decoder, pts: i64) -> bool {
         !self.reordered
             && self.last == Some(pts)
@@ -305,6 +328,10 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
         {
             return;
         }
+        let finished = unique
+            && frame.marked
+            && (decoder.stats.slices == decoder.stats.pictures
+                || output.finish_marked(&mut decoder));
         // Keep native shared planes. Count every PTS, but coalesce
         // outputs released together before notifying the tap observer.
         let mut newest = None;
@@ -325,7 +352,7 @@ fn decode(mut frames: Frames, latest: watch::Sender<TapFrame>, generation: u64) 
         // Only the live decoder publishes. A new arrival cancels both
         // the quiet interval and any outstanding request for the tail.
         let began = frame.began;
-        let complete = unique && output.count > prior && output.complete(&decoder, pts);
+        let complete = finished && output.count > prior && output.complete(&decoder, pts);
         let Some(replay) = &replay else { continue };
         let mut retained = false;
         replay.send_if_modified(|group| {
@@ -695,6 +722,8 @@ fn b_pictures_replay_only_when_the_last_packet_is_last_in_display_order() {
             cost: Default::default(),
         });
         live.push_annexb(unit, Some(pts)).unwrap();
+        // Exercise the same marker boundary even before reordering is known.
+        output.finish_marked(&mut live);
         while let Ok(frame) = live.next_frame() {
             let stamp = frame.pts.unwrap();
             emitted.push(stamp);
