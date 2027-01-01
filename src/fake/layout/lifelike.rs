@@ -596,7 +596,8 @@ async fn sweep(name: &str, may_tap: bool, what: fn(&Lifelike)) {
         let plain = next(store.dir(), line, None, &[SECRET], |_| ()).await;
         assert_eq!(plain.downs(), 10);
         assert_eq!(plain.phone.world().reads.len(), usize::from(!is_saved));
-        let saved = fs::read(store.dir().join("fixed-layout.json")).unwrap();
+        let saved = store.dir().join("fixed-layout.json");
+        assert!(saved.is_file());
         let down = plain.first().unwrap() as u32 - line.launch;
         let mut taps = 0;
         // It is on its way for the last 5 ms, and nothing can call it back.
@@ -604,13 +605,20 @@ async fn sweep(name: &str, may_tap: bool, what: fn(&Lifelike)) {
         for ms in (400..down - 5).step_by(130).chain(late) {
             let other = temporary();
             if is_saved {
-                fs::write(other.dir().join("fixed-layout.json"), &saved).unwrap();
+                // With its permissions. One that others may read is not used.
+                fs::copy(&saved, other.dir().join("fixed-layout.json")).unwrap();
             }
             let script = |phone: &Lifelike| phone.then(ms, what);
             let ran = next(other.dir(), line, None, &[SECRET], script).await;
             let why = ran.report.stopped.as_ref().map(|s| &s.report.reason);
             assert_eq!(ran.wrong(), 0, "{name} at {ms} of {down}: {why:?}");
             taps += usize::from(ran.downs() > 0);
+            if is_saved && ms >= down - 60 {
+                // The points were there by then, and not from a reading.
+                let trace = ran.skips.launch.unwrap();
+                assert_eq!(trace.pad, Some(PadKept::Reused), "{name} at {ms}");
+                assert_eq!(ran.phone.world().reads.len(), 0, "{name} at {ms}");
+            }
         }
         eprintln!("{name}, saved {is_saved}: {taps} launches tapped the new place");
         assert!(may_tap || taps == 0, "{name}");
