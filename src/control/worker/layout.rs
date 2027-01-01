@@ -1220,7 +1220,13 @@ impl<C: Connect> Worker<C> {
         let mut why = PermitWhy::Dispatch;
         self.keypad_permit(expect, before, &mut why)
             .await
-            .inspect_err(|_| self.skip(CalculatorSkip::Permit(why)))
+            .inspect_err(|reason| {
+                self.skip(CalculatorSkip::Permit(why));
+                if why == PermitWhy::IncompleteFrame && *reason == Reason::ScreenMoved {
+                    // A control above the keys is not what it was.
+                    self.skip(CalculatorSkip::Repeat(crate::control::RepeatWhy::Bounds));
+                }
+            })
     }
 
     async fn keypad_permit(
@@ -1383,7 +1389,8 @@ impl<C: Connect> Worker<C> {
                 }
                 *why = PermitWhy::IncompleteFrame;
                 if self.result_frame() != Some(frame) && !self.pending_clear_frame(frame) {
-                    return Err(Reason::Interrupted);
+                    let button = self.button.take().ok_or(Reason::Interrupted)?;
+                    return Err(self.not_finished(&button));
                 }
                 self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                     .await?;

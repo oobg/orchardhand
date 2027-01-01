@@ -839,12 +839,23 @@ impl<C: Connect> Worker<C> {
                 return RepeatWhy::Scene;
             }
         }
-        match self.device.as_ref().map(Device::tap_frame) {
-            Some(frame @ TapFrame::Current { .. }) if seen::mark(frame.clone()) != cached.frame => {
-                RepeatWhy::Picture
-            }
-            Some(TapFrame::Current { .. }) => RepeatWhy::Bounds,
-            _ => RepeatWhy::NoPicture,
+        let Some(device) = &self.device else {
+            return RepeatWhy::NoPicture;
+        };
+        if cached.result_bounds == Some(ResultBounds::Reported) && device.input_surface().is_none()
+        {
+            return RepeatWhy::Bounds;
+        }
+        let frame = device.tap_frame();
+        if !matches!(frame, TapFrame::Current { .. }) {
+            return RepeatWhy::NoPicture;
+        }
+        if !self.same_toolbar(cached) {
+            return RepeatWhy::Bounds;
+        }
+        match seen::mark(frame) == cached.frame {
+            true => RepeatWhy::Unproven,
+            false => RepeatWhy::Picture,
         }
     }
 
@@ -1007,6 +1018,7 @@ impl<C: Connect> Worker<C> {
             // Observe the full screen once, never reselect even if the
             // original pixels have returned while the scan was in flight.
             *why = PermitWhy::FrameChanged;
+            self.skip(CalculatorSkip::Repeat(crate::control::RepeatWhy::Bounds));
             let how = Read {
                 keep_out: self.keep_out.clone(),
                 ..Read::default()
@@ -1020,6 +1032,19 @@ impl<C: Connect> Worker<C> {
         }
         self.button = Some(button);
         result
+    }
+
+    /// The picture that a comparison waited for was not finished or not the
+    /// last one. Only that alone may be tried again. Other pixels, motion and
+    /// anything that the iPhone told are final here.
+    pub(super) fn not_finished(&mut self, button: &Button) -> Reason {
+        use crate::control::RepeatWhy;
+        let why = self.why_not_repeated(&button.screen);
+        if matches!(why, RepeatWhy::NoPicture | RepeatWhy::Unproven) {
+            self.repeat_why.get_or_insert(why);
+        }
+        self.skip(CalculatorSkip::Repeat(why));
+        Reason::Interrupted
     }
 
     async fn settle_clear_frame(
@@ -1061,7 +1086,7 @@ impl<C: Connect> Worker<C> {
                 },
             )
             .await?
-            .ok_or(Reason::Interrupted)?
+            .ok_or_else(|| self.not_finished(button))?
         } else {
             start
         };
@@ -1078,12 +1103,14 @@ impl<C: Connect> Worker<C> {
             if marker.is_some()
                 && self.device.as_ref().and_then(Device::launch_frame_start) != Some(start)
             {
-                return Err(Reason::Interrupted);
+                return Err(self.not_finished(button));
             }
-            let (mark, came) = self.completed_result_with(toolbar)?;
+            let (mark, came) = self
+                .completed_result_with(toolbar)
+                .inspect_err(|_| drop(self.not_finished(button)))?;
             if mark != contact.frame || came != start {
                 *why = PermitWhy::FrameChanged;
-                return Err(Reason::Interrupted);
+                return Err(self.not_finished(button));
             }
             if Instant::now() >= quiet {
                 button.stationary = true;

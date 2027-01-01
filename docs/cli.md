@@ -1439,7 +1439,8 @@ Other codes are `dispatch`, `no_contact`, `surface`, `frame_changed`, `incomplet
 `broken_by` names what came between a launch, or a result on the screen, and the tap that depends on it: `other_app`,
 `home`, `left`, `lock`, `touch`, `covered`, `unnamed`, `lost`, `layout`, `gap`, `unclear` or `listed_home`.
 `repeat_why` tells why a result no longer vouched for its clear key: `unsure`, `view`, `age`, `channel`, `scene`,
-`picture`, `no_picture` or `bounds`. `read_again` tells whether everything was read and checked once more after that.
+`picture`, `no_picture`, `unproven` (nothing differs, but a later picture could not be ruled out in time) or `bounds`.
+`read_again` tells whether everything was read and checked once more after that.
 `pad_gone` tells why a known or saved layout was not gone by any more, and `pad_file` what became of its file:
 `kept`, `size_only` or `deleted`. The reasons are `keys`, `version`, `kept_out`, `unfinished`, `monitor`, `file`, `news`,
 `bounds`, `pixels`, `picture`, `veto`, `result`, `clear`, `clear_timeout`, `home` and `read_again`.
@@ -1460,10 +1461,10 @@ what they show, because the encoder can go on refining a screen that stands stil
 refused when one of these checks finds something else, or cannot be made. All of it together has 10 seconds from
 the moment the iPhone answers the launch. Reading or asking again does not extend that.
 
-Sometimes nobody knows whether anything happened: a sign of life from the iPhone came late, or the picture was restless
-before a clear key. As long as nothing was tapped, the screen is read once more then, and every check is made again
-from the start. That happens once. Another app, Home, a lock or a touch always ends the request, and so does
-anything that comes after the first tap.
+Sometimes nobody knows whether anything happened: a sign of life from the iPhone came late, or before a clear key,
+the picture was restless or not known to be the last one. As long as nothing was tapped, the screen is read once
+more then, and every check is made again from the start. That happens once. Another app, Home, a lock or a touch
+always ends the request, and so does anything that comes after the first tap.
 
 With `--timing`, `launch` tells how the launch went. Times are in milliseconds since the iPhone answered the launch.
 

@@ -4855,7 +4855,18 @@ impl<C: Connect> Worker<C> {
                     let selected = if retry && button.is_result() {
                         Instant::now()
                     } else {
-                        if from_map && !self.map_ready(button).await? {
+                        let is_ready = match from_map {
+                            true => self.map_ready(button).await,
+                            false => Ok(true),
+                        };
+                        if matches!(is_ready, Err(Reason::Interrupted))
+                            && let Some(start) = &start
+                            && self.may_look_again(start, &expected)
+                        {
+                            again = Some((start.clone(), expected));
+                            break;
+                        }
+                        if !is_ready? {
                             if !retry && allow_clear && self.missed_clear_frame(button) {
                                 continue;
                             }

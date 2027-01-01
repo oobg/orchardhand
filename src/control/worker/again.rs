@@ -122,11 +122,11 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Only for a comparison that failed without news: the detector saw
-    /// something, or single pixels differ, but the result still looks the same.
+    /// something, single pixels differ, or the last picture was not finished in
+    /// time, but the result still looks the same. Without a picture, the new
+    /// reading has to find out.
     pub(super) fn may_look_again(&mut self, start: &ClearStart, expect: &Expect) -> bool {
-        let Some(why) = self.repeat_why.take() else {
-            return false;
-        };
+        let why = self.repeat_why.take();
         let Some(device) = &mut self.device else {
             return false;
         };
@@ -135,12 +135,23 @@ impl<C: Connect> Worker<C> {
         let is_live = device
             .changes()
             .is_some_and(|live| start.stream.same_channel(&live) && live.has_changed().is_ok());
-        let looks_same = seen::looks_same(&start.picture, &device.tap_frame());
+        let picture = device.tap_frame();
+        let looks_same = match picture {
+            TapFrame::Missing => why == Some(RepeatWhy::NoPicture),
+            _ => seen::looks_same(&start.picture, &picture),
+        };
         let may = self.nothing_sent()
             && now.is_some()
             && matches!(
                 why,
-                RepeatWhy::View | RepeatWhy::Picture | RepeatWhy::Scene | RepeatWhy::Age
+                Some(
+                    RepeatWhy::View
+                        | RepeatWhy::Picture
+                        | RepeatWhy::NoPicture
+                        | RepeatWhy::Unproven
+                        | RepeatWhy::Scene
+                        | RepeatWhy::Age
+                )
             )
             && is_live
             && looks_same

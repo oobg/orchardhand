@@ -420,6 +420,8 @@ pub enum RepeatWhy {
     /// Single pixels differ.
     Picture,
     NoPicture,
+    /// Nothing differs, but nobody can tell yet that no later picture came.
+    Unproven,
     /// The size, or the controls above the keys.
     Bounds,
 }

@@ -3597,6 +3597,8 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
         ("refined", true),
         ("restless", true),
         ("gap", true),
+        ("aged", true),
+        ("aged for good", false),
         ("refined twice", false),
         ("visible", false),
         ("touch", false),
@@ -3663,6 +3665,24 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
                         settled: Some(now),
                         ..Scene::default()
                     });
+                } else if case.starts_with("aged") {
+                    // A picture from during the answer about the app gets
+                    // older than 150 ms before it is known to be the last.
+                    state.pace.as_mut().unwrap().front = 250 * MS;
+                    let phone = device.clone();
+                    let then = move || {
+                        let mut state = phone.state();
+                        (state.reel, state.pulsing) = (None, false);
+                        state.frozen_frame = Some(Instant::now());
+                        drop(state);
+                        if case == "aged" {
+                            tokio::spawn(async move {
+                                sleep(200 * MS).await;
+                                phone.state().frozen_frame = None;
+                            });
+                        }
+                    };
+                    state.at_question = Some((state.questions + 1, Box::new(then)));
                 } else {
                     state.keypad = Some(if case == "visible" { 222 } else { 1 });
                 }
@@ -3727,6 +3747,12 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
             "visible" | "touch" | "layout" | "unnamed" | "switch" | "protected" | "lock"
         ));
         assert_eq!(calls.skips().read_again, again, "{case} {trace:?}");
+        if case.starts_with("aged") {
+            use crate::control::{PermitWhy, RepeatWhy};
+            let skips = *calls.skips();
+            assert_eq!(skips.permit_why, Some(PermitWhy::Foreground));
+            assert_eq!(skips.repeat_why, Some(RepeatWhy::Unproven));
+        }
         if sent {
             assert_eq!(done.outcome, Outcome::Sent, "{case} {done:?}");
             assert_eq!((reads, asked), (1, 2), "{case} {trace:?}");
@@ -5324,8 +5350,33 @@ async fn early_clear(case: &'static str, dir: &Path) {
             Some(crate::control::PermitWhy::FrameChanged)
         );
     } else if case != "turn" {
-        assert!(!trace.iter().any(|c| c.call == "read elements"), "{case}");
-        assert!(began.elapsed() < 1000 * MS, "{case}");
+        let reads: Vec<_> = trace.iter().filter(|c| c.call == "read elements").collect();
+        if matches!(case, "revoked" | "replacement" | "decoding late") {
+            // Only the proof that no later picture came went missing. So a
+            // new reading and every check after it decide, all from scratch.
+            use crate::control::{PermitWhy, RepeatWhy};
+            let skips = *calls.skips();
+            assert_eq!(skips.permit_why, Some(PermitWhy::IncompleteFrame));
+            assert_eq!(skips.repeat_why, Some(RepeatWhy::Unproven), "{case}");
+            assert_eq!((reads.len(), skips.read_again), (1, Some(true)), "{case}");
+            assert_eq!(done.outcome, Outcome::Sent, "{case} {done:?}");
+            let read = (reads[0].at_ms, reads[0].at_ms + reads[0].ms);
+            let down = trace.iter().find(|c| c.call == "touch").unwrap().at_ms;
+            let asked = |name, from, to| {
+                let mut all = trace.iter().filter(|c| c.call == name);
+                all.any(|c| c.at_ms >= from && c.at_ms + c.ms <= to)
+            };
+            assert!(asked("app in front", 0, read.0), "{case} {trace:?}");
+            assert!(asked("app in front", read.1, down), "{case} {trace:?}");
+            assert!(asked("ask orientation", read.1, down), "{case} {trace:?}");
+            assert_eq!(fs::read(path).unwrap(), saved, "{case}");
+            return;
+        }
+        assert!(reads.is_empty(), "{case}");
+        // Only a picture that may be finished in time is worth a wait.
+        let is_open = matches!(case, "decoding unmarked" | "decoding stalled");
+        let most = if is_open { 3300 } else { 1000 };
+        assert!(began.elapsed() < most * MS, "{case} {:?}", began.elapsed());
     }
     if !matches!(case, "complete" | "marked" | "fragment" | "decoding") {
         assert_eq!(done.outcome, Outcome::NotSent, "{case}");
@@ -5338,9 +5389,18 @@ async fn early_clear(case: &'static str, dir: &Path) {
         // Only the timeout costs the saved points.
         let gone = match case {
             "timeout" => (PadGone::ClearTimeout, PadFile::SizeOnly),
+            "decoding unmarked" | "decoding stalled" => (PadGone::ReadAgain, PadFile::Kept),
             _ => (PadGone::Clear, PadFile::Kept),
         };
         assert_eq!(skips.pad_gone.zip(skips.pad_file), Some(gone), "{case}");
+        // Something has to tell why, whatever it was.
+        let is_told = skips.repeat_why.is_some()
+            || skips.broken_by.is_some()
+            || !matches!(
+                skips.permit_why,
+                None | Some(crate::control::PermitWhy::IncompleteFrame)
+            );
+        assert!(is_told, "{case} {skips:?}");
         if case != "timeout" {
             if matches!(case, "digit" | "key" | "generation") {
                 assert_eq!(
