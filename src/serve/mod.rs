@@ -185,7 +185,8 @@ pub async fn run_until<C: Connect>(
     let device = options.commands.as_ref().map_or(ip, |iphone| iphone.host);
     let names = way::own_names().await;
     let mut door = shortcut::Door::open(address, device, &names).await;
-    let store = options.store;
+    let mut store = options.store;
+    store.pretends = options.commands.is_none();
     let _serving = handover::serve(&store)?;
     // At once, so that nobody is invited to the address of the last server.
     let state::Served { left_out, adopted } = store.update(|s| s.serves(&iphone))?;
@@ -330,7 +331,9 @@ pub async fn run_until<C: Connect>(
 
 async fn close(desk: &Desk, store: &Store, result: Result<()>) -> Result<()> {
     let released = desk.close().await;
-    handover::note_released(store.dir(), store.holder, released);
+    if !store.pretends {
+        handover::note_released(store.dir(), store.holder, released);
+    }
     journal::finish(store);
     ended(result, released)
 }

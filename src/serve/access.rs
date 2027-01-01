@@ -291,7 +291,7 @@ impl Access for Store {
     }
 
     fn input_begins(&self) -> bool {
-        let is_new = !handover::may_be_held(self.dir());
+        let is_new = !self.pretends && !handover::may_be_held(self.dir());
         if is_new {
             handover::mark_held(self.dir(), self.holder);
         }
