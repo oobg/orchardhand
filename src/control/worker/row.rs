@@ -107,7 +107,7 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .and_then(|e| e.timing)
                 .ok_or(Reason::Interrupted)?;
-            if self.reader.state.layouts.checking_version() {
+            if self.reader.state.layouts.enabled() {
                 Box::pin(self.reconcile_keypad(&expect))
                     .await
                     .inspect_err(|_| self.skip(CalculatorSkip::Taps(TapsStop::Reconcile)))?;
@@ -300,12 +300,16 @@ impl<C: Connect> Worker<C> {
         let frame = if let Some(until) = launch
             && self.reader.state.layouts.enabled()
         {
-            if self.reader.state.layouts.collecting() {
+            let frame = if self.reader.state.layouts.collecting() {
                 Box::pin(self.opening_frame(until)).await?
             } else {
                 self.skip(CalculatorSkip::Layout(SkipReason::Version));
                 None
-            }
+            };
+            // An ordinary AX scan without a layout proof must recheck
+            // direction and foreground after permission, before first down.
+            self.verify_launch |= frame.is_none();
+            frame
         } else {
             None
         };

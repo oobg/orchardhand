@@ -77,6 +77,184 @@ async fn check_result_and_clears(phone: &Fake, control: &Control, calls: &Calls,
 }
 
 #[tokio::test(start_paused = true)]
+async fn device558_home_sample_overtaken_by_the_first_arrival() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    let home = control.go(crate::control::Go::Home, vec![]).await;
+    assert_eq!(home.outcome, Outcome::Sent);
+    calls.clear();
+    delayed_home(&phone, 62, 607);
+    phone.state().pace.as_mut().unwrap().front = 83 * MS;
+    phone
+        .state()
+        .tree
+        .as_mut()
+        .unwrap()
+        .elements
+        .last_mut()
+        .unwrap()
+        .traits = Some((1 << 33) | (1 << 42));
+    let device = phone.clone();
+    phone.state().after_home_sample = Some(Box::new(move || {
+        // The listener publishes between the service returning Home and
+        // the worker examining that answer.
+        device.state().listener_front = None;
+        device.tell();
+        device.moves();
+    }));
+    let began = Instant::now();
+    let report = control.taps_with_result(open_sum()).await;
+    let trace = calls.since(began);
+    assert_eq!(
+        report.done.len(),
+        11,
+        "{:?} {report:?} {trace:?}",
+        *calls.skips()
+    );
+    assert_eq!(calls.skips().taps_stop, None);
+    assert_eq!(
+        phone
+            .actions()
+            .iter()
+            .filter(|a| a.starts_with("down "))
+            .count(),
+        10
+    );
+    let home = trace
+        .iter()
+        .filter(|c| c.call == "app in front")
+        .nth(3)
+        .unwrap();
+    assert_eq!(home.at_ms + home.ms, 2066);
+    assert!(
+        trace
+            .iter()
+            .find(|c| c.call == "read elements")
+            .unwrap()
+            .at_ms
+            > 2066
+    );
+    assert_eq!(calls.skips().front_changed, Some(2));
+    assert_eq!(calls.skips().front_home, Some(1));
+    assert!(store.dir().join("fixed-layout.json").is_file());
+    check_result_and_clears(&phone, &control, &calls, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn device558_motion_during_the_opening_picture() {
+    let store = temporary();
+    {
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        run(&control, &calls, true).await;
+    }
+    let (phone, control, calls) = setup(store.dir());
+    delayed_home(&phone, 62, 607);
+    phone.state().keypad = Some(128);
+    phone.state().moving_keypad = true;
+    let began = Instant::now();
+    let settle = async {
+        sleep(2110 * MS).await;
+        phone.state().listener_front = None;
+        phone.tell();
+        phone.moves();
+        tokio::time::sleep_until(began + 2666 * MS).await;
+        phone.state().moving_keypad = false;
+        phone.tell();
+        tokio::time::sleep_until(began + 2745 * MS).await;
+        phone.moves();
+    };
+    let (report, ()) = tokio::join!(control.taps_with_result(open_sum()), settle);
+    let trace = calls.since(began);
+    assert_eq!(
+        report.done.len(),
+        11,
+        "{:?} {report:?} {trace:?}",
+        *calls.skips()
+    );
+    assert_eq!(calls.skips().taps_stop, None);
+    assert_eq!(
+        phone
+            .actions()
+            .iter()
+            .filter(|a| a.starts_with("down "))
+            .count(),
+        10
+    );
+    assert_eq!(calls.skips().front_home, Some(1));
+    let scan = trace.iter().find(|c| c.call == "read elements").unwrap();
+    let touch = trace.iter().find(|c| c.call == "touch").unwrap();
+    assert!(scan.at_ms > 2806 && scan.at_ms < touch.at_ms);
+}
+
+#[tokio::test(start_paused = true)]
+async fn device558_cold_launch_waits_for_the_first_home_heartbeat() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    assert_eq!(control.front().await.unwrap(), Front::Home);
+    let publish = publish_home_after(&phone, 280);
+    calls.clear();
+    let began = Instant::now();
+    let ((), report) = tokio::join!(biased; publish, control.taps_with_result(open_sum()));
+    let trace = calls.since(began);
+    assert_eq!(
+        trace.iter().find(|c| c.call == "launch").unwrap().at_ms,
+        280
+    );
+    assert_eq!(report.done.len(), 11, "{report:?} {trace:?}");
+    assert!(store.dir().join("fixed-layout.json").is_file());
+}
+
+#[tokio::test(start_paused = true)]
+async fn device558_unavailable_launch_proof_uses_ax_and_checks_permission() {
+    for case in ["version", "decoder", "rotation", "touch", "stream"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        if case == "version" {
+            phone.state().version = None;
+        }
+        let device = phone.clone();
+        let control = control.asking_first(move || {
+            let mut state = device.state();
+            if case == "rotation" && state.front == Front::App(CALCULATOR.into()) {
+                state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+            }
+            Ok(())
+        });
+        let began = Instant::now();
+        let interrupt = async {
+            sleep(680 * MS).await;
+            let mut state = phone.state();
+            match case {
+                "version" => (),
+                "stream" => state.without_changes = true,
+                "touch" => state.log.changed(true),
+                _ => state.decoding_until = Some(Instant::now() + 600 * MS),
+            }
+        };
+        let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), interrupt);
+        let trace = calls.since(began);
+        assert!(
+            !store.dir().join("fixed-layout.json").exists(),
+            "{case}: {trace:?}"
+        );
+        if matches!(case, "version" | "decoder" | "rotation") {
+            assert!(
+                trace.iter().any(|c| c.call == "read elements"),
+                "{case}: {trace:?}"
+            );
+        }
+        if matches!(case, "version" | "decoder") {
+            assert_eq!(report.done.len(), 11, "{case}: {report:?} {trace:?}");
+        } else {
+            assert!(report.stopped.is_some(), "{case}: {report:?} {trace:?}");
+            assert!(!trace.iter().any(|c| c.call == "touch"), "{case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn device557_public_clear_with_an_empty_ax_value_and_a_sign_key() {
     for sign in [false, true] {
         let store = temporary();
@@ -735,7 +913,7 @@ fn device553_slow_decoder_keeps_the_pad_display_and_clear() {
 
 // Direct confirmation completes during arming, before the listener has
 // published anything but Home. Keep the launch reply as the deadline anchor.
-fn delayed_home(phone: &Fake, launch: u32) {
+fn delayed_home(phone: &Fake, launch: u32, last: u32) {
     stationary_pad(phone);
     let mut state = phone.state();
     state.list_faults.clear();
@@ -765,7 +943,7 @@ fn delayed_home(phone: &Fake, launch: u32) {
                 .unwrap()
                 .send_modify(|h| h.as_mut().unwrap().asked -= 2000 * MS);
         }
-        for (start, duration) in [(130, 782), (900, 532), (1400, 533), (1900, 250)] {
+        for (start, duration) in [(130, 782), (900, 532), (1400, last), (1900, 250)] {
             at(start).await;
             device.state().pace.as_mut().unwrap().front = duration * MS;
         }
@@ -777,7 +955,7 @@ async fn device554_home_before_the_first_listener_arrival() {
     let store = temporary();
     for cold in [true, false] {
         let (phone, control, calls) = setup(store.dir());
-        delayed_home(&phone, 73);
+        delayed_home(&phone, 73, 533);
         phone
             .state()
             .tree
@@ -841,7 +1019,7 @@ async fn device554_home_retry_cannot_hide_a_return_or_another_app() {
     for case in ["returned", "persistent", "other", "protected"] {
         let store = temporary();
         let (phone, control, calls) = setup(store.dir());
-        delayed_home(&phone, 62);
+        delayed_home(&phone, 62, 533);
         let mut batch = open_sum();
         batch.keep_out.push("protected.app".into());
         let began = Instant::now();
