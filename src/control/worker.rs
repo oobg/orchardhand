@@ -1940,6 +1940,8 @@ impl<C: Connect> Worker<C> {
             Err(reason)
         } else if Instant::now() >= self.deadline {
             Err(Reason::OutOfTime)
+        } else if self.launch_is_late() {
+            Err(Reason::TooSlow)
         } else {
             self.still_there()
         }

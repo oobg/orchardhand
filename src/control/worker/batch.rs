@@ -863,8 +863,10 @@ impl<C: Connect> Worker<C> {
                         run.ground = Some(ground);
                         run.points = points;
                         Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report)).await;
+                        self.launch_ends();
                     }
                     Err(reason) => {
+                        self.launch_ends();
                         self.skip(CalculatorSkip::Taps(TapsStop::Prepare));
                         let refused = self.explain(Err(reason)).await;
                         let step = self.conclude(refused);
@@ -1115,8 +1117,15 @@ impl<C: Connect> Worker<C> {
                 self.skip(CalculatorSkip::Layout(reason));
             }
             self.tell_pad();
-            let stopped = report.stopped.as_ref();
-            self.tell_stopped_launch(stopped.and_then(|stop| stop.report.reason.as_ref()));
+            self.tell_launch();
+            if let Some(stop) = &report.stopped
+                && launched
+                && (stop.step < first
+                    || stop.step == first && stop.report.outcome == Outcome::NotSent)
+                && let Some(reason) = &stop.report.reason
+            {
+                self.tell_stopped_launch(reason);
+            }
         }
         if sequence
             && report.stopped.is_none()

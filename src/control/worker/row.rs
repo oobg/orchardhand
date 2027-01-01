@@ -4,7 +4,9 @@ use super::{
     batch::{Ground, Run},
     *,
 };
-use crate::control::{Batch, PickRow, RowReport, Step, Stopped, TapRow, When, batch_begun};
+use crate::control::{
+    Batch, LaunchWait, PickRow, RowReport, Step, Stopped, TapRow, When, batch_begun,
+};
 
 /// What is tapped, in this order, and on which reading.
 struct Row {
@@ -634,6 +636,7 @@ impl<C: Connect> Worker<C> {
                     if moved {
                         return Ok(moved);
                     }
+                    self.launch_waits_for(LaunchWait::App);
                     self.hold(NOTICE)
                         .await
                         .inspect_err(|_| report(self, RowWhy::LaunchWait))?;

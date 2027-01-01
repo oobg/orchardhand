@@ -1068,7 +1068,12 @@ impl<C: Connect> Worker<C> {
 
     pub(super) async fn verify_launch_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
         if self.cold.is_some() {
-            return self.verify_cold(expect).await;
+            let limit = self.launch_limit();
+            let checks = Box::pin(self.verify_cold(expect));
+            return match tokio::time::timeout_at(limit, checks).await {
+                Ok(checked) => checked,
+                Err(_) => Err(Reason::TooSlow),
+            };
         }
         if self.again.is_some() {
             return self.verify_again(expect).await;

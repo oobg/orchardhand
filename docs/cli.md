@@ -1456,8 +1456,9 @@ stopped for 150 ms, while the iPhone is still being asked which app is in front.
 are the exception: with them, the scan waits for that answer. A scan during which the screen moved is dropped, and
 another one begins after the motion. Every check comes after the scan and after permission: the picture, the
 direction, the app and the lock, then the picture once more right before the first tap. Pictures are compared by
-what they show, because the encoder can go on refining a screen that stands still. A launch that takes long is
-not refused for that. It is refused when one of these checks finds something else, or cannot be made.
+what they show, because the encoder can go on refining a screen that stands still. A launch is
+refused when one of these checks finds something else, or cannot be made. All of it together has 10 seconds from
+the moment the iPhone answers the launch. Reading or asking again does not extend that.
 
 Sometimes nobody knows whether anything happened: a sign of life from the iPhone came late, or the picture was restless
 before a clear key. As long as nothing was tapped, the screen is read once more then, and every check is made again
@@ -1483,6 +1484,13 @@ With `--timing`, `launch` tells how the launch went. Times are in milliseconds s
 | `late` | The scan ended after the launch window had closed |
 | `pad_match` | Whether the screen had the same pixels as the saved layout, in the same version of the app. Missing when they were not compared, for example without a picture |
 | `pad` | Whether the layout was kept for the next run (`yes`), came from an earlier one (`reused`), or why not |
+| `stop` | What ended the launch before the first tap. Always there when nothing was tapped |
+| `waited_for` | With `stop` `time_limit`, what was still missing: `app`, `still`, `picture` or `reading` |
+
+`stop` is `time_limit`, `no_answer` (one answer took too long), `interrupted` (see `broken_by`), `app` (another app, Home
+or a lock), `motion`, `channel`, `no_picture`, `picture` (the screen shows something else than when it was read),
+`refined` (only single pixels differ, too little to see), `moved`, `direction`, `reading`, `connection`, `cancelled` or
+`other`.
 
 A layout is only kept when no pixel changed during the last checks. Every later launch looks for it, also in the same
 process, and uses it only when the screen shows exactly the same pixels. Otherwise it scans as usual. A clear key that

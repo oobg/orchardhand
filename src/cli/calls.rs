@@ -403,10 +403,8 @@ impl<D: Device> Device for Measured<D> {
         let mut skips = self.calls.skips();
         match skip {
             CalculatorSkip::Frame(reason) => {
-                if skips.layout_skip.is_none() {
-                    skips.layout_skip = Some(SkipReason::Frame);
-                    skips.video_skip = Some(reason);
-                }
+                skips.layout_skip.get_or_insert(SkipReason::Frame);
+                skips.video_skip.get_or_insert(reason);
             }
             CalculatorSkip::Layout(reason) => {
                 skips.layout_skip.get_or_insert(reason);

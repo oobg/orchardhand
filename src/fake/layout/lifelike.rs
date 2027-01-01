@@ -8,7 +8,8 @@
 //! video never stops, so that no picture is ever confirmed as the last one.
 use super::*;
 use crate::control::{
-    Break, Changes, FrontRevision, OpenedBy, PadKept, TapFrame, TapObserver,
+    Break, Changes, FrontRevision, LaunchStop, LaunchWait, OpenedBy, PadKept, TapFrame,
+    TapObserver,
     iphone::{
         IPhone,
         synthetic::{CALC, OTHER, Phone, SECRET},
@@ -452,6 +453,7 @@ impl Device for Playing {
 
 struct Ran {
     phone: Lifelike,
+    took: Duration,
     report: crate::control::BatchReport,
     calls: Vec<crate::cli::calls::Call>,
     skips: crate::cli::calls::Skips,
@@ -509,11 +511,17 @@ async fn launch(phone: Lifelike, control: &Control, calls: &Calls, keep_out: &[&
         ..open_sum()
     };
     let report = control.tap_sequence(batch).await;
+    let skips = *calls.skips();
+    // Whoever gets no tap is told why.
+    let why = skips.launch.and_then(|launch| launch.stop);
+    let is_untouched = phone.world().downs.is_empty();
+    assert_eq!(why.is_some(), is_untouched, "{report:?} {skips:?}");
     Ran {
         phone,
+        took: began.elapsed(),
         report,
         calls: calls.since(began),
-        skips: *calls.skips(),
+        skips,
     }
 }
 
@@ -972,4 +980,56 @@ async fn a_launch_tells_what_it_waited_for() {
         assert_eq!(skips.read_again, Some(false), "{ms} {skips:?}");
         assert!(skips.launch.is_some(), "{ms} {skips:?}");
     }
+}
+
+/// Everything before the first tap shares one limit. Nothing that is waited
+/// for, asked or read again extends it.
+#[tokio::test(start_paused = true)]
+async fn a_launch_gives_up_ten_seconds_after_the_reply() {
+    type What = fn(&Lifelike);
+    let moves: What = |phone| {
+        let phone = phone.clone();
+        tokio::spawn(async move {
+            loop {
+                phone.moves(false);
+                sleep(60 * MS).await;
+                phone.moves(true);
+                sleep(60 * MS).await;
+            }
+        });
+    };
+    let falls_behind: What = Lifelike::falls_behind;
+    let late: What = |phone| phone.phone.delay_sign(900 * MS);
+    let slow = Timeline {
+        text: 20_000,
+        ..DEVICE
+    };
+    let long = Timeline {
+        text: 4200,
+        ..DEVICE
+    };
+    for (name, line, what, wait, reads) in [
+        ("still", DEVICE, (900, moves), LaunchWait::Still, 0),
+        ("reading", slow, (900, late), LaunchWait::Reading, 1),
+        // The second reading begins anew, but the time does not.
+        ("again", long, (4000, late), LaunchWait::Reading, 2),
+    ] {
+        let ran = cold(line, None, &[], |phone| phone.then(what.0, what.1)).await;
+        ran.tell(name);
+        let world = ran.phone.world();
+        assert_eq!((world.downs.len(), world.reads.len()), (0, reads), "{name}");
+        let launch = ran.skips.launch.unwrap();
+        assert_eq!(launch.stop, Some(LaunchStop::TimeLimit), "{name}");
+        assert_eq!(launch.waited_for, Some(wait), "{name}");
+        let over = Instant::now() - world.replied.unwrap();
+        assert!(
+            (10_000 * MS..10_400 * MS).contains(&over),
+            "{name} {over:?}"
+        );
+    }
+    // A picture that never comes ends it long before that.
+    let ran = cold(DEVICE, None, &[], |phone| phone.then(2000, falls_behind)).await;
+    let launch = ran.skips.launch.unwrap();
+    assert_eq!((ran.downs(), launch.stop), (0, Some(LaunchStop::NoPicture)));
+    assert!(ran.took < 8000 * MS, "{:?}", ran.took);
 }

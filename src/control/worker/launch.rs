@@ -4,13 +4,18 @@
 //! app and the reading of the screen. So none of it is proof by itself. A
 //! reading only counts while the screen stood still from before it began to
 //! its end, and the app, the lock, the direction and the picture are checked
-//! again after permission. How long the launch took never decides a tap. Old
-//! evidence is replaced instead.
+//! again after permission. How long the launch took never makes a tap safe or
+//! unsafe. Old evidence is replaced instead, until [`GIVE_UP`].
 use super::{seen::FrameMark, *};
-use crate::control::{FrontRevision, LaunchTrace, NoUse, OpenedBy, PadKept, TapFrame};
+use crate::control::{
+    FrontRevision, LaunchStop, LaunchTrace, LaunchWait, NoUse, OpenedBy, PadKept, TapFrame,
+};
 
 /// The direct list can name the app that was left for a moment.
 const ASK_AGAIN: Duration = POLL;
+/// From the launch reply until the first tap. Whatever is read or asked again
+/// has to fit into this, too.
+const GIVE_UP: Duration = Duration::from_secs(10);
 /// Readings that may be dropped because the screen still moved.
 const DROPPED: u32 = 2;
 
@@ -22,6 +27,11 @@ pub(super) struct Cold {
     ask_at: Option<Instant>,
     retried: bool,
     settle_by: Option<Instant>,
+    give_up_at: Option<Instant>,
+    was_late: bool,
+    waits_for: Option<LaunchWait>,
+    /// What the last look found wrong.
+    looked: Option<LaunchStop>,
     /// The size that the points belong to.
     screen: Option<tree::Size>,
     /// The last answer still named Home.
@@ -69,6 +79,7 @@ impl Cold {
     pub(super) fn begin(&mut self, replied: Instant, settle_by: Instant) {
         self.replied = Some(replied);
         self.settle_by = Some(settle_by);
+        self.give_up_at = Some(replied + GIVE_UP);
         self.trace.dropped.get_or_insert(0);
         self.trace.redraws.get_or_insert(0);
         self.trace.app_asked.get_or_insert(0);
@@ -104,6 +115,7 @@ impl Cold {
         *self = Self {
             replied: self.replied,
             settle_by: self.settle_by,
+            give_up_at: self.give_up_at,
             trace: self.trace,
             ..Self::default()
         };
@@ -137,15 +149,50 @@ impl<C: Connect> Worker<C> {
     }
 
     /// A launch that ended before the first tap, whatever the stage.
-    pub(super) fn tell_stopped_launch(&self, reason: Option<&Reason>) {
+    pub(super) fn tell_stopped_launch(&mut self, reason: &Reason) {
+        let mut stop = LaunchStop::of(reason);
+        if let Some(cold) = &mut self.cold {
+            stop = match stop {
+                LaunchStop::NoAnswer if cold.was_late => LaunchStop::TimeLimit,
+                LaunchStop::Moved => cold.looked.unwrap_or(stop),
+                stop => stop,
+            };
+            if stop == LaunchStop::TimeLimit {
+                cold.trace.waited_for = cold.waits_for;
+            }
+        }
+        self.launch_trace().stop = Some(stop);
         self.tell_launch();
-        if let Some(since) = self.cold.as_ref().and_then(|cold| cold.since.as_ref())
-            && reason == Some(&Reason::Interrupted)
-        {
+        if let Some(since) = self.cold.as_ref().and_then(|cold| cold.since.as_ref()) {
             let rev = self.device.as_ref().and_then(Device::front_revision);
             let app = Expect::App(crate::elements::CALCULATOR.into());
             let broken = rev.and_then(|rev| since.broken_by(&rev, &app));
             self.skip(CalculatorSkip::Again(broken.map(|(why, _)| why), false));
+        }
+    }
+
+    /// The limit is for the way to the first tap, not for what comes after
+    /// the launch has stopped.
+    pub(super) fn launch_ends(&mut self) {
+        let is_late = self.launch_is_late();
+        if let Some(cold) = &mut self.cold {
+            (cold.was_late, cold.give_up_at) = (is_late, None);
+        }
+    }
+
+    pub(super) fn launch_is_late(&self) -> bool {
+        let limit = self.cold.as_ref().and_then(|cold| cold.give_up_at);
+        limit.is_some_and(|at| Instant::now() >= at)
+    }
+
+    pub(super) fn launch_limit(&self) -> Instant {
+        let limit = self.cold.as_ref().and_then(|cold| cold.give_up_at);
+        limit.map_or(self.deadline, |at| at.min(self.deadline))
+    }
+
+    pub(super) fn launch_waits_for(&mut self, what: LaunchWait) {
+        if let Some(cold) = &mut self.cold {
+            cold.waits_for = Some(what);
         }
     }
 
@@ -296,6 +343,7 @@ impl<C: Connect> Worker<C> {
             cold.ask_at.get_or_insert(Instant::now());
         }
         events.asking = true;
+        self.launch_waits_for(LaunchWait::App);
         loop {
             let named = self
                 .news()
@@ -329,7 +377,7 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(), Reason> {
         // A reading that begins on a moving screen is of no use. A picture
         // that is late can still come during the reading.
-        let until = self.deadline.min(Instant::now() + self.limits.settle);
+        let until = self.launch_limit();
         let mut still_since = None;
         loop {
             Box::pin(self.keep_asking(events, expect)).await?;
@@ -347,11 +395,13 @@ impl<C: Connect> Worker<C> {
                 self.device.as_ref().map(Device::tap_frame),
                 None | Some(TapFrame::Unsupported)
             ) || self.last_picture().is_some();
-            if is_still && (has_picture || since.elapsed() >= PICTURE_CALM)
-                || Instant::now() >= until
-            {
+            if is_still && (has_picture || since.elapsed() >= PICTURE_CALM) {
                 break;
             }
+            self.launch_waits_for(match is_still {
+                true => LaunchWait::Picture,
+                false => LaunchWait::Still,
+            });
             self.keypad_beat(until).await?;
         }
         let moved = self.scene().and_then(|scene| scene.last_moved());
@@ -441,7 +491,11 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
     ) -> Result<Result<Result<RawTree, Unread>, tokio::time::error::Elapsed>, Unread> {
         let until = Instant::now() + self.limits.read;
+        self.launch_waits_for(LaunchWait::Reading);
         loop {
+            if self.launch_is_late() {
+                return Err(Unread::Refused(Reason::TooSlow));
+            }
             tokio::select! {
                 biased;
                 () = over(self.turn.clone(), self.closing.clone()) => {
@@ -506,7 +560,8 @@ impl<C: Connect> Worker<C> {
         let settle_by = self.cold.as_ref().and_then(|cold| cold.settle_by);
         let until = (Instant::now() + self.limits.fresh)
             .max(settle_by.unwrap_or(ended))
-            .min(self.deadline);
+            .min(self.launch_limit());
+        self.launch_waits_for(LaunchWait::App);
         if let Some(cold) = &mut self.cold {
             cold.at_home = false;
             if cold.question.is_none() {
@@ -571,16 +626,31 @@ impl<C: Connect> Worker<C> {
     /// Whether the screen that was read is still there. Compare what it
     /// shows, because the encoder keeps refining a screen that stands still.
     pub(super) fn look_at_launch(&mut self) -> Look {
+        let (look, why) = self.compare_launch();
+        if let Some(cold) = &mut self.cold {
+            cold.looked = why;
+            match why {
+                Some(LaunchStop::Motion) => cold.waits_for = Some(LaunchWait::Still),
+                Some(LaunchStop::NoPicture) => cold.waits_for = Some(LaunchWait::Picture),
+                _ => {}
+            }
+        }
+        look
+    }
+
+    fn compare_launch(&mut self) -> (Look, Option<LaunchStop>) {
+        let same = (Look::Same, None);
+        let changed = |why| (Look::Changed, Some(why));
         self.note_pixels();
         let now = self.picture_now();
         let live = self.device.as_mut().and_then(Device::changes);
         let Some(watch) = self.cold.as_ref().and_then(|cold| cold.watch.as_ref()) else {
-            return Look::Same;
+            return same;
         };
         let Some(live) =
             live.filter(|live| watch.stream.same_channel(live) && live.has_changed().is_ok())
         else {
-            return Look::Changed;
+            return changed(LaunchStop::Channel);
         };
         let scene = *live.borrow();
         let has_settled = scene == watch.scene
@@ -588,19 +658,18 @@ impl<C: Connect> Worker<C> {
                 .last_moved()
                 .is_some_and(|at| at.elapsed() >= seen::PAD_QUIET);
         if !scene.is_still || !has_settled {
-            return Look::Waits;
+            return (Look::Waits, Some(LaunchStop::Motion));
         }
         match (&watch.picture, now) {
-            (None, _) if scene == watch.scene => Look::Same,
-            (None, _) => Look::Changed,
-            (Some(_), None) => Look::Waits,
-            (Some(_), Some(now)) if watch.exact.is_some() => match seen::mark(now) == watch.exact {
-                true => Look::Same,
-                false => Look::Changed,
-            },
+            (None, _) if scene == watch.scene => same,
+            (None, _) => changed(LaunchStop::Motion),
+            (Some(_), None) => (Look::Waits, Some(LaunchStop::NoPicture)),
             (Some(old), Some(now)) => match seen::looks_same(old, &now) {
-                true => Look::Same,
-                false => Look::Changed,
+                false => changed(LaunchStop::Picture),
+                true if watch.exact.is_some() && seen::mark(now) != watch.exact => {
+                    changed(LaunchStop::Refined)
+                }
+                true => same,
             },
         }
     }
@@ -696,6 +765,7 @@ impl<C: Connect> Worker<C> {
                 break;
             }
             let before = self.note_pixels();
+            self.launch_waits_for(LaunchWait::App);
             let way = self.orientation_now().await;
             self.pin_direction(way)?;
             self.ask_for(expect).await?;

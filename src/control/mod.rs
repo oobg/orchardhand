@@ -482,6 +482,86 @@ pub struct LaunchTrace {
     /// Whether the pad could be kept for the next run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pad: Option<PadKept>,
+    /// What ended it before the first tap. Every such end has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<LaunchStop>,
+    /// What was still missing when the time was over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waited_for: Option<LaunchWait>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchStop {
+    /// All of it together took too long.
+    TimeLimit,
+    /// The iPhone took too long for a single answer.
+    NoAnswer,
+    /// The listener reported something, or lost a beat.
+    Interrupted,
+    /// Another app, Home, a lock or something over the app.
+    App,
+    /// The detector saw something move, and it did not end in time.
+    Motion,
+    /// Another video stream.
+    Channel,
+    /// The decoder had no picture that was surely the last one.
+    NoPicture,
+    /// The screen shows something else than when it was read.
+    Picture,
+    /// Only single pixels differ, by less than anything that can be seen.
+    Refined,
+    /// Two readings differ, or something moved during one.
+    Moved,
+    Direction,
+    /// Not everything that was needed is on the screen that was read.
+    Reading,
+    Connection,
+    /// Whoever asked for it ended it, or it was not allowed any more.
+    Cancelled,
+    Other,
+}
+
+impl LaunchStop {
+    fn of(reason: &Reason) -> Self {
+        match reason {
+            Reason::OutOfTime => Self::TimeLimit,
+            Reason::TooSlow | Reason::AppsSilent | Reason::Phone(Fault::Slow) => Self::NoAnswer,
+            Reason::Interrupted => Self::Interrupted,
+            Reason::ScreenMoved
+            | Reason::Moved
+            | Reason::KeptChanging
+            | Reason::PictureReverted => Self::Moved,
+            Reason::Landscape | Reason::OrientationUnknown => Self::Direction,
+            Reason::CoveredBySystem | Reason::MayBeCovered | Reason::AppHidden => Self::App,
+            Reason::Incomplete
+            | Reason::NotPicked(_)
+            | Reason::NotFound { .. }
+            | Reason::Ambiguous(_)
+            | Reason::Covered
+            | Reason::Overlapped(_)
+            | Reason::OffScreen => Self::Reading,
+            Reason::NotConnected(_) | Reason::Phone(_) => Self::Connection,
+            Reason::Halted
+            | Reason::CallerLeft
+            | Reason::Stopped
+            | Reason::StoppedBecause(_)
+            | Reason::Refused(_) => Self::Cancelled,
+            reason if reason.front().is_some() => Self::App,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchWait {
+    /// An answer about the app in front.
+    App,
+    /// The end of the motion.
+    Still,
+    Picture,
+    Reading,
 }
 
 /// Answers about the app in front that did not count, by reason.

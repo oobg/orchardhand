@@ -6218,14 +6218,17 @@ async fn last_launch_output(frames: u32, cases: &[&'static str]) {
                 assert_eq!(
                     calls.skips().row_why,
                     Some(if case == "motion" {
-                        RowWhy::LaunchMoving
+                        RowWhy::LaunchWait
                     } else {
                         RowWhy::OrientationMissing
                     })
                 );
                 if case == "motion" {
-                    assert_eq!(*reason, crate::control::Reason::ScreenMoved);
-                    assert_eq!(why.code, "refused");
+                    // It never ends, so the limit for the whole launch does.
+                    assert_eq!(*reason, crate::control::Reason::TooSlow);
+                    let launch = calls.skips().launch.unwrap();
+                    assert_eq!(launch.stop, Some(crate::control::LaunchStop::TimeLimit));
+                    assert_eq!(launch.waited_for, Some(crate::control::LaunchWait::App));
                 } else {
                     assert_eq!(why.code, "orientation_unknown");
                 }

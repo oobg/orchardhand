@@ -3621,6 +3621,11 @@ fn device27_diagnostics_are_only_visible_with_timing() {
     answer.skips.repeat_why = Some(crate::control::RepeatWhy::NoPicture);
     answer.skips.pad_gone = Some(crate::control::PadGone::ClearTimeout);
     answer.skips.pad_file = Some(crate::control::PadFile::SizeOnly);
+    answer.skips.launch = Some(crate::control::LaunchTrace {
+        stop: Some(crate::control::LaunchStop::TimeLimit),
+        waited_for: Some(crate::control::LaunchWait::Picture),
+        ..Default::default()
+    });
     for (kind, code) in [
         (UnclearKind::NoMarker, "no_marker"),
         (UnclearKind::MultiApp, "multi_app"),
@@ -3643,6 +3648,8 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         assert_eq!(with["repeat_why"], "no_picture");
         assert_eq!(with["pad_gone"], "clear_timeout");
         assert_eq!(with["pad_file"], "size_only");
+        assert_eq!(with["launch"]["stop"], "time_limit");
+        assert_eq!(with["launch"]["waited_for"], "picture");
         for name in [
             "video_skip",
             "unclear_kind",
@@ -3653,6 +3660,7 @@ fn device27_diagnostics_are_only_visible_with_timing() {
             "repeat_why",
             "pad_gone",
             "pad_file",
+            "launch",
         ] {
             assert!(without.get(name).is_none());
         }
