@@ -313,7 +313,7 @@ impl<C: Connect> Worker<C> {
     // notification. A change while waiting spends this attempt.
     pub(super) async fn await_layout_origin(&mut self) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
-        if !cache.enabled() || cache.tried_disk && cache.known.is_none() || !self.reader.managed {
+        if !cache.enabled() || !self.reader.managed {
             return Ok(());
         }
         let Some(start) = self.device.as_ref().and_then(Device::front_revision) else {
@@ -322,14 +322,10 @@ impl<C: Connect> Worker<C> {
         if start.screen.is_some() && !start.provisional && start.last.is_some()
             || start.unclear
             || start.last.as_deref().is_some_and(|f| f != &Front::Home)
-            || cache
-                .file
-                .as_ref()
-                .and_then(LayoutFile::load::<Layout>)
-                .is_none()
         {
             return Ok(());
         }
+        // A cold scan needs the launch history just as much as a disk hit.
         // A direct Home reply may precede a full heartbeat interval and
         // its lock reply. Overlap this launch's version lookup with that
         // wait. Neither an old listing nor a previous launch can supply it.

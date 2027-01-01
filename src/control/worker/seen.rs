@@ -100,6 +100,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         settle_by: Instant,
     ) -> Result<Option<Opening>, Reason> {
+        let stream = self.device.as_mut().and_then(Device::changes);
         let mut frame = match self.layout_frame(None) {
             Ok(frame) => frame,
             Err(reason) => {
@@ -107,28 +108,49 @@ impl<C: Connect> Worker<C> {
                 return Ok(None);
             }
         };
-        let (scene, stream) = self.watched_still().ok_or(Reason::ScreenMoved)?;
-        let mut first = Instant::now();
-        let until = settle_by.min(self.deadline).min(first + APP_KNOWN);
-        while first.elapsed() < Duration::from_millis(150) {
+        let stream = stream.ok_or(Reason::ScreenMoved)?;
+        let mut scene = *stream.borrow();
+        let began = Instant::now();
+        let mut quiet = Some(began);
+        let until = settle_by.min(self.deadline).min(began + APP_KNOWN);
+        while quiet.is_none_or(|first| first.elapsed() < Duration::from_millis(150)) {
             if Instant::now() >= until {
-                return Err(Reason::ScreenMoved);
+                // No coordinates or AX data have been selected.
+                self.skip(CalculatorSkip::Frame(VideoSkip::NotStill));
+                return Ok(None);
             }
             self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                 .await?;
             self.check_prepared_view()?;
-            let (now, live) = self.watched_still().ok_or(Reason::ScreenMoved)?;
-            let next = self.still_frame_after(None).ok_or(Reason::ScreenMoved)?;
-            if !stream.same_channel(&live)
-                || scene != now
-                || next.generation != frame.generation
-                || next.geometry != frame.geometry
-            {
+            let live = self
+                .device
+                .as_mut()
+                .and_then(Device::changes)
+                .filter(|live| stream.same_channel(live) && live.has_changed().is_ok())
+                .ok_or(Reason::ScreenMoved)?;
+            let now = *live.borrow();
+            let next = match self.layout_frame(None) {
+                Ok(next) => next,
+                Err(
+                    VideoSkip::NotStill
+                    | VideoSkip::StaleAge
+                    | VideoSkip::Decoding
+                    | VideoSkip::NoKeyframe,
+                ) => {
+                    quiet = None;
+                    continue;
+                }
+                Err(_) => return Err(Reason::ScreenMoved),
+            };
+            if next.generation != frame.generation || next.geometry != frame.geometry {
                 return Err(Reason::ScreenMoved);
             }
-            if frame != next {
+            // Launch motion before AX restarts only the quiet interval.
+            // It cannot extend the deadline or replace the video stream.
+            if quiet.is_none() || scene != now || frame != next {
+                scene = now;
                 frame = next;
-                first = Instant::now();
+                quiet = Some(Instant::now());
             }
         }
         Ok(Some(Opening {

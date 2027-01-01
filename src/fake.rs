@@ -184,6 +184,8 @@ struct State {
     during_input: Option<Then>,
     at_question: Option<(usize, Then)>,
     after_reading: Option<Then>,
+    #[cfg(test)]
+    after_home_sample: Option<Then>,
 }
 
 impl State {
@@ -293,6 +295,8 @@ impl Default for Fake {
             during_input: None,
             at_question: None,
             after_reading: None,
+            #[cfg(test)]
+            after_home_sample: None,
         })))
     }
 }
@@ -803,6 +807,12 @@ impl Device for Fake {
                     && let Ok(front) = &sample
                 {
                     state.log.answered(Some(front));
+                    if *front == Front::Home
+                        && let Some(then) = state.after_home_sample.take()
+                    {
+                        drop(state);
+                        then();
+                    }
                 }
                 return sample;
             }

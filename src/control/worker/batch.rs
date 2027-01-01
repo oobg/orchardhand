@@ -96,18 +96,23 @@ impl TapEvents {
     pub(super) fn retry_home(&mut self, rev: &FrontRevision, expect: &Expect) -> bool {
         // A direct list can lag an arrival from either Home or a watched
         // app. No actual Home notification after arrival is covered here.
-        let pending = matches!(
-            rev.transitions.back(),
-            Some((_, crate::control::AppState::PendingHome { .. }))
-        );
         if self.confirmed {
             return false;
         }
-        if pending {
-            self.retry_home_through = rev.foreground_events;
+        // The first notification can overtake the service reply on its
+        // way to the worker. Account only for a direct Home in this launch.
+        // covers_launch still checks every intervening event, including
+        // any actual Home publication after arrival.
+        let pending = rev.transitions.iter().rev().find_map(|(at, state)| {
+            (*at >= self.foreground_events
+                && matches!(state, crate::control::AppState::PendingHome { .. }))
+            .then_some(*at)
+        });
+        if let Some(at) = pending {
+            self.retry_home_through = at + 1;
         }
         self.waiting_at_home(rev, expect)
-            || (pending || rev.screen.is_none() && self.origin == Some(Front::Home))
+            || (pending.is_some() || rev.screen.is_none() && self.origin == Some(Front::Home))
                 && self.saw_arrival(rev, expect)
     }
 
@@ -2404,6 +2409,45 @@ async fn a_direct_home_answer_before_the_first_list_cannot_hide_a_detour() {
             "home={from_home}, departure={departure}, via_home={via_home}"
         );
         device.release().await;
+    }
+}
+
+#[test]
+fn device558_a_pending_home_cannot_hide_a_detour_before_publication() {
+    use crate::control::FrontLog;
+    let expect = Expect::App("example.target".into());
+    let target = expected_front(&expect);
+    for case in ["arrival", "returned", "other", "touch", "lock", "gap"] {
+        let log = FrontLog::default();
+        log.record(&Front::Home);
+        log.reconciled();
+        let mut events = TapEvents::before_launch(Some(&log.revision()), Some(Front::Home));
+        log.answered(Some(&target));
+        log.answered(Some(&Front::Home));
+        match case {
+            "returned" => {
+                log.record(&target);
+                log.record(&Front::Home);
+            }
+            "other" => log.record(&Front::App("example.other".into())),
+            "touch" => log.interrupted(crate::control::Interruption::Touch),
+            "lock" => log.record(&Front::Locked),
+            "gap" => log.gap(),
+            _ => (),
+        }
+        log.record(&target);
+        log.reconciled();
+        let rev = log.revision();
+        assert_eq!(
+            events.retry_home(&rev, &expect),
+            case == "arrival",
+            "{case}"
+        );
+        assert_eq!(
+            events.opening(Some(&rev), &expect).is_ok(),
+            case == "arrival",
+            "{case}"
+        );
     }
 }
 
