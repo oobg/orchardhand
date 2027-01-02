@@ -1682,8 +1682,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     };
     let began = history::begin(&dir);
     let mut answer = match named {
-        Some((name, once_per)) => run_named(&dir, &by, &request, &name, once_per).await,
-        None => by.carry_out(&dir, &request, &|| {}).await,
+        Some((name, once_per)) => run_named(&dir, &by, &request, out.timing, &name, once_per).await,
+        None => by.carry_out(&dir, &request, out.timing, &|| {}).await,
     };
     if let Ok(answer) = &mut answer
         && let Some(check) = &mut answer.check
@@ -1904,12 +1904,17 @@ impl By {
         &self,
         dir: &Path,
         request: &Request,
+        timing: bool,
         began: &(dyn Fn() + Sync),
     ) -> Result<Answer> {
+        let asked = keeper::Along {
+            timing,
+            ..Default::default()
+        };
         match self {
             Self::Itself(waits) if matches!(request, Request::CheckRun { .. }) => Ok(waits.check()),
             Self::Itself(waits) => Ok(waits.wait(began).await),
-            Self::Iphone(address, None) => ask_since(dir, address, request, None, began).await,
+            Self::Iphone(address, None) => ask_since(dir, address, request, asked, began).await,
             Self::Iphone(address, Some(waits)) => {
                 let waited = waits.wait(began).await;
                 if waited.outcome != Ending::Ok {
@@ -1928,6 +1933,7 @@ async fn run_named(
     dir: &Path,
     by: &By,
     request: &Request,
+    timing: bool,
     name: &str,
     once_per: Option<std::time::Duration>,
 ) -> Result<Answer> {
@@ -1941,7 +1947,8 @@ async fn run_named(
         Err(why) => return Ok(Answer::refused(request, why)),
     };
     let held = || run.lock().unwrap_or_else(PoisonError::into_inner);
-    let answer = by.carry_out(dir, request, &|| held().begins()).await;
+    let begins = || held().begins();
+    let answer = by.carry_out(dir, request, timing, &begins).await;
     // Without an answer, dropping it says how far it came.
     if let Ok(answer) = &answer {
         let run = run.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -1951,7 +1958,7 @@ async fn run_named(
 }
 
 async fn ask(dir: &Path, address: &Address, request: &Request) -> Result<Answer> {
-    ask_since(dir, address, request, None, &|| {}).await
+    ask_since(dir, address, request, keeper::Along::default(), &|| {}).await
 }
 
 /// For a command that asks several times. Once the owner took control, none of the later
@@ -1982,7 +1989,11 @@ impl<'a> Asker<'a> {
                 Err(why) => return Ok(Answer::refused(request, why)),
             }
         }
-        let answer = ask_since(self.dir, self.address, request, self.since, &|| {}).await?;
+        let asked = keeper::Along {
+            since: self.since,
+            ..Default::default()
+        };
+        let answer = ask_since(self.dir, self.address, request, asked, &|| {}).await?;
         self.labs.extend(answer.labs.iter().cloned());
         Ok(answer)
     }
@@ -1997,12 +2008,12 @@ async fn ask_since(
     dir: &Path,
     address: &Address,
     request: &Request,
-    since: Option<u64>,
+    asked: keeper::Along,
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
     let say = |message: &str| eprintln!("{message}");
     let stop = CancellationToken::new();
-    let asked = keeper::ask_until(&stop, dir, address, request, since, &say, began);
+    let asked = keeper::ask_until(&stop, dir, address, request, asked, &say, began);
     let stops = async {
         let _ = tokio::signal::ctrl_c().await;
         stop.cancel();
@@ -3619,6 +3630,34 @@ fn device27_diagnostics_are_only_visible_with_timing() {
     answer.skips.broken_by = Some(crate::control::Break::Gap);
     answer.skips.read_again = Some(true);
     answer.skips.result_again = Some(false);
+    answer.skips.broken_how = Some(crate::control::BreakHow::Suspended);
+    answer.skips.broken_ms = Some(-12);
+    answer.skips.broken_settled = Some(true);
+    answer.skips.broken_then = Some(crate::control::BreakThen::None);
+    answer.skips.after_result = Some(crate::control::AfterResult::Unknown);
+    answer.skips.after_unknown = Some(crate::control::UnknownWhy::NoDisplay);
+    let part = crate::control::PartDiff {
+        max: 16,
+        faint: 7,
+        strong: 1,
+    };
+    let pad = crate::control::PadTrace {
+        last: Some(crate::control::PadDiff {
+            keys: 2,
+            strong_keys: 1,
+            on_keys: part,
+            above: part,
+            between: part,
+            below: part,
+        }),
+        fades: Some(true),
+        waited_ms: Some(300),
+        end: Some(crate::control::ClearEnd::Moving),
+        ..Default::default()
+    };
+    answer.skips.pad_saved = Some(pad);
+    answer.skips.pad_settle = Some(pad);
+    answer.skips.pad_clear = Some(pad);
     answer.skips.repeat_why = Some(crate::control::RepeatWhy::NoPicture);
     answer.skips.pad_gone = Some(crate::control::PadGone::ClearTimeout);
     answer.skips.pad_file = Some(crate::control::PadFile::SizeOnly);
@@ -3663,6 +3702,19 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         assert_eq!(with["broken_by"], "gap");
         assert_eq!(with["read_again"], true);
         assert_eq!(with["result_again"], false);
+        assert_eq!(with["broken_how"], "suspended");
+        assert_eq!(with["broken_ms"], -12);
+        assert_eq!(with["broken_settled"], true);
+        assert_eq!(with["broken_then"], "none");
+        assert_eq!(with["after_result"], "unknown");
+        assert_eq!(with["after_unknown"], "no_display");
+        let part = serde_json::json!({"max": 16, "faint": 7, "strong": 1});
+        let pad = serde_json::json!({"fades": true, "waited_ms": 300, "end": "moving",
+            "last": {"keys": 2, "strong_keys": 1, "on_keys": part, "above": part,
+                "between": part, "below": part}});
+        for name in ["pad_saved", "pad_settle", "pad_clear"] {
+            assert_eq!(with[name], pad);
+        }
         assert_eq!(with["repeat_why"], "no_picture");
         assert_eq!(with["pad_gone"], "clear_timeout");
         assert_eq!(with["pad_file"], "size_only");
@@ -3682,6 +3734,14 @@ fn device27_diagnostics_are_only_visible_with_timing() {
             "broken_by",
             "read_again",
             "result_again",
+            "broken_how",
+            "broken_ms",
+            "broken_settled",
+            "broken_then",
+            "after_result",
+            "pad_saved",
+            "pad_settle",
+            "pad_clear",
             "repeat_why",
             "pad_gone",
             "pad_file",

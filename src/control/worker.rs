@@ -238,8 +238,10 @@ mod batch;
 mod by_reading;
 mod checking;
 mod display;
+mod given;
 mod launch;
 mod layout;
+mod pads;
 mod password;
 mod practice;
 mod quick;
@@ -617,6 +619,15 @@ pub(super) struct Worker<C: Connect> {
     // A veto only. A field that silently replaced the last button at the
     // same point needs a new choice after the reader has seen that change.
     last_button: Option<(String, Front, tree::Place)>,
+    /// What was known when a result went out, for the Clear after it.
+    given: Vec<given::Given>,
+    /// Comparisons of the keys in this request, for `--timing`.
+    pad_looks: Vec<pads::PadLook>,
+    pad_keys: pads::Centers,
+    /// When the saved pad was not on the screen, and its checksum.
+    missed_pad: Option<(Instant, String)>,
+    /// The reader whose result the Clear of this request follows.
+    clears_given: Option<given::Followed>,
     /// The app on the screen the caller read last.
     last_app: Option<String>,
     /// This device has no way to read the screen, so do not ask every time.
@@ -792,6 +803,11 @@ impl<C: Connect> Worker<C> {
             result_issue: None,
             button: None,
             last_button: None,
+            given: vec![],
+            pad_looks: vec![],
+            pad_keys: vec![],
+            missed_pad: None,
+            clears_given: None,
             last_app: None,
             look_after: None,
             turn: None,
@@ -1162,6 +1178,7 @@ impl<C: Connect> Worker<C> {
         self.button = None;
         self.prepared_view = None;
         self.last_button = None;
+        self.forget_pictures();
         self.practice = practice::Practice::default();
         self.last_app = None;
         self.front = None;
@@ -1431,6 +1448,10 @@ impl<C: Connect> Worker<C> {
         self.pending_tap = None;
         self.verify_launch = false;
         self.again = None;
+        self.clears_given = None;
+        self.pad_looks.clear();
+        self.pad_keys.clear();
+        self.missed_pad = None;
         self.repeat_why = None;
         self.cold = None;
         self.warm = None;
@@ -1479,6 +1500,9 @@ impl<C: Connect> Worker<C> {
                     let answer = Box::pin(self.foreground(check, until)).await;
                     self.told = answer.as_ref().ok().cloned();
                     let front = answer.map(|(front, _)| front);
+                    if let Ok(front) = &front {
+                        self.note_front(front);
+                    }
                     Box::pin(self.retain_result(front.as_ref().ok())).await;
                     front
                 };
@@ -1576,6 +1600,9 @@ impl<C: Connect> Worker<C> {
                 if inspect && let Some(snapshot) = &mut self.reader.state.ax {
                     snapshot.refreshed = true;
                 }
+                if let Ok((tree, front)) = &reading {
+                    self.note_given(tree, front.as_ref(), &read);
+                }
                 let tree = reading.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
@@ -1647,7 +1674,11 @@ impl<C: Connect> Worker<C> {
                     && matches!(tap.wait, Wait::Sent | Wait::Seen)
                     && tap.seen.is_none()
                     && snapshot::eligible(&tap.how);
+                let reader = tap.how.reader.clone();
                 let result = self.tap_read(tap, pick, Act::Press).await;
+                if let Err(why) = &result {
+                    self.spend_given(&reader, why);
+                }
                 if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent
                     && r.reason.is_none() && r.front_changed != Some(true) && !self.protected_seen)
                 {
@@ -1764,6 +1795,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(report);
             }
         }
+        self.reader.state.layouts.cut_learned();
         // This is the only point where a burst can schedule a refresh.
         // A batch calls start_input repeatedly, but leaves work only once.
         if self.protected_seen {
@@ -1825,6 +1857,8 @@ impl<C: Connect> Worker<C> {
         self.reader.state.ax = None;
         self.keypad_contact = None;
         self.again = None;
+        self.given.clear();
+        self.clears_given = None;
         if let Some(button) = &mut self.button {
             // From here on, a repeat needs coverage across our own input.
             button.selected_at = None;
@@ -3933,6 +3967,11 @@ impl<C: Connect> Worker<C> {
         {
             self.follow_flash(before, request, answer.clone(), watched.down);
         }
+        let before = compare.as_ref().map(|(before, _)| before);
+        let mut look = (after == After::Change)
+            .then(|| self.clear_look(before))
+            .flatten();
+        let down = watched.down;
         let mut following = self.follow(watched, Some(answer.clone()));
         let mut report = Report::new(Outcome::Sent, None);
         if let (After::Change, Some(following)) = (after, &mut following) {
@@ -3944,11 +3983,19 @@ impl<C: Connect> Worker<C> {
                     if let Some((before, request)) = compare
                         && let Ok((changed, reply)) = request.await
                     {
-                        let _ = reply.send(Box::pin(self.restored(before, answer, changed)).await);
+                        let mut trace = super::PadTrace::default();
+                        let same = Box::pin(self.restored(before, answer, changed, &mut trace)).await;
+                        if let Some(look) = &mut look {
+                            let moved = changed.saturating_duration_since(down);
+                            trace.moved_ms = u32::try_from(moved.as_millis()).ok();
+                            look.trace = trace;
+                        }
+                        let _ = reply.send(same);
                     }
                     let _ = following.await;
                 } => {}
             }
+            self.end_clear_look(look, asked);
             match self.track.as_ref().map(|t| t.state()) {
                 Some(State::Seen) => report.change = Change::Changed,
                 Some(State::NoChange) => report.change = Change::Same,
@@ -4255,6 +4302,7 @@ impl<C: Connect> Worker<C> {
         if !self.touched && self.basis == Some(Basis::Capture) {
             self.check_picture_watch()?;
         }
+        self.check_given(latest.as_ref())?;
         self.check_choice(latest.as_ref())?;
         // A stream first seen during permission cannot vouch for the point
         // selected before the callback.
@@ -4348,6 +4396,7 @@ impl<C: Connect> Worker<C> {
                     self.tell_launch();
                 })?;
         }
+        Box::pin(self.follow_given_again(None)).await?;
         self.check_down(expect, &before)?;
 
         // select! may yield before polling either branch. Renew the permit only
@@ -4371,6 +4420,7 @@ impl<C: Connect> Worker<C> {
                             self.skip(CalculatorSkip::Permit(super::PermitWhy::Launch))
                         })?;
                 }
+                Box::pin(self.follow_given_again(None)).await?;
             }
             self.check_down(expect, &before)?;
             self.goes_out()?;
@@ -4894,6 +4944,7 @@ impl<C: Connect> Worker<C> {
                         }
                         button.selected_at.unwrap_or_else(Instant::now)
                     };
+                    self.note_keys(&button.screen.tree);
                     let way = self.pin_direction(button.screen.tree.screen.orientation)?;
                     let clear = if allow_clear {
                         let mut contact = button.map_clear(selected).ok_or(Reason::Interrupted)?;
@@ -4967,8 +5018,11 @@ impl<C: Connect> Worker<C> {
                 }
             }
             if from_map {
-                check_map = previous;
-                if check_map.is_some() {
+                let was_there = previous.is_some();
+                // A reading after everything was asked for again stands for
+                // itself, with its own places and the checks that follow.
+                check_map = previous.filter(|_| again.is_none());
+                if was_there {
                     self.skip(CalculatorSkip::Map(MapTrace {
                         unused: Some(unused),
                         ..MapTrace::default()
@@ -5057,6 +5111,7 @@ impl<C: Connect> Worker<C> {
                 Reason::ScreenMoved
             });
         }
+        self.note_keys(&shown.tree);
         // The tap could still be on another number than the one that was read.
         let clear = act == Act::Press
             && self.trust_events
@@ -5068,6 +5123,12 @@ impl<C: Connect> Worker<C> {
             } else {
                 SkipReason::NoResult
             }));
+        }
+        if act == Act::Press
+            && self.tracks.batch.is_none()
+            && crate::elements::calculator_clear(&shown.tree, &picked)
+        {
+            Box::pin(self.follow_given(&how, &shown.tree)).await?;
         }
         if clear
             && shown.monitored
@@ -5155,6 +5216,9 @@ impl<C: Connect> Worker<C> {
                 && (readings > 1 || !is_read_twice)
                 && self.choice_ready()
             {
+                if readings > 1 {
+                    Box::pin(self.follow_given_again(Some(&shown.tree))).await?;
+                }
                 self.basis = Some(Basis::Tree);
                 if let Some(path) = path {
                     self.gesture(&expect, &path).await?;

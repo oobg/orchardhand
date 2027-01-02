@@ -51,6 +51,8 @@ pub(in crate::serve) struct Coming {
     /// They know how often the owner had taken control when it came.
     pub rules: Rules,
     pub asked: u64,
+    /// It came with `--timing`.
+    pub is_timed: bool,
     pub news: mpsc::UnboundedSender<News>,
     /// Cancelled when the command has ended.
     pub left: CancellationToken,
@@ -454,6 +456,7 @@ impl Desk {
             request,
             rules,
             asked: takes,
+            is_timed: false,
             news,
             left,
             agent: Some(Asker { caller, by }),
@@ -561,6 +564,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         let ending = CancellationToken::new();
         session.stop_with(self.halting.begin(&self.locks), ending.clone());
+        session.time(coming.is_timed);
         session.log_in_for(coming.agent.as_ref().map(|agent| agent.by.clone()));
         // Before anything is asked, and until the last key is up.
         let login = ask

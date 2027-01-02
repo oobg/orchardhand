@@ -2004,6 +2004,57 @@ async fn only_one_command_gets_the_relay_notice_for_each_server_session() {
     }
 }
 
+/// The server passes on whether a command wants times too.
+#[tokio::test]
+async fn keys_are_only_compared_for_a_command_that_asks_the_server_for_times() {
+    use crate::control::tree::{Orientation, RawElement, RawTree};
+    let both = both(Fake::default()).await;
+    let phone = &both.server.phone;
+    phone.show(Front::App("com.apple.calculator".into()));
+    let key = |(i, name): (usize, char)| RawElement {
+        name: Some(name.into()),
+        frame: Some([
+            100.0 * (i % 4) as f64,
+            300.0 + 100.0 * (i / 4) as f64,
+            80.0,
+            80.0,
+        ]),
+        traits: Some(1),
+        ..RawElement::default()
+    };
+    phone.shows(RawTree {
+        size: Some((400.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Calculator".into()),
+        elements: "0123456789+=-*/%.".chars().enumerate().map(key).collect(),
+        has_ended: true,
+        ..RawTree::default()
+    });
+    for timing in [false, true, false] {
+        let work = ToKeeper::Work {
+            version: wire::VERSION.into(),
+            address: both.address.clone(),
+            request: Request::TapNamed {
+                named: Named::only("5".into(), None),
+                press: Press::Once,
+                wait: Wait::Seen,
+                show: false,
+            },
+            asked: None,
+            timing,
+        };
+        let mut client = wire::connect(&both.dir).await.unwrap();
+        wire::send(&mut client, &work, &[]).await.unwrap();
+        let answer = loop {
+            if let FromKeeper::Done(answer) = wire::receive(&mut client).await.unwrap().0 {
+                break answer;
+            }
+        };
+        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+        assert_eq!(answer.skips.pad_clear.is_some(), timing);
+    }
+}
+
 #[tokio::test]
 async fn what_the_server_cannot_do_is_refused_at_once_and_says_why() {
     let both = both(Fake::default()).await;
@@ -2012,6 +2063,7 @@ async fn what_the_server_cannot_do_is_refused_at_once_and_says_why() {
         address,
         request: home(),
         asked: None,
+        timing: false,
     };
     let mut elsewhere = both.address.clone();
     elsewhere.port += 1;
@@ -2526,7 +2578,15 @@ async fn a_command_that_is_stopped_before_its_turn_was_not_sent() {
     super::in_use(&both.server.phone).await;
     let stop = CancellationToken::new();
     let (asked, says) = (home(), |_: &str| {});
-    let waits = keeper::ask_until(&stop, &both.dir, &both.address, &asked, None, &says, &|| {});
+    let waits = keeper::ask_until(
+        &stop,
+        &both.dir,
+        &both.address,
+        &asked,
+        Default::default(),
+        &says,
+        &|| {},
+    );
     let stops = async {
         wait_while!(both.desk.waiting() == 0);
         stop.cancel();

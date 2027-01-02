@@ -154,6 +154,9 @@ struct State {
     keypad: Option<u16>,
     #[cfg(test)]
     display_pixel: u16,
+    /// More pixels, by their row and column.
+    #[cfg(test)]
+    pixels: Vec<(usize, usize, u16)>,
     #[cfg(test)]
     moving_keypad: bool,
     #[cfg(test)]
@@ -274,6 +277,8 @@ impl Default for Fake {
             keypad: None,
             #[cfg(test)]
             display_pixel: 0,
+            #[cfg(test)]
+            pixels: vec![],
             #[cfg(test)]
             moving_keypad: false,
             #[cfg(test)]
@@ -1230,6 +1235,9 @@ impl Device for Fake {
         let mut picture = rusty_h265::Picture::new(width, 64, 1, 8, 8);
         picture.planes[0].row_mut(6)[8] = state.display_pixel;
         picture.planes[0].row_mut(48)[8] = pixel;
+        for (row, column, pixel) in &state.pixels {
+            picture.planes[0].row_mut(*row)[*column] = *pixel;
+        }
         crate::control::TapFrame::Current {
             came,
             generation: 1,

@@ -1073,6 +1073,7 @@ async fn wants_a_big_picture(folder: &Folder, phone: &Fake) -> (wire::Client, us
         address: Address::load(&folder.0).unwrap().unwrap(),
         request: Request::Screen,
         asked: None,
+        timing: false,
     };
     wire::send(&mut client, &work, &[]).await.unwrap();
     wait_while!(phone.at().captures == captures);

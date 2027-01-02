@@ -1772,6 +1772,11 @@ impl Holds {
 /// starts.
 static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
+/// For comparing a text later without keeping it.
+pub(super) fn hidden_mark(text: &str) -> u64 {
+    KEY.hash_one(text)
+}
+
 fn names_an_app(name: Option<&str>) -> bool {
     let name = name.unwrap_or_default();
     !name.chars().all(|c| c.is_whitespace() || is_hidden(c))

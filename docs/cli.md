@@ -436,6 +436,8 @@ Clear or All Clear in Apple Calculator can use one fresh reading. The Korean and
 can qualify even when an operator has an unfamiliar name, provided all ten digits are unambiguous and
 there is no field or dangerous prompt. The clear key can change its name from C to AC without a
 layout event, so a previous tap alone cannot identify the key.
+After a result, the clear key is only tapped if the iPhone told of nothing in between: no touch, no other app, no Home,
+no lock and no other number. Otherwise the command stops once. Look at the screen, and then clear again.
 The result just delivered by `taps --read` can supply the first reading. For example, if the result
 shows `모두 지우기`, an immediate `ohand tap --name "모두 지우기"` can avoid another accessibility
 reading, including with `--wait seen`. A numeric result alone cannot identify AC. The worker must
@@ -1438,10 +1440,30 @@ Other codes are `dispatch`, `no_contact`, `surface`, `frame_changed`, `incomplet
 `direction`, `heartbeat`, `foreground`, `layout`, `cancelled` and `launch`.
 `broken_by` names what came between a launch, or a result on the screen, and the tap that depends on it: `other_app`,
 `home`, `left`, `lock`, `touch`, `covered`, `unnamed`, `lost`, `layout`, `gap`, `unclear` or `listed_home`.
+`broken_how` tells how an app was told of: `foreground`, `background`, `suspended`, `terminated`, `other`, `list`,
+`asked` or `protected`. `broken_ms` is the time since the launch was answered, and `broken_settled` tells whether the
+app in front was certain until then. `broken_then` is the next direct answer: `calculator`, `home`, `other`, `unclear`,
+or `none` if nothing asked again.
 `repeat_why` tells why a result no longer vouched for its clear key: `unsure`, `view`, `age`, `channel`, `scene`,
 `picture`, `no_picture`, `unproven` (nothing differs, but a later picture could not be ruled out in time) or `bounds`.
 `read_again` tells whether everything was read and checked once more after that, and `result_again` the same for a
 result after the last tap.
+`after_result` appears when a clear key was read anew after a result: `quiet`, `same_number` or `unknown` if it could be
+tapped, and `news` or `other_number` if not. For `unknown`, `after_unknown` tells why the number could not be compared:
+`no_result` (the result had none), `no_display` (the new reading has none to ask about), `no_answer` or `not_a_number`.
+`pad_saved`, `pad_settle` and `pad_clear` tell how much the keys of Calculator differed from an earlier picture: from
+the saved layout, before a result was read, and after a tap with `--wait seen`. `first` and `last` are the first and the
+last look, and `between` compares these two. Each tells on how many keys anything differs (`keys`) or differs strongly
+(`strong_keys`), and how much there is on the keys (`on_keys`), above the first row (`above`), in the rows of the keys but
+on none of them (`between`) and below the last row (`below`). A part without any difference is left out. In a part, `max`
+is the largest difference of 255, `faint` counts the samples of brightness or color whose difference the compression of
+the video can explain, and `strong` the others. `fades` tells whether the difference shrank, and `waited_ms` how long
+this took. `later_match` tells whether the saved layout matched later in the same launch. After a tap, `moved_ms`,
+`app_ms` and `still_ms` divide the time, and `end` is `quiet`, `seen`, `same` or `differs`, or what was still missing:
+`app`, `moving` or `picture`. A saved layout has no picture, so `first` and `last` need one that the same background
+process learned during an earlier command with `--timing`. Without `--timing`, no picture is kept for these fields. With
+it, the differences are counted after the iPhone has done everything and the other steps were timed. The command waits
+for that, and its time is the step `diagnostics`. `ohand do` leaves these fields out.
 `map` is about the keys that were read together with a result, and `unsure` about a result that was not relied on.
 `pad_gone` tells why a known or saved layout was not gone by any more, and `pad_file` what became of its file:
 `kept`, `size_only` or `deleted`. The reasons are `keys`, `version`, `kept_out`, `unfinished`, `monitor`, `file`, `news`,

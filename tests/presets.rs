@@ -175,6 +175,73 @@ async fn three_korean_clear_taps_use_the_live_picture_even_with_a_slow_capture_s
     assert_eq!(tapped(&phone), [(0, 1); 3]);
 }
 
+/// What the background process gets and gives, with one in between that passes it on.
+async fn overheard(
+    folder: PathBuf,
+    own: PathBuf,
+    address: Value,
+    heard: Arc<std::sync::Mutex<Vec<(Value, Value)>>>,
+) {
+    let mut listener = wire::Listener::open(&folder).unwrap();
+    loop {
+        let mut client = listener.accept().await.unwrap();
+        // The first one only looked whether anybody listens.
+        let Ok((mut asked, _)) = wire::receive::<Value>(&mut client).await else {
+            continue;
+        };
+        if asked.get("work").is_some() {
+            asked["work"]["address"] = address.clone();
+        }
+        let mut keeper = wire::connect(&own).await.unwrap();
+        wire::send(&mut keeper, &asked, &[]).await.unwrap();
+        while let Ok((said, attachment)) = wire::receive::<Value>(&mut keeper).await {
+            let answer = said.get("done");
+            if let Some(answer) = answer {
+                let work = asked["work"].clone();
+                heard.lock().unwrap().push((work, answer.clone()));
+            }
+            let passed = wire::send(&mut client, &said, &attachment).await;
+            if answer.is_some() || passed.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// From the command line over the background process to the one that looks at the keys,
+/// and back. It follows each command, not the one before.
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_are_only_compared_for_a_command_that_asks_for_times() {
+    let (phone, folder, own) = (calculator(), Folder::new(), Folder::new());
+    let _keeping = keep(&own, &phone, LONG).await;
+    save(&folder);
+    let heard = Arc::default();
+    let between = tokio::spawn(overheard(
+        folder.0.clone(),
+        own.0.clone(),
+        json!(save(&own)),
+        Arc::clone(&heard),
+    ));
+    // Not before it listens, or the command starts a process of its own.
+    while wire::connect(&folder.0).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let tap = ["tap", "--name", "5", "--wait", "seen", "--json"];
+    for is_timed in [false, true, false] {
+        let more: &[&str] = if is_timed { &["--timing"] } else { &[] };
+        let out = run(&folder, &[&tap, more].concat()).await;
+        assert!(out.status.success(), "{out:?}");
+        let (work, answer) = heard.lock().unwrap().pop().unwrap();
+        assert_eq!(work["timing"], is_timed, "{work}");
+        let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        for answer in [&answer, &printed] {
+            assert_eq!(answer["pad_clear"].is_object(), is_timed, "{answer}");
+        }
+    }
+    between.abort();
+    assert_eq!(tapped(&phone), [(2, 1); 3]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_named_clear_ignores_a_highlight_that_fades_but_sees_a_changed_display() {
     // One pixel for the status bar, one for the result, one for the key label.

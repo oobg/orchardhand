@@ -351,10 +351,15 @@ pub enum CalculatorSkip {
     Taps(TapsStop),
     Launch(LaunchTrace),
     /// What came in between, and whether everything was read and checked anew.
-    Again(Option<Break>, bool),
+    Again(Option<Broken>, bool),
     /// The same for a result after the last tap. Only the reading is repeated.
-    ResultAgain(Option<Break>, bool),
+    ResultAgain(Option<Broken>, bool),
     Repeat(RepeatWhy),
+    /// What came between a result and the Clear that was read anew for it.
+    AfterResult(Option<Broken>, AfterResult, Option<UnknownWhy>),
+    /// How much the keys differed in one comparison. Only if [`Device::is_timed`],
+    /// and it is for whoever gets this to count it once the answer is there.
+    PadLook(PadKind, Measure),
     /// What became of the keys that were read together with a result.
     Map(MapTrace),
     Unsure(UnsureTrace),
@@ -409,6 +414,133 @@ pub enum PadFile {
     Deleted,
 }
 
+/// Where the keys of Calculator are compared with an earlier picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadKind {
+    /// With the pad of an earlier launch.
+    Saved,
+    /// Before the result, with the picture that the keys were read on.
+    Settle,
+    /// After a Clear, with the last picture before the finger.
+    Clear,
+}
+
+/// Counts the differences between two pictures, which takes a moment.
+pub type Measure = Box<dyn FnOnce() -> PadTrace + Send>;
+
+/// How much two pictures differ in one part. Only counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PartDiff {
+    /// The most that one sample of brightness or color differs, of 255.
+    pub max: u16,
+    /// So many samples differ where a comparison that allows for the compression
+    /// of the video would still call the pictures the same.
+    pub faint: u32,
+    /// So many differ where it would not.
+    pub strong: u32,
+}
+
+impl PartDiff {
+    fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn points(self) -> u64 {
+        u64::from(self.faint) + u64::from(self.strong)
+    }
+}
+
+/// How much two pictures of the keys differ, on the keys and in the parts around
+/// them. Never tells which key it was, or what it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PadDiff {
+    /// On so many keys.
+    pub keys: u32,
+    /// So many of them differ strongly.
+    pub strong_keys: u32,
+    #[serde(skip_serializing_if = "PartDiff::is_none")]
+    pub on_keys: PartDiff,
+    /// Higher than the first row of keys.
+    #[serde(skip_serializing_if = "PartDiff::is_none")]
+    pub above: PartDiff,
+    /// In the rows of the keys, but on none of them.
+    #[serde(skip_serializing_if = "PartDiff::is_none")]
+    pub between: PartDiff,
+    /// Lower than the last row of keys.
+    #[serde(skip_serializing_if = "PartDiff::is_none")]
+    pub below: PartDiff,
+}
+
+impl PadDiff {
+    /// Less than before, and nowhere more.
+    fn faded_from(self, old: Self) -> bool {
+        let parts = |diff: Self| [diff.on_keys, diff.above, diff.between, diff.below];
+        let all = |diff| parts(diff).into_iter().map(PartDiff::points).sum::<u64>();
+        let pairs = parts(self).into_iter().zip(parts(old));
+        all(self) < all(old) && { pairs }.all(|(now, old)| now.max <= old.max)
+    }
+}
+
+/// One comparison of the keys, and how long it was waited for. Nothing is
+/// decided by this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PadTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first: Option<PadDiff>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<PadDiff>,
+    /// From the first to the last look, whatever they were compared with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub between: Option<PadDiff>,
+    /// The keys came closer to the earlier picture, as when one lights up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fades: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waited_ms: Option<u32>,
+    /// Later in the launch, the keys were exactly the saved ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub later_match: Option<bool>,
+    /// What the wait after a Clear ended with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<ClearEnd>,
+    /// From the finger to the first motion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_ms: Option<u32>,
+    /// From that motion until the app had answered, and until the screen was
+    /// still.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_ms: Option<u32>,
+}
+
+/// What ended the wait after a Clear, or was still missing when it was over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearEnd {
+    /// Nothing moved at all.
+    Quiet,
+    /// The motion was clearly an answer to the finger.
+    Seen,
+    /// The screen looked as before once it was still.
+    Same,
+    Differs,
+    /// The app in front was not confirmed.
+    App,
+    /// The screen was still moving.
+    Moving,
+    /// No picture of the still screen came.
+    Picture,
+}
+
+impl ClearEnd {
+    fn compared(is_same: bool) -> Self {
+        if is_same { Self::Same } else { Self::Differs }
+    }
+}
+
 /// Why a result on the screen no longer vouched for its Clear key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -429,6 +561,36 @@ pub enum RepeatWhy {
     Unproven,
     /// The size, or the controls above the keys.
     Bounds,
+}
+
+/// What is known about the time between a result that went out and its Clear,
+/// if the key had to be read again. Never tells the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterResult {
+    /// Nothing was told, and the screen looks the same.
+    Quiet,
+    SameNumber,
+    /// The Clear was refused.
+    OtherNumber,
+    /// The Clear was refused because of what the iPhone told.
+    News,
+    /// Nobody could tell, and nothing speaks against it.
+    Unknown,
+}
+
+/// Why the number could not be compared with the one in the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownWhy {
+    /// The result had none.
+    NoResult,
+    /// The new reading has no display that could be asked about.
+    NoDisplay,
+    /// It was asked about, and no answer came in time.
+    NoAnswer,
+    /// What came is not a number.
+    NotANumber,
 }
 
 /// The keys that were read together with a result, and why a Clear could not
@@ -916,6 +1078,56 @@ impl Break {
     }
 }
 
+/// What the iPhone told of the app behind a [`Break`], never which app it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakHow {
+    Foreground,
+    Background,
+    Suspended,
+    Terminated,
+    /// Another state of a process.
+    Other,
+    /// A list of what is in front, also one that the listener repeated.
+    List,
+    /// The answer to a direct question.
+    Asked,
+    /// An app to keep out of, in whatever state.
+    Protected,
+}
+
+/// The next direct answer about the app in front after a [`Break`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakThen {
+    Calculator,
+    Home,
+    Other,
+    Unclear,
+    /// Nobody asked again.
+    None,
+}
+
+/// A [`Break`] with how and when it came.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Broken {
+    pub why: Break,
+    pub how: Option<BreakHow>,
+    pub at: Option<Instant>,
+    pub settled: Option<bool>,
+}
+
+impl From<Break> for Broken {
+    fn from(why: Break) -> Self {
+        Self {
+            why,
+            how: None,
+            at: None,
+            settled: None,
+        }
+    }
+}
+
 /// Closed timing vocabulary. Never carry a process name, text or coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1109,6 +1321,11 @@ pub trait Device: Send + 'static {
     fn stopped(&self, _kind: StopKind, _stage: StopStage) {}
     /// Optional local timing diagnostics. This never contacts the phone.
     fn calculator_skip(&self, _skip: CalculatorSkip) {}
+    /// Somebody wants to know how much pictures of the keys differ. Otherwise
+    /// none are kept for that.
+    fn is_timed(&self) -> bool {
+        false
+    }
     /// The decoder is caught up to this complete, marked picture on a
     /// continuous live stream. Never infer this from silence alone.
     fn stationary_frame(&self, _came: Instant) -> bool {
@@ -1256,7 +1473,8 @@ pub struct FrontRevision {
     transitions: Arc<VecDeque<(u64, AppState)>>,
     // The same, and what cleared them. Nothing is proven by this. It only
     // tells a lost beat from a switch.
-    past: Arc<VecDeque<(u64, Past)>>,
+    past: Arc<VecDeque<(u64, Past, Came)>>,
+    how: Option<BreakHow>,
     // The first definite value may already be covered by unclear news.
     last: Option<std::sync::Arc<Front>>,
     source: u64,
@@ -1296,6 +1514,15 @@ enum AppState {
 enum Past {
     State(AppState),
     Broken(Break),
+}
+
+/// How and when a piece of news came. Only for `--timing`.
+#[derive(Clone, Copy, PartialEq)]
+struct Came {
+    at: Instant,
+    how: Option<BreakHow>,
+    /// A full list had settled what was in front before.
+    settled: bool,
 }
 
 /// Older ones are forgotten, and then nobody can say what they were.
@@ -1381,12 +1608,12 @@ impl FrontRevision {
 
     /// What made an answer from `old` worthless. Only for `--timing`.
     fn no_use_since(&self, old: &Self) -> NoUse {
-        let mut news = self.past.iter().filter(|(at, _)| {
+        let mut news = self.past.iter().filter(|(at, ..)| {
             // Everything from `old` on that is still known.
             *at >= old.foreground_events
         });
         if self.source != old.source
-            || news.any(|(_, past)| {
+            || news.any(|(_, past, _)| {
                 matches!(
                     past,
                     Past::Broken(Break::Gap | Break::Lost | Break::Unnamed | Break::Unclear)
@@ -1463,6 +1690,11 @@ impl FrontRevision {
             match &state {
                 Ok(state) => Past::State(state.clone()),
                 Err(why) => Past::Broken(*why),
+            },
+            Came {
+                at: Instant::now(),
+                how: self.how,
+                settled: self.screen.is_some(),
             },
         ));
         let Ok(state) = state else {
@@ -1544,6 +1776,7 @@ impl Default for FrontLog {
             foreground_events: 0,
             transitions: Arc::default(),
             past: Arc::default(),
+            how: None,
             last: None,
             source: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             observed: 0,
@@ -1565,6 +1798,13 @@ impl FrontLog {
         self.0.lock().unwrap().keep_out = apps;
     }
 
+    /// The only way to write news, so that each one says how it came.
+    fn noting(&self, how: Option<BreakHow>) -> std::sync::MutexGuard<'_, FrontRevision> {
+        let mut rev = self.0.lock().unwrap();
+        rev.how = how;
+        rev
+    }
+
     fn listening(&self, at: Instant) {
         let mut revision = self.0.lock().unwrap();
         revision.first_beat = Some((at, revision.changes));
@@ -1580,7 +1820,7 @@ impl FrontLog {
 
     /// Invalidate the layout even when a change leaves the same app in front.
     pub fn changed(&self, app: bool) {
-        let mut revision = self.0.lock().unwrap();
+        let mut revision = self.noting(None);
         if app {
             revision.invalidate(None);
         } else {
@@ -1597,7 +1837,7 @@ impl FrontLog {
     }
 
     fn interrupted(&self, why: Interruption) {
-        let mut rev = self.0.lock().unwrap();
+        let mut rev = self.noting(None);
         rev.note(Err(why.into()));
         rev.interrupt(why);
     }
@@ -1605,7 +1845,7 @@ impl FrontLog {
     // A known non-app process can invalidate the screen while the
     // keyboard changes. Keep that invalidation for every point check.
     fn overlay(&self) {
-        let mut rev = self.0.lock().unwrap();
+        let mut rev = self.noting(None);
         rev.note(Err(Break::Covered));
         rev.invalidate_screen();
     }
@@ -1623,7 +1863,7 @@ impl FrontLog {
     /// The listener must leave both the process list and the settling clock alone.
     pub fn process_state(&self, front: Front, state: i64, before_list: bool) -> bool {
         if let Front::App(id) = &front {
-            let mut rev = self.0.lock().unwrap();
+            let mut rev = self.noting(Some(BreakHow::Protected));
             if rev.keep_out.iter().any(|app| app.eq_ignore_ascii_case(id)) {
                 // An arrival may have been lost. Never let a launch or a
                 // matching direct answer account for a protected departure.
@@ -1673,14 +1913,14 @@ impl FrontLog {
                 self.observe(&front, Publication::Provisional);
             }
         } else {
-            self.background(front, before_list);
+            self.background(front, state, before_list);
         }
         true
     }
 
     /// An arrival invalidates snapshots even before the full list is available.
     fn arrived(&self, front: &Front) {
-        let mut rev = self.0.lock().unwrap();
+        let mut rev = self.noting(Some(BreakHow::Foreground));
         // A repeated foreground notification still invalidates coordinates.
         // It doesn't by itself say the app lost the keyboard.
         if rev.last.as_deref() == Some(front) {
@@ -1696,8 +1936,13 @@ impl FrontLog {
 
     // This invalidates input just like any other departure. Only a launch
     // can account for the process, and it cannot use this as an arrival.
-    fn background(&self, front: Front, before_list: bool) {
-        let mut rev = self.0.lock().unwrap();
+    fn background(&self, front: Front, state: i64, before_list: bool) {
+        let mut rev = self.noting(Some(match state {
+            1 => BreakHow::Terminated,
+            2 => BreakHow::Suspended,
+            4 => BreakHow::Background,
+            _ => BreakHow::Other,
+        }));
         rev.note(Ok(AppState::Background(front)));
         rev.interrupt(Interruption::App);
         if before_list {
@@ -1720,7 +1965,7 @@ impl FrontLog {
         answer: Option<&Front>,
         expected: (u64, u64, u64),
     ) -> Option<FrontRevision> {
-        let mut rev = self.0.lock().unwrap();
+        let mut rev = self.noting(Some(BreakHow::Asked));
         if rev.epoch() != expected {
             return None;
         }
@@ -1790,7 +2035,7 @@ impl FrontLog {
 
     // A partial list can disprove the target but cannot authorize Return.
     fn observe(&self, front: &Front, source: Publication) {
-        let mut revision = self.0.lock().unwrap();
+        let mut revision = self.noting(Some(BreakHow::List));
         revision.provisional = source == Publication::Provisional;
         let unclear = matches!(front, Front::Unclear(_));
         if unclear && source == Publication::Cached && front.asks().is_none() {
@@ -1870,7 +2115,7 @@ impl FrontLog {
     }
 
     fn lost(&self, why: Break) {
-        let mut rev = self.0.lock().unwrap();
+        let mut rev = self.noting(None);
         rev.note(Err(why));
         rev.interrupt(Interruption::Listener);
         rev.gaps += 1;
