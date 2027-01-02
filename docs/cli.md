@@ -1481,6 +1481,9 @@ the result, it is read once more first, and a direct check of the app has to fol
 The same happens when the video was not still during the reading, when the number was drawn anew meanwhile, or when
 the iPhone told of another layout and nothing else. The screen has to come to rest first, on the same video channel and
 with the same app, root and direction, and the result counts only if it stays like that throughout.
+Every reading of a result compares the pictures of the number from right before and after it. If they differ, that reading
+does not count. For the second one there also has to be a picture that is known to be the newest, both times. Without
+pictures, nothing is read again after motion or another layout.
 Before the first reading, the controls around the number get a moment to look as before. Once something else is clearly
 drawn there, such as the sum, the whole screen is read without more waiting, and the number has to look the same after
 that reading.

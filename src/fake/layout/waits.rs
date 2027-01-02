@@ -619,3 +619,300 @@ fn a_result_after_another_layout_still_counts_everything_else() {
         assert!(calls.begun("read elements") <= 2, "{at} {with}");
     }
 }
+
+/// A third number, for one that changes twice.
+const MIDDLE: &str = "StandardInputView;value:77";
+
+/// That long into the first or the second reading.
+type Step = (usize, u32);
+
+/// What is known about the picture that is there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pictures {
+    /// None came after it.
+    Last,
+    /// It is always a new one.
+    New,
+    /// It is old, and nobody knows whether another one comes.
+    Unproven,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Plan {
+    /// Into the first reading, another layout and nothing else.
+    layout: Option<u32>,
+    /// The listener lost track after the last tap. Then only the second try reads.
+    is_lost: bool,
+    /// When the number changes.
+    steps: [Option<Step>; 2],
+    /// Whether the detector sees that.
+    is_seen: bool,
+    pictures: Pictures,
+    /// A key still fades when the first reading begins, and until after it.
+    is_moving: bool,
+    /// From then on there is no picture at all.
+    gone: Option<Step>,
+}
+
+const QUIET: Plan = Plan {
+    layout: None,
+    is_lost: false,
+    steps: [None; 2],
+    is_seen: false,
+    pictures: Pictures::Last,
+    is_moving: false,
+    gone: None,
+};
+
+async fn into_reading(calls: Calls, (reading, at): Step) {
+    while calls.begun("read elements") < reading {
+        sleep(2 * MS).await;
+    }
+    sleep(at * MS).await;
+}
+
+/// The answer, if there is one, whether that is the number of this moment, and
+/// how often the screen was read for it.
+async fn result_while(plan: Plan) -> (Option<String>, bool, usize) {
+    let store = temporary();
+    let (phone, control, calls) = tapped(store.dir()).await;
+    {
+        let mut state = phone.state();
+        state.pulsing = true;
+        state.stationary &= plan.pictures != Pictures::New;
+    }
+    let show = move |phone: &Fake, number| {
+        let shown = Drawn {
+            sum: 120,
+            number,
+            ..Drawn::default()
+        };
+        draw(phone, shown);
+        if plan.pictures != Pictures::Last {
+            phone.state().frozen_frame = None;
+        }
+    };
+    show(&phone, 240);
+    let truth = Arc::new(Mutex::new(OLD));
+    if plan.is_lost {
+        phone.state().log.misses_a_beat();
+    }
+    if let Some(at) = plan.layout {
+        let (phone, calls) = (phone.clone(), calls.clone());
+        tokio::spawn(async move {
+            into_reading(calls, (1, at)).await;
+            tells(&phone, "layout");
+        });
+    }
+    if let Some(step) = plan.gone {
+        let (phone, calls) = (phone.clone(), calls.clone());
+        tokio::spawn(async move {
+            into_reading(calls, step).await;
+            phone.state().decoding_until = Some(Instant::now() + 60_000 * MS);
+        });
+    }
+    let last = Arc::new(Mutex::new(0));
+    if plan.is_moving {
+        // The last tap has settled by then.
+        let (phone, last) = (phone.clone(), last.clone());
+        tokio::spawn(async move {
+            sleep(60 * MS).await;
+            stirs(&phone, &last, LONG);
+        });
+    }
+    for (step, (number, level)) in plan.steps.into_iter().zip([(MIDDLE, 90), (NEW, 180)]) {
+        let Some(step) = step else { continue };
+        let (phone, calls) = (phone.clone(), calls.clone());
+        let (truth, last) = (truth.clone(), last.clone());
+        tokio::spawn(async move {
+            into_reading(calls, step).await;
+            with_number(&phone, number);
+            show(&phone, level);
+            *truth.lock().unwrap() = number;
+            if plan.is_seen {
+                stirs(&phone, &last, 150);
+            }
+        });
+    }
+    let (tree, ..) = control.read_for_state(result(), false).await;
+    assert_eq!(touches(&phone), 0);
+    let number = tree
+        .ok()
+        .and_then(|tree| tree.elements.last()?.identifier.clone());
+    let is_current = number.as_deref() == Some(*truth.lock().unwrap());
+    (number, is_current, calls.begun("read elements"))
+}
+
+/// The plan with everything that the detector and the pictures can be. Every
+/// moment counts for the first of them, and every fifth one for the others.
+fn in_every_way(plans: &[Plan]) -> Vec<Plan> {
+    let mut all = plans.to_vec();
+    for is_seen in [false, true] {
+        for pictures in [Pictures::Last, Pictures::New, Pictures::Unproven] {
+            if is_seen || pictures != Pictures::Last {
+                all.extend(plans.iter().step_by(5).map(|plan| Plan {
+                    is_seen,
+                    pictures,
+                    ..*plan
+                }));
+            }
+        }
+    }
+    all
+}
+
+/// Other layouts at some moments, and the number that changes in `reading`.
+fn after_layouts(reading: usize, until: u32) -> Vec<Plan> {
+    let times = (0..until).step_by(25);
+    let plans = times.flat_map(|at| {
+        [50, 300, 700].map(|layout| Plan {
+            layout: Some(layout),
+            steps: [Some((reading, at)), None],
+            ..QUIET
+        })
+    });
+    plans.collect()
+}
+
+/// The second reading ends with the number it began with, or there is none.
+#[test]
+fn a_result_read_once_more_is_the_number_of_that_moment() {
+    let plans = after_layouts(2, 1600);
+    assert_eq!(plans.len(), 192);
+    let mut every = in_every_way(&plans);
+    every.extend(plans.iter().map(|plan| Plan {
+        is_seen: true,
+        ..*plan
+    }));
+    let (mut refused, mut read) = (0, 0);
+    for (plan, (number, is_current, readings)) in all(&every, |p| paused(result_while(p))) {
+        assert!(number.is_none() || is_current, "{plan:?} {number:?}");
+        assert!(readings <= 2, "{plan:?}");
+        refused += usize::from(number.is_none());
+        read += usize::from(is_current);
+    }
+    assert!(refused > 0 && read > 0, "{refused} {read}");
+}
+
+/// The same for the other second try, after the listener lost track.
+#[test]
+fn a_result_read_after_a_gap_is_the_number_of_that_moment() {
+    let lost = Plan {
+        is_lost: true,
+        ..QUIET
+    };
+    let mut plans = vec![lost];
+    for at in (0..1600).step_by(25) {
+        plans.extend([1, 2].map(|reading| Plan {
+            steps: [Some((reading, at)), None],
+            ..lost
+        }));
+        plans.push(Plan {
+            steps: [Some((1, 400)), Some((2, at))],
+            ..lost
+        });
+    }
+    let mut read = 0;
+    for (plan, (number, is_current, _)) in all(&in_every_way(&plans), |p| paused(result_while(p))) {
+        assert!(number.is_none() || is_current, "{plan:?} {number:?}");
+        // Nothing changed, but only a picture can show that.
+        let has_reason = plan.steps[0].is_some() || plan.pictures == Pictures::Unproven;
+        assert!(is_current || has_reason, "{plan:?}");
+        read += usize::from(is_current);
+    }
+    assert!(read > 2 * 64, "{read}");
+}
+
+/// What changed during the first reading, or not at all, is still read well.
+#[test]
+fn a_result_read_once_more_is_there_if_the_number_stays() {
+    let mut plans = after_layouts(1, 1500);
+    plans.extend((0..1500).step_by(50).map(|at| Plan {
+        layout: Some(at),
+        ..QUIET
+    }));
+    for (plan, (number, is_current, readings)) in
+        all(&in_every_way(&plans), |p| paused(result_while(p)))
+    {
+        if plan.pictures == Pictures::Unproven {
+            assert!(number.is_none() || is_current, "{plan:?} {number:?}");
+            continue;
+        }
+        assert!(is_current, "{plan:?} {number:?}");
+        assert_eq!(readings, 2, "{plan:?}");
+    }
+}
+
+/// The number changes during both readings.
+#[test]
+fn a_result_that_changes_twice_is_never_the_number_in_between() {
+    let mut plans = vec![];
+    for first in [50, 400, 900] {
+        plans.extend((0..1500).step_by(25).map(|second| Plan {
+            steps: [Some((1, first)), Some((2, second))],
+            ..QUIET
+        }));
+    }
+    assert_eq!(plans.len(), 180);
+    for (plan, (number, is_current, readings)) in
+        all(&in_every_way(&plans), |p| paused(result_while(p)))
+    {
+        assert!(number.is_none() || is_current, "{plan:?} {number:?}");
+        assert!(readings <= 2, "{plan:?}");
+    }
+}
+
+/// Every reading of a result compares the number, not only the second one.
+#[test]
+fn a_result_that_changes_once_is_read_well() {
+    let plans: Vec<_> = (0..1500)
+        .step_by(25)
+        .map(|at| Plan {
+            steps: [Some((1, at)), None],
+            ..QUIET
+        })
+        .collect();
+    for (plan, (number, is_current, _)) in all(&in_every_way(&plans), |p| paused(result_while(p))) {
+        let is_told = is_current || number.is_none() && plan.pictures == Pictures::Unproven;
+        assert!(is_told, "{plan:?} {number:?}");
+    }
+}
+
+/// The detector only tells that something moves, not that the number does.
+#[test]
+fn a_result_that_changes_while_a_key_fades_is_read_well() {
+    let moving = Plan {
+        is_moving: true,
+        ..QUIET
+    };
+    let mut plans = vec![moving];
+    plans.extend((0..1500).step_by(25).map(|at| Plan {
+        steps: [Some((1, at)), None],
+        ..moving
+    }));
+    for (plan, (number, is_current, ..)) in all(&in_every_way(&plans), |p| paused(result_while(p)))
+    {
+        let is_told = is_current || number.is_none() && plan.pictures == Pictures::Unproven;
+        assert!(is_told, "{plan:?} {number:?}");
+    }
+}
+
+/// Without a picture, nothing shows that the number stayed.
+#[test]
+fn a_result_is_not_read_once_more_without_a_picture_of_the_number() {
+    let mut plans = vec![];
+    for pictures in [Pictures::Last, Pictures::New] {
+        for reading in [1, 2] {
+            plans.extend((0..1400).step_by(100).map(|at| Plan {
+                layout: Some(50),
+                gone: Some((reading, at)),
+                pictures,
+                ..QUIET
+            }));
+        }
+    }
+    for (plan, (number, _, readings)) in all(&plans, |p| paused(result_while(p))) {
+        assert_eq!(number, None, "{plan:?}");
+        assert_eq!(Some(readings), plan.gone.map(|gone| gone.0), "{plan:?}");
+    }
+}

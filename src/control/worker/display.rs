@@ -36,11 +36,38 @@ pub(super) struct Display {
     name: &'static str,
 }
 
-/// What the number looked like when the wait for a still screen was given up, so
-/// that a reading which begins then is only relied on if that stays so.
+/// What the number looked like before a reading, such as when the wait for a still
+/// screen was given up. The reading is only relied on if that stays so.
 pub(super) struct Early {
     picture: TapFrame,
     number: seen::Region,
+}
+
+impl Early {
+    /// The part that shows the number, or all of it above the keys if that is not
+    /// known. Nothing else is told from other parts of Calculator.
+    pub(super) fn of(picture: TapFrame, tree: &Tree, seen: &Observation) -> Option<Self> {
+        if !matches!(&seen.front, Some(Front::App(app)) if app == CALCULATOR) {
+            return None;
+        }
+        let size = tree.screen.width.zip(tree.screen.height);
+        let frame = number(tree).and_then(|number| number.frame);
+        let number = (frame.zip(size))
+            .filter(|(frame, _)| frame.width > 0. && frame.height > 0.)
+            .map(|(frame, size)| region(frame, size))
+            .or_else(|| pads::number_area(tree))?;
+        Some(Self { picture, number })
+    }
+}
+
+fn region(frame: tree::Frame, (width, height): (f64, f64)) -> seen::Region {
+    let part = |at: f64, all: f64| (at / all).clamp(0., 1.);
+    seen::Region {
+        left: part(frame.x, width),
+        top: part(frame.y, height),
+        right: part(frame.x + frame.width, width),
+        bottom: part(frame.y + frame.height, height),
+    }
 }
 
 /// When there is no point in waiting for the controls to look as before.
@@ -531,15 +558,7 @@ impl<C: Connect> Worker<C> {
         let TapFrame::Current { came, .. } = &picture else {
             return None;
         };
-        let (width, height) = display.size;
-        let part = |at: f64, all: f64| (at / all).clamp(0., 1.);
-        let frame = display.frame;
-        let number = seen::Region {
-            left: part(frame.x, width),
-            top: part(frame.y, height),
-            right: part(frame.x + frame.width, width),
-            bottom: part(frame.y + frame.height, height),
-        };
+        let number = region(display.frame, display.size);
         let is_over = Some(*came) > self.last_up
             && self.is_live(*came)
             && display.clear.as_ref()?.is_drawn_over(&picture)
@@ -553,18 +572,38 @@ impl<C: Connect> Worker<C> {
         came.elapsed() < seen::PAD_QUIET || self.stationary_picture(came)
     }
 
-    /// Whether the number still looks as it did right before the reading that
-    /// began early. A picture from after it has to show that.
+    /// What the screen shows now: a picture that is new, or that the decoder knows
+    /// to be the last one. News about the app is judged on its own, and often
+    /// repeats after the picture, which does not make that any older.
+    pub(super) fn newest_picture(&self) -> Option<TapFrame> {
+        let device = self.device.as_ref()?;
+        let picture = device.tap_frame();
+        let TapFrame::Current { came, .. } = &picture else {
+            return None;
+        };
+        let is_newest = Some(*came) > self.last_input
+            && (came.elapsed() < seen::PAD_QUIET || device.stationary_frame(*came));
+        is_newest.then_some(picture)
+    }
+
+    /// Two pictures differ where the number is. It takes no newest one to see that.
+    pub(super) fn is_drawn_anew(&self, early: &Early) -> bool {
+        let now = self.device.as_ref().map(Device::tap_frame);
+        now.is_some_and(|now| seen::region_same(&early.picture, &now, early.number) == Some(false))
+    }
+
+    /// Whether the number still looks as it did right before the reading. A picture
+    /// from after it has to show that, and without one it does not count.
     pub(super) async fn number_held(
         &mut self,
-        early: Early,
-        ended: Option<Instant>,
+        early: &Early,
+        ended: Instant,
     ) -> Result<bool, Unread> {
         let until = self.deadline.min(Instant::now() + PICTURE_AFTER);
         loop {
             let now = self.device.as_ref().map(Device::tap_frame);
             if let Some(now @ TapFrame::Current { came, .. }) = &now
-                && (ended.is_some_and(|ended| *came >= ended) || self.is_live(*came))
+                && (*came >= ended || self.newest_picture().is_some())
             {
                 let same = seen::region_same(&early.picture, now, early.number);
                 return Ok(same == Some(true));
@@ -575,6 +614,18 @@ impl<C: Connect> Worker<C> {
             }
             self.hold(NOTICE.min(left)).await.map_err(Unread::Refused)?;
         }
+    }
+
+    /// The same for the reading of a result that just ended. `None` if there was no
+    /// video to go by.
+    pub(super) async fn last_number_held(&mut self) -> Result<Option<bool>, Unread> {
+        let Some((before, ended)) = self.number_before.take() else {
+            return Ok(None);
+        };
+        let Some(before) = before else {
+            return Ok(Some(false));
+        };
+        self.number_held(&before, ended).await.map(Some)
     }
 
     fn pending_keypad_output(&mut self, clear: Option<&snapshot::Clear>, marker: Instant) -> bool {

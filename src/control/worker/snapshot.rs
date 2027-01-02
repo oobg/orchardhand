@@ -13,7 +13,8 @@ pub(super) struct Clear {
     toolbar: Option<Toolbar>,
     stream: Changes,
     reported: bool,
-    /// What the bands were marked on, only for `--timing`.
+    /// What the bands were marked on. It also tells whether the sum is drawn yet,
+    /// so that a reading can begin early, and `--timing` measures with it.
     picture: crate::control::TapFrame,
 }
 

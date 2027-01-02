@@ -53,6 +53,10 @@ impl RowEnd {
             && tree.screen.orientation == self.way
     }
 
+    fn is_calculator(&self) -> bool {
+        matches!(&self.expect, Expect::App(id) if id == crate::elements::CALCULATOR)
+    }
+
     fn is_live(&self, live: Option<&Changes>) -> bool {
         self.stream
             .as_ref()
@@ -291,7 +295,8 @@ impl<C: Connect> Worker<C> {
 
     /// A reading of its own, closed by a direct question about the app. It
     /// has to be the same Calculator, and everything since the last tap still
-    /// counts. Otherwise nothing of it is used.
+    /// counts. With video, its number has to look the same before and after it.
+    /// Otherwise nothing of it is used.
     pub(super) async fn read_result_again(
         &mut self,
         how: Read,
@@ -306,10 +311,12 @@ impl<C: Connect> Worker<C> {
         self.reading_view = None;
         self.prepared_view = None;
         let (tree, front) = self.read(how, None).await?;
+        let held = !row.is_calculator() || self.last_number_held().await? != Some(false);
         let now = self.device.as_ref().and_then(Device::front_revision);
         let broken = row.broken_by(now.as_ref());
-        let is_same =
-            row.is_same(&tree, front.as_ref()) && matches!(broken, Some(None | Some((_, false))));
+        let is_same = held
+            && row.is_same(&tree, front.as_ref())
+            && matches!(broken, Some(None | Some((_, false))));
         if !is_same {
             let broken = broken.flatten().map(|(why, _)| why);
             self.skip(CalculatorSkip::ResultAgain(broken, true));
@@ -320,13 +327,20 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Only once the same video is still again, and only this one reading. It
-    /// counts if it is whole and nothing at all moved or was told meanwhile.
+    /// counts if it is whole and nothing at all moved or was told meanwhile. The
+    /// number of Calculator also has to look the same before and after it.
     async fn read_still_result(
         &mut self,
         how: Read,
         row: &RowEnd,
         why: Unread,
     ) -> Result<(Tree, Option<Front>), Unread> {
+        let pictures = self.device.as_ref().map(Device::tap_frame);
+        if row.is_calculator() && matches!(pictures, None | Some(TapFrame::Unsupported)) {
+            // Nothing will ever show whether the number stays.
+            self.skip(CalculatorSkip::ResultAgain(None, false));
+            return Err(why);
+        }
         let view = self.monitored();
         let until = self.deadline.min(Instant::now() + STILL_AGAIN);
         loop {
@@ -336,7 +350,8 @@ impl<C: Connect> Worker<C> {
             if self.watched_still().is_some_and(|(scene, _)| {
                 let moved = scene.last_moved();
                 moved.is_none_or(|at| at.elapsed() >= seen::PAD_QUIET)
-            }) {
+            }) && (!row.is_calculator() || self.newest_picture().is_some())
+            {
                 break;
             }
             if Instant::now() >= until {
@@ -352,6 +367,12 @@ impl<C: Connect> Worker<C> {
             || !read.is_sure
             || !read.tree.is_known_screen()
             || !row.is_same(&read.tree, read.front.as_ref())
+        {
+            return Err(why);
+        }
+        if row.is_calculator()
+            && (self.last_number_held().await? != Some(true)
+                || !self.is_undisturbed(row, view.as_ref(), true))
         {
             return Err(why);
         }

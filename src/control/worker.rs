@@ -583,6 +583,9 @@ pub(super) struct Worker<C: Connect> {
     /// never evidence of what is in front when the scan starts.
     opened: Option<batch::TapEvents>,
     reading_view: Option<snapshot::View>,
+    /// What the number looked like right before the last reading of a result with
+    /// video, and when that reading ended. `None` inside if nothing can tell.
+    number_before: Option<(Option<display::Early>, Instant)>,
     earliest_dump: Option<Instant>,
     // Only quick public reads and ordinary taps trust a reconciled listener.
     trust_events: bool,
@@ -785,6 +788,7 @@ impl<C: Connect> Worker<C> {
             screens: VecDeque::new(),
             opened: None,
             reading_view: None,
+            number_before: None,
             earliest_dump: None,
             prepared_view: None,
             pending_tap: None,
@@ -1456,6 +1460,7 @@ impl<C: Connect> Worker<C> {
         self.clears_given = None;
         self.pad_looks.clear();
         self.number_area = None;
+        self.number_before = None;
         self.pad_keys.clear();
         self.missed_pad = None;
         self.repeat_why = None;
@@ -2171,12 +2176,24 @@ impl<C: Connect> Worker<C> {
         }
         let began = Instant::now();
         let frame = self.result_frame().or_else(|| self.calculator_frame());
+        // A key may still fade during this reading, but then only the pictures
+        // tell whether anything else moved too.
+        let is_moving = matches!(&end.expect, Expect::App(id) if id == crate::elements::CALCULATOR)
+            && self.scene().is_some_and(|scene| !scene.is_still)
+            && !matches!(
+                self.device.as_ref().map(Device::tap_frame),
+                None | Some(super::TapFrame::Unsupported)
+            );
         let mut read = self.read_watched(&how, end.view.as_ref()).await?;
         if !read.tree.has_ended() {
             return Err(Unread::CleanupUnconfirmed);
         }
         let held = match end.early.take() {
-            Some(early) => self.number_held(early, read.ended).await?,
+            Some(early) => {
+                let ended = read.ended.unwrap_or_else(Instant::now);
+                self.number_held(&early, ended).await?
+            }
+            None if is_moving && read.is_sure => self.last_number_held().await? != Some(false),
             None => true,
         };
         self.check_sequence_end(&mut end, true)?;
@@ -2385,6 +2402,11 @@ impl<C: Connect> Worker<C> {
         let began = Instant::now();
         let changes = self.device.as_mut().and_then(Device::changes);
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
+        // A single sequence result has no second scan to reconcile a
+        // moving, incomplete tree, even when every app may be shown.
+        let watch_result = how.is_result && self.trust_events && watched.is_some();
+        self.number_before = None;
+        let picture = (self.device.as_ref().filter(|_| watch_result)).map(Device::tap_frame);
         let (raw, observation) = self
             .read_raw(
                 how.clone(),
@@ -2407,10 +2429,7 @@ impl<C: Connect> Worker<C> {
         };
         self.refuse_app_list(&tree)?;
         let ended = observation.ended;
-        // A single sequence result has no second scan to reconcile a
-        // moving, incomplete tree, even when every app may be shown.
-        let watch_result = how.is_result && self.trust_events && watched.is_some();
-        let is_sure = match &watched {
+        let mut is_sure = match &watched {
             _ if is_open && !watch_result => true,
             None => {
                 observation.unchanged
@@ -2469,8 +2488,14 @@ impl<C: Connect> Worker<C> {
                 }
             }
         };
+        // The detector can miss a change as small as that of the number.
+        let before = picture.and_then(|picture| display::Early::of(picture, &tree, &observation));
+        let is_drawn_anew = is_sure && (before.as_ref()).is_some_and(|b| self.is_drawn_anew(b));
+        is_sure &= !is_drawn_anew;
+        self.number_before = watch_result.then_some((before, ended));
         if !is_sure && watch_result {
-            self.tell_unsure(began, watched.as_ref(), None);
+            let why = is_drawn_anew.then_some(UnsureWhy::Number);
+            self.tell_unsure(began, watched.as_ref(), why);
         }
         Ok(Glance {
             tree,
