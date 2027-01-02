@@ -65,6 +65,7 @@ struct State {
     locked: bool,
     refuse: bool,
     list_delay: Duration,
+    sign_delay: Duration,
     dropped_lists: std::collections::VecDeque<Duration>,
     release: Option<oneshot::Receiver<()>>,
     stop_gate: Option<StopGate>,
@@ -94,6 +95,7 @@ impl Phone {
                 locked: false,
                 refuse: false,
                 list_delay: Duration::ZERO,
+                sign_delay: Duration::ZERO,
                 dropped_lists: Default::default(),
                 release: None,
                 stop_gate: None,
@@ -126,6 +128,15 @@ impl Phone {
     }
     pub fn delay_lists(&self, delay: Duration) {
         self.0.state.lock().unwrap().list_delay = delay;
+    }
+    /// The next sign of life comes this late, and all news with it.
+    pub fn delay_sign(&self, delay: Duration) {
+        self.0.state.lock().unwrap().sign_delay = delay;
+    }
+    pub fn touched(&self) {
+        let what = Dictionary::from_iter([("ObjectType", Value::from("passthrough"))]);
+        let message = dtx::call(70, "hostInspectorMonitoredEventTypeChanged:", what, false);
+        let _ = self.0.signal.send(Signal::Change(message));
     }
     pub fn drop_lists_after(&self, delays: impl IntoIterator<Item = Duration>) {
         self.0.state.lock().unwrap().dropped_lists.extend(delays);
@@ -324,6 +335,10 @@ async fn notifications(mut stream: DuplexStream, phone: Phone) -> std::io::Resul
                 }
                 if msg.wants_reply {
                     let ack = msg.acknowledgement();
+                    let late = std::mem::take(&mut phone.0.state.lock().unwrap().sign_delay);
+                    if !late.is_zero() {
+                        sleep(late).await;
+                    }
                     if let Some(gate) = after_off.take() {
                         assert_eq!(method.root().and_then(Item::text), Some(listen::SIGN));
                         drop(changes);
@@ -397,6 +412,7 @@ pub(super) fn video(phone: Phone) -> LiveStream {
             dated: None,
         })),
         is_flickering: Arc::default(),
+        keys: Arc::default(),
         changes: Arc::new(watch::Sender::new(Scene::default())),
         task,
     }
@@ -912,4 +928,27 @@ async fn missing_display_returns_the_actual_open_error_and_reoffers_idle() {
         ),
         (2, 0, 0, 0, 0, 0)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalidated_before_dispatch_sends_no_process_or_lock_request() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    let stale = device.ask_front();
+    device.front.invalidate();
+    assert_eq!(stale.await, Err(Fault::ForegroundChanged));
+    // Also invalidate after coalescing while a preceding question owns
+    // the service. The queued request must never reach either transport.
+    let slot = device.front.questions.end().await;
+    let waiting = device.ask_front();
+    let invalidate = async {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        device.front.invalidate();
+        drop(slot);
+    };
+    let (answer, ()) = tokio::join!(waiting, invalidate);
+    assert_eq!(answer, Err(Fault::ForegroundChanged));
+    assert_eq!((phone.counts().lists, phone.counts().locks), (0, 0));
+    assert_eq!(device.ask_front().await, Ok(Front::App(CALC.into())));
+    assert_eq!((phone.counts().lists, phone.counts().locks), (1, 1));
 }

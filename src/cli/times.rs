@@ -370,6 +370,10 @@ impl LayoutFile {
         serde_json::from_reader(fs::File::open(path).ok()?.take(4097)).ok()
     }
 
+    pub(crate) fn exists(&self) -> bool {
+        self.dir.join(LAYOUT).is_file()
+    }
+
     pub(crate) fn discard(&self) {
         if let Some(_lock) = self.lock()
             && remove_layout(&self.dir).is_ok()

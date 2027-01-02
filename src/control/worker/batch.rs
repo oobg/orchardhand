@@ -4,7 +4,7 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, CheckReport, Condition, FrontRevision, Next, Picker, Step, Stopped,
+    Batch, BatchReport, Break, CheckReport, Condition, FrontRevision, Next, Picker, Step, Stopped,
     Unpicked, Unsure, batch_begun, event::Evidence, tree::Tapped,
 };
 
@@ -29,6 +29,9 @@ pub(super) struct TapEvents {
     // Only a transition from a reconciled origin can start an AX scan
     // while the new process list is still pending.
     watched_origin: bool,
+    // The direct answer to a launch is still out while a reading has begun.
+    // Until then a lagging list can name Home, just as before the reading.
+    pub(super) asking: bool,
     // Only the launch preflight may account for a lagging direct Home
     // list, and only through the sample it explicitly replaces.
     retry_home_through: u64,
@@ -48,6 +51,7 @@ impl TapEvents {
             confirmed: false,
             timing: None,
             watched_origin: false,
+            asking: false,
             retry_home_through: 0,
             arrived: false,
             layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
@@ -118,7 +122,7 @@ impl TapEvents {
         }
         self.waiting_at_home(rev, expect)
             || (pending.is_some() || rev.screen.is_none() && self.origin == Some(Front::Home))
-                && self.saw_arrival(rev, expect)
+                && (self.saw_arrival(rev, expect) || self.asking && self.named(rev, expect))
     }
 
     /// Positive evidence only. A cached publication, a partial list or
@@ -132,6 +136,44 @@ impl TapEvents {
             && rev.arrival() == rev.last.as_deref()
             && (self.arrived || self.foreground_events != rev.foreground_events)
             && self.covers_launch(rev, expect)
+    }
+
+    /// The iPhone named the app after the launch, on a listener that had not
+    /// settled before. Only enough to begin a reading that is checked at its
+    /// end and again before the first finger down.
+    pub(super) fn named(&self, rev: &FrontRevision, expect: &Expect) -> bool {
+        self.origin.is_some()
+            && self.source == Some(rev.source)
+            && !rev.unclear
+            && rev.last.as_deref().is_some_and(|f| is_expected(f, expect))
+            && rev.arrival() == rev.last.as_deref()
+            && self.covers_launch(rev, expect)
+    }
+
+    /// What the questions during a reading found out about the same launch.
+    pub(super) fn heard_while_reading(&mut self, scan: &Self) {
+        self.asking = scan.asking;
+        self.retry_home_through = self.retry_home_through.max(scan.retry_home_through);
+    }
+
+    /// The app was named by a question from after everything in this log. That
+    /// settles each list before it that still had Home. A notification that
+    /// Home came back stays a veto.
+    pub(super) fn answered(&mut self, rev: Option<&FrontRevision>) {
+        self.asking = false;
+        if let Some(rev) = rev {
+            self.retry_home_through = rev.foreground_events;
+        }
+    }
+
+    /// A list can still have Home although it was already right once. Nothing
+    /// in this log says that the launched app was left again.
+    pub(super) fn may_lag(&self, rev: &FrontRevision, expect: &Expect) -> bool {
+        self.asking && self.source == Some(rev.source) && self.covers_launch(rev, expect)
+    }
+
+    fn excuses(&self, at: u64) -> bool {
+        self.asking || at < self.retry_home_through
     }
 
     /// The launch itself can start the listener. Bind it before the gate for
@@ -202,12 +244,10 @@ impl TapEvents {
                 // Only a Home launch can retry a direct list contradicting
                 // an already settled listener. A real return still vetoes it.
                 AppState::ListedHome
-                    if arrived
-                        && *at < self.retry_home_through
-                        && self.origin == Some(Front::Home) => {}
+                    if arrived && self.excuses(*at) && self.origin == Some(Front::Home) => {}
                 AppState::PendingHome { settled }
                     if arrived
-                        && *at < self.retry_home_through
+                        && self.excuses(*at)
                         && (!settled || self.origin == Some(Front::Home)) => {}
                 // The listener applies a background notification to its
                 // cached list before publishing Home. Consume just this pair
@@ -215,12 +255,12 @@ impl TapEvents {
                 AppState::Background(front)
                     if arrived
                         && !self.confirmed
-                        && self.watched_origin
+                        && (self.watched_origin || self.asking)
                         && self.origin == Some(Front::Home)
                         && matches!(expect, Expect::App(id) if id == crate::elements::CALCULATOR)
                         && is_expected(front, expect)
                         && matches!(events.peek(), Some((next, AppState::CachedHome))
-                            if *next < self.retry_home_through) =>
+                            if self.excuses(*next)) =>
                 {
                     events.next();
                     cached_home = true;
@@ -236,6 +276,75 @@ impl TapEvents {
             }
         }
         true
+    }
+
+    /// What this launch cannot account for, and whether any of it clearly
+    /// speaks against a tap. `None` when the events do not explain it.
+    pub(super) fn broken_by(&self, rev: &FrontRevision, expect: &Expect) -> Option<(Break, bool)> {
+        use crate::control::{AppState, Past};
+        let mut found = vec![];
+        let is_cut = rev.past.len() == crate::control::PAST
+            && (rev.past.front()).is_some_and(|(at, _)| *at > self.foreground_events);
+        if self.source.is_some_and(|source| source != rev.source) || is_cut {
+            found.push(Break::Lost);
+        }
+        let mut arrived = self.confirmed || self.arrived;
+        for (at, past) in rev
+            .past
+            .iter()
+            .filter(|(at, _)| *at >= self.foreground_events)
+        {
+            let state = match past {
+                Past::State(state) => state,
+                Past::Broken(why) => {
+                    found.push(*why);
+                    continue;
+                }
+            };
+            let was_there = |front: &Front| !arrived && self.origin.as_ref() == Some(front);
+            match state {
+                AppState::Foreground(front) | AppState::DirectFromHome(front)
+                    if is_expected(front, expect) =>
+                {
+                    arrived = true;
+                }
+                AppState::Foreground(front) | AppState::DirectFromHome(front)
+                    if was_there(front) => {}
+                AppState::Foreground(front) | AppState::DirectFromHome(front) => {
+                    found.push(Break::by(front));
+                }
+                AppState::Background(front) if is_expected(front, expect) => {
+                    if arrived {
+                        found.push(Break::Left);
+                    }
+                }
+                AppState::Background(front) if self.origin.as_ref() == Some(front) => {}
+                AppState::Background(front) => found.push(Break::by(front)),
+                AppState::PendingHome { settled: true } | AppState::CachedHome => {
+                    found.push(Break::Home);
+                }
+                AppState::PendingHome { settled: false } | AppState::ListedHome => {
+                    if !self.excuses(*at) {
+                        found.push(Break::ListedHome);
+                    }
+                }
+            }
+        }
+        if rev.unclear && found.is_empty() {
+            found.push(Break::Unclear);
+        }
+        let first = *found.first()?;
+        Some((first, found.into_iter().any(Break::is_clear)))
+    }
+
+    /// The same launch, read once more after nobody knew what had happened
+    /// meanwhile. From here on, only Calculator may come again.
+    pub(super) fn renewed(&self, rev: Option<&FrontRevision>) -> Self {
+        Self {
+            timing: self.timing,
+            confirmed: true,
+            ..Self::new(rev, true)
+        }
     }
 
     /// Only before selecting the first row after an explicit launch. A matching
@@ -278,6 +387,11 @@ impl TapEvents {
         }
         let moved = self.layout != now.layout;
         let arrived = revision.is_some_and(|r| self.saw_arrival(r, expect));
+        if self.asking {
+            (self.source, self.layout) = (now.source, now.layout);
+            self.arrived |= arrived;
+            return Ok(Some(moved));
+        }
         *self = Self {
             watched_origin: self.watched_origin,
             arrived,
@@ -749,8 +863,10 @@ impl<C: Connect> Worker<C> {
                         run.ground = Some(ground);
                         run.points = points;
                         Box::pin(self.quick(&mut batch, (i, count), &mut run, &mut report)).await;
+                        self.launch_ends();
                     }
                     Err(reason) => {
+                        self.launch_ends();
                         self.skip(CalculatorSkip::Taps(TapsStop::Prepare));
                         let refused = self.explain(Err(reason)).await;
                         let step = self.conclude(refused);
@@ -1000,6 +1116,16 @@ impl<C: Connect> Worker<C> {
             {
                 self.skip(CalculatorSkip::Layout(reason));
             }
+            self.tell_pad();
+            self.tell_launch();
+            if let Some(stop) = &report.stopped
+                && launched
+                && (stop.step < first
+                    || stop.step == first && stop.report.outcome == Outcome::NotSent)
+                && let Some(reason) = &stop.report.reason
+            {
+                self.tell_stopped_launch(reason);
+            }
         }
         if sequence
             && report.stopped.is_none()
@@ -1013,6 +1139,7 @@ impl<C: Connect> Worker<C> {
                 way: self.direction,
                 view: self.prepared_view.take(),
                 pending: self.pending_tap.take(),
+                since: self.at_last_down.clone(),
             };
             // Finish the overlapping quick scan in the row that started
             // it. Never carry a raw dump into another request.

@@ -19,11 +19,12 @@ use tokio::{
 use super::{
     App, Ask, Avoid, Basis, Button, CalculatorSkip, Candidate, Change, Changes, Connect, Device,
     Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job,
-    Key, KeyPress, KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS,
-    Method, Moves, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT,
-    Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, StopKind, StopStage, Swipe, Tap, TapRead,
-    TapsStop, Target, Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed, VideoSkip,
-    Wait,
+    Key, KeyPress, KnownApps, Launch, LaunchTrace, Limits, Link, Listing, Look, MAX_FINGERS,
+    MOST_SCREENS, MapDiffers, MapKept, MapStop, MapTrace, MapUnused, Method, Moves, NoUse, Outcome,
+    PadGone, Permit, Pick, Power, Powering, Press, Reason, Report, ResultIssue, RowWhy,
+    SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, StopKind, StopStage, Swipe,
+    Tap, TapRead, TapsStop, Target, Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed,
+    VideoSkip, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -232,10 +233,12 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 }
 
 // After the macros, because they are used there too.
+mod again;
 mod batch;
 mod by_reading;
 mod checking;
 mod display;
+mod launch;
 mod layout;
 mod password;
 mod practice;
@@ -447,6 +450,8 @@ struct SequenceEnd {
     app_mark: u64,
     view: Option<snapshot::View>,
     pending: Option<batch::TapEvents>,
+    /// From before the last tap of the row.
+    since: Option<super::FrontRevision>,
 }
 
 /// A reading to tap on.
@@ -581,6 +586,7 @@ pub(super) struct Worker<C: Connect> {
     app_label: Option<(u64, u64, u64)>,
     // Only for the current tree request, never for reuse or input.
     refused_cover: Option<(Front, tree::Overlay)>,
+    result_issue: Option<ResultIssue>,
     button: Option<snapshot::Button>,
     // Recheck the same listener and layout through permission and finger down.
     prepared_view: Option<snapshot::View>,
@@ -588,6 +594,12 @@ pub(super) struct Worker<C: Connect> {
     pending_tap: Option<batch::TapEvents>,
     // Survives the row's preflight updates until the first actual down.
     verify_launch: bool,
+    again: Option<again::Again>,
+    repeat_why: Option<super::RepeatWhy>,
+    // From a Calculator launch to the first finger down after it.
+    cold: Option<Box<launch::Cold>>,
+    /// What was measured of a launch that may go by a saved pad at once.
+    warm: Option<LaunchTrace>,
     // A picture tap needs a new foreground reply after arming, before permission.
     verify_point: bool,
     // First contact from a learned row or a delivered All Clear result.
@@ -600,6 +612,8 @@ pub(super) struct Worker<C: Connect> {
     /// A successful one-screen sequence may be followed by one result request.
     /// No tree or point is retained for it.
     sequence_end: Option<SequenceEnd>,
+    /// What the iPhone had told right before the last finger down.
+    at_last_down: Option<super::FrontRevision>,
     // A veto only. A field that silently replaced the last button at the
     // same point needs a new choice after the reader has seen that change.
     last_button: Option<(String, Front, tree::Place)>,
@@ -760,6 +774,10 @@ impl<C: Connect> Worker<C> {
             prepared_view: None,
             pending_tap: None,
             verify_launch: false,
+            again: None,
+            repeat_why: None,
+            cold: None,
+            warm: None,
             verify_point: false,
             keypad_contact: None,
             point_watch: None,
@@ -767,9 +785,11 @@ impl<C: Connect> Worker<C> {
             interruption: None,
             choice_watch: None,
             sequence_end: None,
+            at_last_down: None,
             trust_events: false,
             app_label: None,
             refused_cover: None,
+            result_issue: None,
             button: None,
             last_button: None,
             last_app: None,
@@ -1400,9 +1420,20 @@ impl<C: Connect> Worker<C> {
         }
         let sample = self.reader.sample.take();
         let sequence_end = self.sequence_end.take();
+        // A quick scan may already have failed inside the preceding batch.
+        // Only its matching result request can consume that evidence.
+        if sequence_end.is_none()
+            || !matches!(&job.ask, Ask::Tree(how, TreeUse::Screen, _) if how.is_result)
+        {
+            self.result_issue = None;
+        }
         self.prepared_view = None;
         self.pending_tap = None;
         self.verify_launch = false;
+        self.again = None;
+        self.repeat_why = None;
+        self.cold = None;
+        self.warm = None;
         self.verify_point = false;
         self.choice_watch = None;
         self.trust_events = false;
@@ -1526,11 +1557,19 @@ impl<C: Connect> Worker<C> {
                             .unwrap_or(Err(Unread::NoData(budget)))
                     }
                     (TreeUse::Screen, Some(end)) if how.is_result && !how.quick && !how.is_part => {
-                        let result = self.read_sequence_result(how, end).await;
+                        let stream = self.device.as_mut().and_then(Device::changes);
+                        let row = again::RowEnd::of(&end, stream);
+                        let result = self.read_sequence_result(how.clone(), end).await;
                         if result.is_err() {
-                            self.reader.state.layouts.invalidate();
+                            self.reader.state.layouts.invalidate(PadGone::Result);
                         }
-                        result
+                        let result = match result {
+                            Err(why) if self.may_read_result_again(&row, &why) => {
+                                Box::pin(self.read_result_again(how, &row, why)).await
+                            }
+                            result => result,
+                        };
+                        result.inspect(|_| self.tell_map())
                     }
                     _ => self.read(how, sample).await,
                 };
@@ -1560,7 +1599,8 @@ impl<C: Connect> Worker<C> {
                     .refused_cover
                     .take()
                     .filter(|_| matches!(tree, Err(Unread::Refused(Reason::ScreenMoved))));
-                let _ = tx.send((tree, cover));
+                self.tell_pad();
+                let _ = tx.send((tree, cover, self.result_issue.take()));
             }
             Ask::Capture(front, compare, tx) => {
                 if let Some((_, stage)) = compare {
@@ -1618,7 +1658,9 @@ impl<C: Connect> Worker<C> {
                         {
                             self.reader.state.layouts.timeout(false);
                         } else {
-                            self.reader.state.layouts.invalidate();
+                            // A key that did not go out says nothing about the
+                            // pad. The next launch still compares every pixel.
+                            self.reader.state.layouts.forget(PadGone::Clear);
                         }
                     }
                     self.button = None;
@@ -1775,9 +1817,14 @@ impl<C: Connect> Worker<C> {
     }
 
     fn invalidate_input(&mut self, at: Instant) {
-        self.reader.state.layouts.learning = None;
+        // The launch is an input too, and only what comes after it ends this.
+        if self.cold.as_ref().is_some_and(|cold| cold.has_begun()) {
+            self.tell_launch();
+            self.cold = None;
+        }
         self.reader.state.ax = None;
         self.keypad_contact = None;
+        self.again = None;
         if let Some(button) = &mut self.button {
             // From here on, a repeat needs coverage across our own input.
             button.selected_at = None;
@@ -1816,6 +1863,7 @@ impl<C: Connect> Worker<C> {
 
     async fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
         let result = self.explain(result).await;
+        self.tell_pad();
         let _ = tx.send(self.conclude(result));
     }
 
@@ -1906,6 +1954,8 @@ impl<C: Connect> Worker<C> {
             Err(reason)
         } else if Instant::now() >= self.deadline {
             Err(Reason::OutOfTime)
+        } else if self.launch_is_late() {
+            Err(Reason::TooSlow)
         } else {
             self.still_there()
         }
@@ -1971,31 +2021,55 @@ impl<C: Connect> Worker<C> {
 
     // --- Reading ---
 
+    fn result_moved(&mut self, issue: ResultIssue) -> Unread {
+        self.result_issue = Some(issue);
+        Unread::Refused(Reason::ScreenMoved)
+    }
+
     fn check_sequence_end(&mut self, end: &mut SequenceEnd, scanning: bool) -> Result<(), Unread> {
         self.check_news()?;
-        let moved = || Unread::Refused(Reason::ScreenMoved);
         if let Some(view) = &mut end.view {
-            let now = self.monitored().ok_or_else(moved)?;
+            let now = self
+                .monitored()
+                .ok_or_else(|| self.result_moved(ResultIssue::Monitor))?;
             // The points are spent. A layout change before the fresh scan
             // no longer moves a target. Pin the layout for the scan itself.
             if !scanning {
                 view.layout = now.layout;
             }
             if now != *view {
-                return Err(moved());
+                let issue = if now.source == view.source
+                    && now.app_changes == view.app_changes
+                    && now.front == view.front
+                {
+                    ResultIssue::Layout
+                } else {
+                    ResultIssue::Monitor
+                };
+                return Err(self.result_moved(issue));
             }
         } else {
             // A process list can still be pending when the last key lifts.
             // A round trip in its log vetoes the result even if both
             // foreground checks and the final AX root agree.
             let revision = self.device.as_ref().and_then(Device::front_revision);
-            let events = end.pending.as_mut().ok_or_else(moved)?;
+            let events = end
+                .pending
+                .as_mut()
+                .ok_or_else(|| self.result_moved(ResultIssue::Monitor))?;
             if scanning {
-                events.update(revision.as_ref())
+                events.update_point(revision.as_ref()).map_err(|kind| {
+                    self.result_moved(if kind == StopKind::PointLayout {
+                        ResultIssue::Layout
+                    } else {
+                        ResultIssue::Monitor
+                    })
+                })?;
             } else {
-                events.before_result(revision.as_ref())
+                events
+                    .before_result(revision.as_ref())
+                    .map_err(|_| self.result_moved(ResultIssue::Monitor))?;
             }
-            .map_err(|_| moved())?;
             if revision.is_some_and(|r| {
                 r.unclear
                     || r.provisional
@@ -2003,7 +2077,7 @@ impl<C: Connect> Worker<C> {
                         .as_deref()
                         .is_some_and(|f| !is_expected(f, &end.expect))
             }) {
-                return Err(moved());
+                return Err(self.result_moved(ResultIssue::Monitor));
             }
             if !scanning {
                 end.view = self
@@ -2066,11 +2140,14 @@ impl<C: Connect> Worker<C> {
             .front
             .as_ref()
             .is_none_or(|f| !is_expected(f, &end.expect))
-            || read.tree.app_mark() != end.app_mark
+        {
+            return Err(self.result_moved(ResultIssue::Monitor));
+        }
+        if read.tree.app_mark() != end.app_mark
             || end.way.is_none()
             || read.tree.screen.orientation != end.way
         {
-            return Err(Unread::Refused(Reason::ScreenMoved));
+            return Err(self.result_moved(ResultIssue::Layout));
         }
         if !read.is_sure {
             return Err(Unread::Refused(Reason::KeptChanging));
@@ -2284,7 +2361,7 @@ impl<C: Connect> Worker<C> {
         // A single sequence result has no second scan to reconcile a
         // moving, incomplete tree, even when every app may be shown.
         let watch_result = how.is_result && self.trust_events && watched.is_some();
-        let is_sure = match watched {
+        let is_sure = match &watched {
             _ if is_open && !watch_result => true,
             None => {
                 observation.unchanged
@@ -2295,7 +2372,7 @@ impl<C: Connect> Worker<C> {
             }
             Some((scene, changes))
                 if !scene.is_still
-                    && !(scene == Scene::default()
+                    && !(*scene == Scene::default()
                         && self.trust_events
                         && snapshot::eligible(how)) =>
             {
@@ -2323,7 +2400,7 @@ impl<C: Connect> Worker<C> {
                     return Err(Unread::Refused(Reason::ScreenMoved));
                 }
                 if scene.is_still {
-                    changes.has_changed().is_ok() && *changes.borrow() == scene
+                    changes.has_changed().is_ok() && *changes.borrow() == *scene
                 } else {
                     // The stream can start while the first quick screen is
                     // being read. Only its first settle, before the dump,
@@ -2334,7 +2411,7 @@ impl<C: Connect> Worker<C> {
                         && self.reading_view.is_some()
                         && self.monitored_screen() == self.reading_view
                         && self.watched_still().is_some_and(|(now, live)| {
-                            live.same_channel(&changes)
+                            live.same_channel(changes)
                                 && now.changed.is_none()
                                 && now
                                     .settled
@@ -2343,6 +2420,9 @@ impl<C: Connect> Worker<C> {
                 }
             }
         };
+        if !is_sure && watch_result {
+            self.tell_unsure(began, watched.as_ref());
+        }
         Ok(Glance {
             tree,
             quick,
@@ -2421,8 +2501,15 @@ impl<C: Connect> Worker<C> {
         let arrival = opening.as_ref().and_then(|(events, expect)| {
             let heard = self.news()?;
             let rev = self.device.as_ref()?.front_revision()?;
-            (how.quick && is_expected(&heard.front, expect) && events.saw_arrival(&rev, expect))
-                .then_some((heard.front, heard.since))
+            (how.quick
+                && is_expected(&heard.front, expect)
+                && (events.saw_arrival(&rev, expect) || self.launch_named(events, expect)))
+            .then_some((heard.front, heard.since))
+        });
+        let arrival = arrival.or_else(|| {
+            let (_, expect) = opening.as_ref()?;
+            self.answered_launch()
+                .filter(|(front, _)| is_expected(front, expect))
         });
         let verified_arrival = arrival.is_some() && !self.screen_blocked();
         let direct =
@@ -2493,16 +2580,20 @@ impl<C: Connect> Worker<C> {
                 .judge(before.clone(), expect)
                 .and_then(|()| events.opening(revision.as_ref(), expect))
             {
+                // Say where it went instead, if the iPhone told.
+                let now = worker.news().filter(|_| worker.cold.is_some());
+                let went = now.map(|heard| worker.judge_launch(heard.front, expect));
                 worker.block_screen();
+                let reason = went.and_then(Result::err).unwrap_or(reason);
                 return Err(Unread::Refused(reason));
             }
             Ok(())
         };
-        let mut scan = if let Some((events, expect)) = opening {
+        let (mut scan, launch) = if let Some((events, expect)) = opening {
             check_launch(self, events, expect)?;
-            Some((events.clone(), expect))
+            (Some((events.clone(), expect)), Some(events))
         } else {
-            None
+            (None, None)
         };
         let monitor = self
             .monitored_screen()
@@ -2515,7 +2606,7 @@ impl<C: Connect> Worker<C> {
         // process list or motion flag is still settling. Pin that exact
         // publication before submitting AX. It cannot authorize input.
         let pending_pad = confirmed_launch
-            && self.tracks.read_result
+            && (self.tracks.read_result || self.cold.is_some())
             && self.reader.managed
             && how.quick
             && matches!(&before, Front::App(id) if id == crate::elements::CALCULATOR)
@@ -2528,12 +2619,18 @@ impl<C: Connect> Worker<C> {
             })
             && self.news().is_some_and(|heard| heard.front == before);
         let reading = self.start_reading(how.quick).map_err(Unread::Refused)?;
-        let result = tokio::select! {
-            biased;
-            () = over(self.turn.clone(), self.closing.clone()) => {
-                return Err(Unread::Refused(Reason::Interrupted));
+        let result = if self.cold.is_some()
+            && let Some((events, expect)) = &mut scan
+        {
+            Box::pin(self.read_while_asking(reading, events, expect)).await?
+        } else {
+            tokio::select! {
+                biased;
+                () = over(self.turn.clone(), self.closing.clone()) => {
+                    return Err(Unread::Refused(Reason::Interrupted));
+                }
+                result = timeout(self.limits.read, reading) => result,
             }
-            result = timeout(self.limits.read, reading) => result,
         };
         let result = result.unwrap_or(Err(Unread::NoData(self.limits.read)));
         let ended = Instant::now();
@@ -2598,6 +2695,9 @@ impl<C: Connect> Worker<C> {
         let root_changed = baseline.is_some_and(|previous| previous != label);
         let protected = self.protected_root(&raw);
         if (self.reader.managed || launching) && (root_changed || protected) {
+            if how.is_result && root_changed {
+                self.result_issue = Some(ResultIssue::Layout);
+            }
             if raw.has_ended
                 && root_changed
                 && !protected
@@ -2641,6 +2741,12 @@ impl<C: Connect> Worker<C> {
             view.front
         } else if sequence_result && raw.has_ended {
             Box::pin(self.close_result(&before, raw.orientation)).await?
+        } else if self.cold.is_some()
+            && let Some((events, expect)) = &mut scan
+        {
+            Box::pin(self.close_launch(events, expect, ended))
+                .await
+                .map_err(Unread::Refused)?
         } else if launching {
             Box::pin(self.scan_front(ForegroundCheck::Observation(None)))
                 .await
@@ -2654,6 +2760,9 @@ impl<C: Connect> Worker<C> {
         if raw.has_ended
             && let Some((events, expect)) = &mut scan
         {
+            if let Some(launch) = launch {
+                launch.heard_while_reading(events);
+            }
             check_launch(self, events, expect)?;
         }
         if after == Front::Locked {
@@ -2670,6 +2779,9 @@ impl<C: Connect> Worker<C> {
         };
         // A matching process list cannot overrule a different AX root.
         if (!is_open && after != before) || (sequence_result && root_changed) {
+            if sequence_result && root_changed {
+                self.result_issue = Some(ResultIssue::Layout);
+            }
             return Err(moved());
         }
         // A direct closing answer can itself supply the first process
@@ -3391,9 +3503,13 @@ impl<C: Connect> Worker<C> {
     async fn ask_for_until(&mut self, expect: &Expect, until: Instant) -> Result<(), Reason> {
         // The first answer may be slow only because its service had to be opened.
         for _ in 0..2 {
+            self.asks_in_launch();
             let (front, asked) =
                 match Box::pin(self.foreground(ForegroundCheck::Direct, until)).await {
-                    Err(Reason::Phone(Fault::Slow)) => continue,
+                    Err(Reason::Phone(Fault::Slow)) => {
+                        self.no_use_in_launch(NoUse::Slow);
+                        continue;
+                    }
                     answer => answer?,
                 };
             self.judge(front, expect)?;
@@ -3401,6 +3517,7 @@ impl<C: Connect> Worker<C> {
             if asked.elapsed() <= self.limits.fresh {
                 return self.still_wanted();
             }
+            self.no_use_in_launch(NoUse::Old);
         }
         Err(Reason::TooSlow)
     }
@@ -4106,6 +4223,7 @@ impl<C: Connect> Worker<C> {
             },
             _ => StopKind::PointSource,
         };
+        self.repeat_why.get_or_insert(super::RepeatWhy::View);
         Err(self.interrupted(kind))
     }
 
@@ -4126,6 +4244,8 @@ impl<C: Connect> Worker<C> {
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
         self.check_layout()?;
+        self.check_cold()?;
+        self.check_again()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
         if let Some(events) = &mut self.point_watch {
             events
@@ -4194,6 +4314,7 @@ impl<C: Connect> Worker<C> {
         // The callbacks below can outlast a listener or an entire app switch.
         // Retain the local evidence without holding a watch borrow across them.
         let before = self.before_down();
+        self.at_last_down.clone_from(&before.revision);
         // The whole way of each finger.
         for finger in 0..last.places().len() {
             let places = path.iter().map(|(touch, _)| touch.places()[finger]);
@@ -4222,7 +4343,10 @@ impl<C: Connect> Worker<C> {
         if verify_launch {
             Box::pin(self.verify_launch_permit(expect))
                 .await
-                .inspect_err(|_| self.skip(CalculatorSkip::Permit(super::PermitWhy::Launch)))?;
+                .inspect_err(|_| {
+                    self.skip(CalculatorSkip::Permit(super::PermitWhy::Launch));
+                    self.tell_launch();
+                })?;
         }
         self.check_down(expect, &before)?;
 
@@ -4690,10 +4814,11 @@ impl<C: Connect> Worker<C> {
         let mut check_map = None;
         // Do not replace the previous down's generation if an event arrived
         // between the batch continuity check and this step.
-        let view = self
+        let mut view = self
             .trust_events
             .then(|| self.prepared_view.clone().or_else(|| self.monitored()))
             .flatten();
+        let mut again = None;
         if self.trust_events
             && matches!(&expect, Some(Expect::App(app)) if app == crate::elements::CALCULATOR)
             && (std::mem::take(&mut self.reader.state.layouts.changed_result)
@@ -4717,6 +4842,7 @@ impl<C: Connect> Worker<C> {
             let from_map = previous
                 .as_ref()
                 .is_some_and(|button| self.calculator_map(button, &how));
+            let mut unused = MapUnused::NotCurrent;
             if let Some(button) = &mut previous
                 && let Some((point, place)) = self.repeat_point(button, &how, &mut pick)
                 && let Front::App(app) = &view.front
@@ -4727,6 +4853,7 @@ impl<C: Connect> Worker<C> {
                     && button.map_clear(Instant::now()).is_some();
                 let expected = expect.clone().unwrap_or_else(|| Expect::App(app.clone()));
                 let target = button.id.clone();
+                let start = allow_clear.then(|| self.clear_start()).flatten();
                 for retry in [false, true] {
                     let button = previous.as_mut().ok_or(Reason::Interrupted)?;
                     if retry {
@@ -4747,10 +4874,22 @@ impl<C: Connect> Worker<C> {
                     let selected = if retry && button.is_result() {
                         Instant::now()
                     } else {
-                        if from_map && !self.map_ready(button).await? {
+                        let is_ready = match from_map {
+                            true => self.map_ready(button).await,
+                            false => Ok(true),
+                        };
+                        if matches!(is_ready, Err(Reason::Interrupted))
+                            && let Some(start) = &start
+                            && self.may_look_again(start, &expected)
+                        {
+                            again = Some((start.clone(), expected));
+                            break;
+                        }
+                        if !is_ready? {
                             if !retry && allow_clear && self.missed_clear_frame(button) {
                                 continue;
                             }
+                            unused = button.why_unused();
                             break;
                         }
                         button.selected_at.unwrap_or_else(Instant::now)
@@ -4805,7 +4944,15 @@ impl<C: Connect> Worker<C> {
                         // including the earlier frame and its deadline.
                         previous = self.button.take();
                         self.keypad_contact = None;
+                        self.repeat_why = None;
                         continue;
+                    }
+                    if matches!(report, Err(Reason::Interrupted))
+                        && let Some(start) = &start
+                        && self.may_look_again(start, &expected)
+                    {
+                        again = Some((start.clone(), expected));
+                        break;
                     }
                     let report = report?;
                     if report.change == Change::Changed
@@ -4821,7 +4968,16 @@ impl<C: Connect> Worker<C> {
             }
             if from_map {
                 check_map = previous;
+                if check_map.is_some() {
+                    self.skip(CalculatorSkip::Map(MapTrace {
+                        unused: Some(unused),
+                        ..MapTrace::default()
+                    }));
+                }
             }
+        }
+        if let Some((start, expected)) = &again {
+            view = Some(Box::pin(self.look_again(start, expected)).await?);
         }
         if pick.layout.is_some() {
             let device = self.device.as_mut().ok_or(Reason::Interrupted)?;
@@ -5385,10 +5541,14 @@ impl<C: Connect> Worker<C> {
 
     fn check_prepared_view(&mut self) -> Result<(), Reason> {
         if self.prepared_view.is_some() && self.monitored() != self.prepared_view {
+            self.repeat_why.get_or_insert(super::RepeatWhy::View);
             return Err(self.interrupted(StopKind::PreparedView));
         }
         if let Some(button) = self.button.take() {
             if !self.can_repeat(&button) {
+                let why = self.why_not_repeated(&button.screen);
+                self.repeat_why.get_or_insert(why);
+                self.skip(CalculatorSkip::Repeat(why));
                 return Err(Reason::Interrupted);
             }
             self.button = Some(button);
@@ -5417,6 +5577,10 @@ impl<C: Connect> Worker<C> {
             // past arming instead of adding another round trip.
             self.arm(expect, Input::Touch).await?;
             self.verify_point = true;
+        } else if self.cold.is_some() && self.armed_at.is_some() {
+            // It is ready since the launch, and the app is asked for once
+            // more after permission. Only the listener is still behind.
+            self.prepare(Input::Touch).await?;
         } else {
             let is_ready = match said {
                 Some(said) => self.arm_after(said, expect).await?,
@@ -6640,6 +6804,8 @@ impl<C: Connect> Worker<C> {
         {
             device.resume_screen_events();
         }
+        self.cold = self.starts_cold(&app).then(Default::default);
+        let entered = Instant::now();
         // Whoever asked for it has often just asked this too. Where the screen is
         // watched, it must not have moved since, as it does when the phone locks.
         // Otherwise a lock in that short time is not noticed here, and the phone is
@@ -6673,6 +6839,7 @@ impl<C: Connect> Worker<C> {
                 && asked.elapsed() <= WHILE_OPENING
                 && scene.is_none_or(|scene| scene.is_still && scene.last_moved() < Some(*asked))
         });
+        let asked = Instant::now();
         let front = match told {
             Some((front, asked)) => {
                 self.saw(front.clone(), asked);
@@ -6683,6 +6850,7 @@ impl<C: Connect> Worker<C> {
                 None => self.confirm().await?,
             },
         };
+        let answer = asked.elapsed();
         if front == Front::Locked {
             return Err(Reason::WrongApp {
                 expected: expect,
@@ -6715,7 +6883,7 @@ impl<C: Connect> Worker<C> {
         let mut settle = self.limits.settle;
         if front == Front::Home && app.ready && app.app == crate::elements::CALCULATOR {
             let started = Instant::now();
-            Box::pin(self.await_layout_origin()).await?;
+            Box::pin(self.await_layout_origin(answer)).await?;
             settle = settle.saturating_sub(started.elapsed());
         }
         self.has_permit()?;
@@ -6731,7 +6899,23 @@ impl<C: Connect> Worker<C> {
             .state
             .layouts
             .before_launch(rev.as_ref(), &front);
-        let launch_events = batch::TapEvents::before_launch(rev.as_ref(), origin);
+        let mut launch_events = batch::TapEvents::before_launch(rev.as_ref(), origin);
+        // A listener that settled before the launch proves the arrival, so
+        // a pad from an earlier run needs nothing to overlap with. Where the
+        // answers take long, that would still cost one before the pad is even
+        // looked for, and another one if it is not there. A listener that has
+        // to be confirmed first proves nothing.
+        if answer <= APP_KNOWN
+            && !self.reader.verify_front
+            && self.reader.state.layouts.may_reuse()
+            && launch_events.watched_origin()
+        {
+            self.warm = self.cold.take().map(|cold| cold.trace);
+        }
+        if self.cold.is_some() || self.warm.is_some() {
+            let ms = entered.elapsed().as_millis();
+            self.launch_trace().before_ms = u32::try_from(ms).ok();
+        }
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
         note_apps(&self.apps_silent, &launched);
@@ -6761,6 +6945,9 @@ impl<C: Connect> Worker<C> {
         }
         launched.map_err(Reason::Phone)?;
         let replied = Instant::now();
+        if let Some(cold) = &mut self.cold {
+            cold.begin(replied, replied + settle);
+        }
         if app.ready
             && self.tracks.batch.is_some()
             && self.reached.is_none()
@@ -6780,7 +6967,11 @@ impl<C: Connect> Worker<C> {
         let mut last = None;
         // A notification often follows the launch reply by a few ticks.
         // A verified arrival can start AX even during a burst.
-        if app.ready && self.tracks.batch.is_some() && launch_events.watched_origin() {
+        if app.ready
+            && self.tracks.batch.is_some()
+            && self.cold.is_none()
+            && launch_events.watched_origin()
+        {
             self.wait_for_transition(Some(&front), until, Some((&launch_events, &expect, began)))
                 .await?;
         }
@@ -6796,7 +6987,18 @@ impl<C: Connect> Worker<C> {
                     .as_ref()
                     .and_then(Device::front_revision)
                     .is_some_and(|rev| launch_events.saw_arrival(&rev, &expect));
-            let front = if arrival {
+            let front = if self.cold.is_some() {
+                if was_early {
+                    // It only saves time later, so it may fail here.
+                    let _ = self.watch_screen().await;
+                }
+                let front = Box::pin(self.launch_front(&mut launch_events, &expect, began));
+                match tokio::time::timeout_at(until, front).await {
+                    Ok(front) => front?,
+                    Err(_) if self.at_home() => Front::Home,
+                    Err(_) => last.take().ok_or(Reason::TooSlow)?,
+                }
+            } else if arrival {
                 // The notification can precede the launch reply. Do not
                 // queue a full process list ahead of the closing AX check.
                 if was_early && self.watch_screen().await.is_ok() {

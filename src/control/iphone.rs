@@ -892,6 +892,9 @@ const NEXT_QUESTION: Duration = Duration::from_secs(2);
 
 impl Questions {
     async fn front(&mut self, epoch: &front::Epoch) -> Result<Front, Fault> {
+        // A previous question may have occupied this slot across a change.
+        // Check inside the serialized service before sending either RPC.
+        epoch.check()?;
         let asked = Instant::now();
         let keyboard_asked = KeyboardOrder::next();
         let service = Processes::rsd_service_name();
@@ -1655,6 +1658,9 @@ impl Device for IPhone {
 
     fn request_tap_frame(&mut self, until: Instant) {
         if self.needs_tap_frame() {
+            if let Some(stream) = &self.stream {
+                stream.keys.for_tap.store(true, Ordering::Release);
+            }
             self.film.wants_key();
             self.quiet
                 .send_modify(|quiet| quiet.prepare_reference(until));
@@ -1667,6 +1673,10 @@ impl Device for IPhone {
             return b.scene.as_ref().map(watch::Sender::subscribe);
         }
         self.stream.as_ref().map(|s| s.changes.subscribe())
+    }
+
+    fn key_asked(&self) -> Option<(Instant, crate::control::KeyBy)> {
+        self.stream.as_ref()?.keys.last()
     }
 
     fn is_flickering(&mut self) -> bool {
@@ -1768,6 +1778,28 @@ struct Reception {
     dated: Option<(Instant, Instant)>,
 }
 
+/// When a key frame was last asked for, and whether a tap needed it.
+#[derive(Default)]
+struct KeyLog {
+    for_tap: AtomicBool,
+    last: std::sync::Mutex<Option<(Instant, crate::control::KeyBy)>>,
+}
+
+impl KeyLog {
+    fn asked(&self, now: Instant) {
+        use crate::control::KeyBy;
+        let by = match self.for_tap.swap(false, Ordering::AcqRel) {
+            true => KeyBy::Tap,
+            false => KeyBy::Video,
+        };
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, by));
+    }
+
+    fn last(&self) -> Option<(Instant, crate::control::KeyBy)> {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Keeps the one screen stream open. It notes when its packets come, and hands the
 /// frames to whoever watches.
 struct LiveStream {
@@ -1776,6 +1808,7 @@ struct LiveStream {
     reception: Arc<watch::Sender<Reception>>,
     is_flickering: Arc<AtomicBool>,
     changes: Arc<watch::Sender<Scene>>,
+    keys: Arc<KeyLog>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -1800,6 +1833,8 @@ impl LiveStream {
         let changed = changes.clone();
         let is_flickering = Arc::new(AtomicBool::new(false));
         let flickers = is_flickering.clone();
+        let keys = Arc::new(KeyLog::default());
+        let key_log = keys.clone();
         let mut reel = Reel::new(film, stream.id);
         let frames = reel.for_taps();
         let task = tokio::spawn(async move {
@@ -1838,6 +1873,7 @@ impl LiveStream {
                 };
                 let request = request.or_else(|| reel.recover_queue(now, &quiet.borrow()));
                 if let (Some(request), Some(port)) = (request, video_port) {
+                    key_log.asked(now);
                     if let Some(scene) = motion.asks_for_key(now) {
                         changed.send_replace(scene);
                     }
@@ -1865,6 +1901,7 @@ impl LiveStream {
             reception,
             changes,
             is_flickering,
+            keys,
             task,
         }
     }

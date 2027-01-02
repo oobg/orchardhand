@@ -239,7 +239,7 @@ impl<C: Connect> Worker<C> {
     /// A veto invalidates both kinds of screen evidence. Keep the last
     /// trusted AX root so another stale process answer cannot bless a new one.
     pub(super) fn discard_screen(&mut self) {
-        self.reader.state.layouts.invalidate();
+        self.reader.state.layouts.invalidate(PadGone::Veto);
         self.discard_view();
     }
 

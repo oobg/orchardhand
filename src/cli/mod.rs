@@ -3612,9 +3612,37 @@ fn device27_diagnostics_are_only_visible_with_timing() {
     let plain = answer_json(&answer, false).unwrap().to_string();
     answer.skips.display_why = Some(crate::control::DisplayWhy::KeypadChanged);
     answer.skips.permit_why = Some(crate::control::PermitWhy::DeadlineDynamic);
+    answer.skips.row_why = Some(crate::control::RowWhy::LaunchMoving);
     answer.skips.video_skip = Some(crate::control::VideoSkip::RtcpOctets);
     answer.skips.stop_kind = Some(crate::control::StopKind::DispatchEpoch);
     answer.skips.stop_stage = Some(crate::control::StopStage::PreDown);
+    answer.skips.broken_by = Some(crate::control::Break::Gap);
+    answer.skips.read_again = Some(true);
+    answer.skips.result_again = Some(false);
+    answer.skips.repeat_why = Some(crate::control::RepeatWhy::NoPicture);
+    answer.skips.pad_gone = Some(crate::control::PadGone::ClearTimeout);
+    answer.skips.pad_file = Some(crate::control::PadFile::SizeOnly);
+    answer.skips.launch = Some(crate::control::LaunchTrace {
+        stop: Some(crate::control::LaunchStop::TimeLimit),
+        waited_for: Some(crate::control::LaunchWait::Picture),
+        ..Default::default()
+    });
+    answer.skips.map = Some(crate::control::MapTrace {
+        kept: Some(crate::control::MapKept::WithPicture),
+        unused: Some(crate::control::MapUnused::Late),
+        primed_ms: Some(120),
+        stop: Some(crate::control::MapStop::Differs),
+        differs: Some(crate::control::MapDiffers {
+            place: true,
+            ..Default::default()
+        }),
+    });
+    answer.skips.unsure = Some(crate::control::UnsureTrace {
+        why: crate::control::UnsureWhy::Moved,
+        moved_ms: Some(40),
+        key_ms: Some(-15),
+        key_by: Some(crate::control::KeyBy::Tap),
+    });
     for (kind, code) in [
         (UnclearKind::NoMarker, "no_marker"),
         (UnclearKind::MultiApp, "multi_app"),
@@ -3626,12 +3654,41 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         let without = answer_json(&answer, false).unwrap();
         assert_eq!(with["display_why"], "keypad_changed");
         assert_eq!(with["permit_why"], "deadline_dynamic");
+        assert_eq!(with["row_why"], "launch_moving");
         assert_eq!(without.to_string(), plain);
         assert_eq!(with["video_skip"], "rtcp_octets");
         assert_eq!(with["unclear_kind"], code);
         assert_eq!(with["stop_kind"], "dispatch_epoch");
         assert_eq!(with["stop_stage"], "pre_down");
-        for name in ["video_skip", "unclear_kind", "stop_kind", "stop_stage"] {
+        assert_eq!(with["broken_by"], "gap");
+        assert_eq!(with["read_again"], true);
+        assert_eq!(with["result_again"], false);
+        assert_eq!(with["repeat_why"], "no_picture");
+        assert_eq!(with["pad_gone"], "clear_timeout");
+        assert_eq!(with["pad_file"], "size_only");
+        assert_eq!(with["launch"]["stop"], "time_limit");
+        assert_eq!(with["launch"]["waited_for"], "picture");
+        let map = serde_json::json!({"kept": "with_picture", "unused": "late",
+            "primed_ms": 120, "stop": "differs", "differs": {"place": true}});
+        assert_eq!(with["map"], map);
+        let unsure = serde_json::json!({"why": "moved", "moved_ms": 40,
+            "key_ms": -15, "key_by": "tap"});
+        assert_eq!(with["unsure"], unsure);
+        for name in [
+            "video_skip",
+            "unclear_kind",
+            "stop_kind",
+            "stop_stage",
+            "broken_by",
+            "read_again",
+            "result_again",
+            "repeat_why",
+            "pad_gone",
+            "pad_file",
+            "launch",
+            "map",
+            "unsure",
+        ] {
             assert!(without.get(name).is_none());
         }
     }

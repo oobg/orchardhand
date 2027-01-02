@@ -13,8 +13,8 @@ use tokio::time::Instant;
 use super::times::Observer;
 use crate::control::{
     Asking, Button, CalculatorSkip, Changes, Connect, Device, Fault, Fronts, Input, Launch,
-    Listing, Naming, Powering, Reading, Say, SkipReason, StopKind, StopStage, TapsStop, Touch,
-    TreeReading, Turning, UnclearKind, VideoSkip, watching::Film,
+    Listing, Naming, PadFile, Powering, Reading, Say, SkipReason, StopKind, StopStage, TapsStop,
+    Touch, TreeReading, Turning, UnclearKind, VideoSkip, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -54,6 +54,8 @@ pub struct Skips {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permit_why: Option<crate::control::PermitWhy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_why: Option<crate::control::RowWhy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ac_skip: Option<SkipReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taps_stop: Option<TapsStop>,
@@ -63,10 +65,33 @@ pub struct Skips {
     pub front_unclear: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_home: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_by: Option<crate::control::Break>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_why: Option<crate::control::RepeatWhy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_again: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_again: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_gone: Option<crate::control::PadGone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_file: Option<crate::control::PadFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::control::LaunchTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<crate::control::MapTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure: Option<crate::control::UnsureTrace>,
 }
 
 #[derive(Clone, Default)]
-pub struct Calls(Arc<Mutex<Vec<Done>>>, Observer, Arc<Mutex<Skips>>);
+pub struct Calls(
+    Arc<Mutex<Vec<Done>>>,
+    Observer,
+    Arc<Mutex<Skips>>,
+    #[cfg(test)] Arc<Mutex<Vec<&'static str>>>,
+);
 
 impl Calls {
     /// Learns from the same calls how long an app takes.
@@ -82,6 +107,8 @@ impl Calls {
     pub fn clear(&self) {
         self.list().clear();
         *self.skips() = Skips::default();
+        #[cfg(test)]
+        self.3.lock().unwrap().clear();
     }
 
     pub(crate) fn skips(&self) -> MutexGuard<'_, Skips> {
@@ -105,8 +132,21 @@ impl Calls {
         calls.collect()
     }
 
+    /// How many calls of this kind began, including the one that still runs.
+    #[cfg(test)]
+    pub(crate) fn begun(&self, call: &'static str) -> usize {
+        self.3
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| **c == call)
+            .count()
+    }
+
     /// Also counts a call that is dropped halfway.
     fn begin(&self, call: &'static str) -> Running {
+        #[cfg(test)]
+        self.3.lock().unwrap().push(call);
         Running {
             calls: self.clone(),
             call,
@@ -389,10 +429,8 @@ impl<D: Device> Device for Measured<D> {
         let mut skips = self.calls.skips();
         match skip {
             CalculatorSkip::Frame(reason) => {
-                if skips.layout_skip.is_none() {
-                    skips.layout_skip = Some(SkipReason::Frame);
-                    skips.video_skip = Some(reason);
-                }
+                skips.layout_skip.get_or_insert(SkipReason::Frame);
+                skips.video_skip.get_or_insert(reason);
             }
             CalculatorSkip::Layout(reason) => {
                 skips.layout_skip.get_or_insert(reason);
@@ -406,6 +444,9 @@ impl<D: Device> Device for Measured<D> {
                     skips.display_why = Some(why);
                 }
             }
+            CalculatorSkip::Row(why) => {
+                skips.row_why.get_or_insert(why);
+            }
             CalculatorSkip::Permit(why) => {
                 if skips.taps_stop.is_none() {
                     skips.taps_stop = Some(TapsStop::Permit);
@@ -417,6 +458,29 @@ impl<D: Device> Device for Measured<D> {
             }
             CalculatorSkip::Taps(stage) => {
                 skips.taps_stop.get_or_insert(stage);
+            }
+            CalculatorSkip::Again(why, again) => {
+                skips.broken_by = skips.broken_by.or(why);
+                skips.read_again.get_or_insert(again);
+            }
+            CalculatorSkip::ResultAgain(why, again) => {
+                skips.broken_by = skips.broken_by.or(why);
+                skips.result_again = Some(again);
+            }
+            CalculatorSkip::Repeat(why) => {
+                skips.repeat_why.get_or_insert(why);
+            }
+            CalculatorSkip::Pad(why, file) => {
+                // What ended the file matters more than what came before.
+                let was_kept = skips.pad_file == Some(PadFile::Kept);
+                if skips.pad_gone.is_none() || was_kept && file != PadFile::Kept {
+                    (skips.pad_gone, skips.pad_file) = (Some(why), Some(file));
+                }
+            }
+            CalculatorSkip::Launch(trace) => skips.launch = Some(trace),
+            CalculatorSkip::Map(trace) => skips.map.get_or_insert_default().add(trace),
+            CalculatorSkip::Unsure(trace) => {
+                skips.unsure.get_or_insert(trace);
             }
         };
     }
@@ -443,6 +507,10 @@ impl<D: Device> Device for Measured<D> {
 
     fn needs_tap_frame(&self) -> bool {
         self.inner.needs_tap_frame()
+    }
+
+    fn key_asked(&self) -> Option<(tokio::time::Instant, crate::control::KeyBy)> {
+        self.inner.key_asked()
     }
 
     fn request_tap_frame(&mut self, until: tokio::time::Instant) {

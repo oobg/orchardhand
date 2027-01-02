@@ -3,20 +3,15 @@
 use super::*;
 use crate::{
     cli::times::LayoutFile,
-    control::{Batch, FrontRevision, PermitWhy, Step},
+    control::{Batch, FrontRevision, HomeWait, PadFile, PadKept, PermitWhy, Step},
     elements::{self, CALCULATOR},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub(super) enum FrameWait<'a> {
-    Launch {
-        deadline: Instant,
-    },
-    Clear {
-        toolbar: Option<&'a snapshot::Toolbar>,
-        successor_until: Option<Instant>,
-    },
+pub(super) struct FrameWait<'a> {
+    pub toolbar: Option<&'a snapshot::Toolbar>,
+    pub successor_until: Option<Instant>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -172,6 +167,21 @@ impl Layout {
     }
 }
 
+/// A complete pad that was read, without any proof of its pixels yet.
+pub(super) struct Pad {
+    layout: Layout,
+    app_mark: u64,
+}
+
+impl Pad {
+    pub(super) fn read(tree: &Tree) -> Option<Box<Self>> {
+        Some(Box::new(Self {
+            layout: Layout::read(tree)?,
+            app_mark: tree.app_mark(),
+        }))
+    }
+}
+
 struct Verified {
     layout: Layout,
     version: String,
@@ -192,16 +202,15 @@ pub(super) struct Cache {
     file: Option<LayoutFile>,
     scope: Option<u64>,
     known: Option<Box<Verified>>,
-    // A newly learned layout is provisional through its first actual down.
-    pub(super) learning: Option<seen::Opening>,
     version: Option<String>,
     listing: Option<Instant>,
     sequence: bool,
     hit: bool,
     recheck: Option<Recheck>,
     pub(super) changed_result: bool,
-    tried_disk: bool,
     restore: bool,
+    /// Not told yet.
+    gone: Option<(PadGone, PadFile)>,
 }
 
 fn calculator_version(apps: &[App]) -> Option<&str> {
@@ -236,7 +245,7 @@ impl Cache {
 
     pub(super) fn check_pad(&mut self, tree: &Tree) -> bool {
         if self.known.is_some() && !self.matches_pad(tree) {
-            self.invalidate();
+            self.invalidate(PadGone::Keys);
             return false;
         }
         true
@@ -246,7 +255,7 @@ impl Cache {
         if let Some(old) = &self.known
             && calculator_version(apps) != Some(old.version.as_str())
         {
-            self.invalidate();
+            self.invalidate(PadGone::Version);
         }
     }
 
@@ -257,7 +266,7 @@ impl Cache {
             if old.layout.agrees(tree) && frame.geometry == old.frame.geometry {
                 old.frame = frame;
             } else {
-                self.invalidate();
+                self.invalidate(PadGone::Keys);
             }
         }
     }
@@ -283,7 +292,7 @@ impl Cache {
         self.hit = false;
         self.recheck = None;
         if blocked.iter().any(|id| id.eq_ignore_ascii_case(CALCULATOR)) {
-            self.invalidate();
+            self.invalidate(PadGone::KeptOut);
             self.file = None;
         } else if let Some(batch) = sequence {
             // Only Calculator sequences can validate or discard its saved pad.
@@ -298,22 +307,37 @@ impl Cache {
         }
     }
 
-    pub(super) fn invalidate(&mut self) {
-        if let Some(file) = &self.file {
+    pub(super) fn invalidate(&mut self, why: PadGone) {
+        let was_there = self.file.as_ref().is_some_and(|file| {
+            let was_there = file.exists();
             file.discard();
+            was_there
+        });
+        if was_there {
+            self.note_gone(why, PadFile::Deleted);
         }
-        self.forget();
+        self.forget(why);
     }
 
-    fn forget(&mut self) {
+    /// The file stays. Every launch compares it with the screen anyway.
+    pub(super) fn forget(&mut self, why: PadGone) {
+        if self.known.is_some() {
+            self.note_gone(why, PadFile::Kept);
+        }
         self.known = None;
         self.hit = false;
+    }
+
+    fn note_gone(&mut self, why: PadGone, file: PadFile) {
+        let was_kept = matches!(self.gone, Some((_, PadFile::Kept)));
+        if self.gone.is_none() || was_kept && file != PadFile::Kept {
+            self.gone = Some((why, file));
+        }
     }
 
     pub(super) fn before_launch(&mut self, rev: Option<&FrontRevision>, origin: &Front) {
         self.restore = self.sequence
             && self.file.is_some()
-            && !self.tried_disk
             && origin == &Front::Home
             && rev.is_some_and(|r| {
                 r.screen.is_some()
@@ -321,14 +345,29 @@ impl Cache {
                     && !r.provisional
                     && r.last.as_deref() == Some(origin)
             });
-        self.tried_disk = true;
-        // Only the expected journey from Calculator to Home can
-        // separate uses. No file I/O between permission and dispatch.
+        // Only the expected journey from Calculator to Home can separate uses
+        // of what this process knows. The file is checked like that of any
+        // other run. No file I/O between permission and dispatch.
         if let Some(old) = &mut self.known
             && (origin != &Front::Home || old.history.opening(rev, &Expect::Home) != Ok(false))
         {
             self.known = None;
         }
+    }
+
+    /// A pad is there that a launch from a settled Home could use again.
+    fn needs_origin(&self) -> bool {
+        self.known.is_some() || self.saved_pad()
+    }
+
+    pub(super) fn saved_pad(&self) -> bool {
+        let saved = self.file.as_ref().and_then(LayoutFile::load::<Saved>);
+        matches!(saved, Some(Saved::Pad(_)))
+    }
+
+    /// Whether the row may come from a saved pad, and not from a reading.
+    pub(super) fn may_reuse(&self) -> bool {
+        self.known.is_some() || self.restore && self.saved_pad()
     }
 
     pub(super) fn checking_version(&self) -> bool {
@@ -341,21 +380,34 @@ impl Cache {
 
     // A native stream can keep the same pixels after a resize. Only an
     // untried launch from Home can keep a reported pad, whose bounds are
-    // independently checked. A failed AC permit always costs a new scan.
+    // independently checked. An AC that got no picture costs a new scan.
     pub(super) fn timeout(&mut self, stopped_at_home: bool) {
-        self.forget();
-        if let Some(file) = &self.file
-            && !file.update(|saved| match saved {
-                Saved::Pad(layout) if !stopped_at_home || !layout.reported => Some(Saved::Bounds {
+        let why = match stopped_at_home {
+            true => PadGone::Home,
+            false => PadGone::ClearTimeout,
+        };
+        self.forget(why);
+        let Some(file) = &self.file else {
+            return;
+        };
+        let mut left = None;
+        if !file.update(|saved| match saved {
+            Saved::Pad(layout) if !stopped_at_home || !layout.reported => {
+                left = Some(PadFile::SizeOnly);
+                Some(Saved::Bounds {
                     width: layout.width,
                     height: layout.height,
                     orientation: layout.orientation,
-                }),
-                _ => None,
-            })
-        {
+                })
+            }
+            _ => None,
+        }) {
             // A busy or unreadable record must not retain usable points.
+            left = file.exists().then_some(PadFile::Deleted);
             file.discard();
+        }
+        if let Some(left) = left {
+            self.note_gone(why, left);
         }
     }
 
@@ -365,14 +417,13 @@ impl Cache {
         launched: bool,
         stopped_at_home: bool,
     ) -> Result<(), SkipReason> {
-        if stopped_at_home && !self.hit && self.learning.is_none() && self.file.is_some() {
+        if stopped_at_home && !self.hit && self.file.is_some() {
             self.timeout(stopped_at_home);
             return Ok(());
         }
-        self.learning = None;
         let hit = std::mem::take(&mut self.hit);
         if !ok {
-            self.invalidate();
+            self.invalidate(PadGone::Unfinished);
         } else if !hit && let Some(file) = &self.file {
             if let Some(new) = &self.known {
                 if !file.save(&new.layout) {
@@ -393,18 +444,32 @@ impl<C: Connect> Worker<C> {
     // A direct Home answer can beat the first reconciled heartbeat.
     // Establish the origin before launch, never retroactively from an app
     // notification. A change while waiting spends this attempt.
-    pub(super) async fn await_layout_origin(&mut self) -> Result<(), Reason> {
+    pub(super) async fn await_layout_origin(&mut self, answer: Duration) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
         if !cache.enabled() || !self.reader.managed {
             return Ok(());
         }
+        // Only a pad from an earlier run needs to know where it started.
+        // A reading of the screen is checked again before the first tap.
+        if self.cold.is_some() && !cache.needs_origin() {
+            self.waited_at_home(None, HomeWait::NotNeeded);
+            return Ok(());
+        }
         let Some(start) = self.device.as_ref().and_then(Device::front_revision) else {
+            self.waited_at_home(None, HomeWait::NoListener);
             return Ok(());
         };
         if start.screen.is_some() && !start.provisional && start.last.is_some()
             || start.unclear
             || start.last.as_deref().is_some_and(|f| f != &Front::Home)
         {
+            return Ok(());
+        }
+        // The listener asks the same question before it settles. Where one
+        // took longer than this may wait, it never settles in time. Then the
+        // pad is looked for without it, and the app is asked for after that.
+        if self.cold.is_some() && answer > APP_KNOWN {
+            self.waited_at_home(None, HomeWait::TooSlow);
             return Ok(());
         }
         // A cold scan needs the launch history just as much as a disk hit.
@@ -415,6 +480,8 @@ impl<C: Connect> Worker<C> {
         let until = self
             .deadline
             .min(Instant::now() + APP_KNOWN.min(self.limits.settle));
+        let began = Instant::now();
+        let mut how = HomeWait::NoList;
         while Instant::now() < until {
             self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                 .await?;
@@ -432,10 +499,34 @@ impl<C: Connect> Worker<C> {
             }
             if !rev.provisional && rev.screen.is_some() && rev.last.as_deref() == Some(&Front::Home)
             {
+                how = HomeWait::Settled;
                 break;
             }
+            if rev.last.is_some() {
+                how = HomeWait::Changed;
+            }
         }
+        self.waited_at_home(Some(began), how);
         Ok(())
+    }
+
+    fn compared_pad(&mut self, is_same: bool) {
+        self.launch_trace().pad_match = Some(is_same);
+    }
+
+    /// Before the answer of a command goes out.
+    pub(super) fn tell_pad(&mut self) {
+        if let Some((why, file)) = self.reader.state.layouts.gone.take() {
+            self.skip(CalculatorSkip::Pad(why, file));
+        }
+    }
+
+    fn waited_at_home(&mut self, began: Option<Instant>, how: HomeWait) {
+        if let Some(cold) = &mut self.cold {
+            let ms = began.map_or(0, |at| at.elapsed().as_millis());
+            cold.trace.home_ms = u32::try_from(ms).ok();
+            cold.trace.home = Some(how);
+        }
     }
 
     // Ask for the current build during the animation. A slow listing stays
@@ -471,74 +562,57 @@ impl<C: Connect> Worker<C> {
         calculator_version(&apps).map(str::to_owned)
     }
 
-    pub(super) async fn learn_layout(
-        &mut self,
-        tree: &Tree,
-        mut opening: seen::Opening,
-    ) -> Result<(), Reason> {
-        let frame = opening.frame;
-        let video = Some((opening.scene, opening.stream.clone()));
-        // A cold app list may finish during AX. Never wait for it or use a
-        // previous launch's answer to authorize this one.
-        let version = match self.reader.state.layouts.version.take() {
-            Some(v) => Some(v),
-            None => self.layout_version().await,
+    /// Keep the pad for the next launch. The screen has not moved since
+    /// before it was read, and these pixels held still for as long as the
+    /// last questions took. Failing only costs the next launch a reading.
+    pub(super) async fn learn_pad(&mut self, frame: seen::FrameMark) -> PadKept {
+        let Some(pad) = self.cold.as_mut().and_then(|cold| cold.pad.take()) else {
+            self.skip(CalculatorSkip::Layout(SkipReason::Keypad));
+            return PadKept::Keys;
         };
-        if !self.same_video(None, &video) {
-            return Err(Reason::ScreenMoved);
-        }
         let Some(view) = self
             .monitored()
-            .filter(|v| Some(v) == self.prepared_view.as_ref())
+            .filter(|view| Some(view) == self.prepared_view.as_ref())
         else {
             self.skip(CalculatorSkip::Layout(SkipReason::Monitor));
-            return Ok(());
+            return PadKept::NoListener;
         };
-        if tree.front.as_ref() != Some(&view.front) {
-            self.skip(CalculatorSkip::Frame(VideoSkip::Mismatch));
-            return Err(Reason::ScreenMoved);
-        }
-        // A fully settled picture can precede a slow AX scan just as it
-        // can precede the end of the launch window. Only the exact picture
-        // already confirmed before AX may cross that boundary.
-        if Instant::now() >= opening.settle_by
-            && let Some(came) = opening.confirmed
-        {
-            opening.retained = Some(came);
-            self.verify_launch = true;
-        }
-        self.await_launch_picture(&opening).await?;
+        // This never waits for the listing, so the checks stay as new.
+        let version = match self.reader.state.layouts.version.take() {
+            Some(version) => Some(version),
+            None => self.layout_version().await,
+        };
         let Some(version) = version else {
             self.skip(CalculatorSkip::Layout(SkipReason::Version));
-            return Ok(());
+            return PadKept::NoVersion;
         };
-        let Some(mut layout) = Layout::read(tree) else {
-            self.skip(CalculatorSkip::Layout(SkipReason::Keypad));
-            return Ok(());
-        };
+        let Pad {
+            mut layout,
+            app_mark,
+        } = *pad;
         layout.reported = self
             .device
             .as_ref()
             .and_then(Device::input_surface)
             .is_some();
-        let Some(pixels) = self.keypad_digest(layout.keypad_y / layout.height, frame) else {
+        let from = layout.keypad_y / layout.height;
+        let now = self.picture_now();
+        let Some(pixels) = now.and_then(|now| seen::pad_digest(now, from, frame)) else {
             self.skip(CalculatorSkip::Layout(SkipReason::Pixels));
-            return Err(Reason::ScreenMoved);
+            return PadKept::Redrawn;
         };
         layout.check = layout.checksum(&version, frame, pixels);
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let history = batch::TapEvents::before_launch(rev.as_ref(), Some(view.front));
-        self.verify_launch |= !layout.reported;
-        self.reader.state.layouts.learning = Some(opening);
         self.reader.state.layouts.known = Some(Box::new(Verified {
             surface: layout.reported,
             layout,
             version,
             frame,
-            app_mark: tree.app_mark(),
+            app_mark,
             history,
         }));
-        Ok(())
+        PadKept::Yes
     }
 
     // An iPhone app notification invalidates the process baseline. Start
@@ -596,6 +670,118 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    /// The pad from an earlier run, for a launch without a settled Home. As
+    /// with a reading, this only counts while the screen stands still. Here
+    /// not a single pixel may change either, and everything is checked again
+    /// after permission. `None` costs nothing but a reading.
+    pub(super) async fn saved_row(
+        &mut self,
+        steps: &[Step],
+        expect: &Expect,
+    ) -> Result<Option<(batch::Ground, Vec<Point>)>, Reason> {
+        let cache = &mut self.reader.state.layouts;
+        cache.forget(PadGone::File);
+        let Some(Saved::Pad(layout)) = cache.file.as_ref().and_then(LayoutFile::load::<Saved>)
+        else {
+            return Ok(None);
+        };
+        if !self.reader.managed
+            || self.reached.is_some()
+            || self.protected_seen
+            || self.screen_blocked()
+            || self.switcher.is_some()
+            || self.armed_at.is_none()
+            || layout.bundle_id != CALCULATOR
+            || layout.orientation != Orientation::Portrait
+            || layout.width <= 0.
+            || layout.height <= layout.width
+        {
+            return Ok(None);
+        }
+        let Some(points) = layout.select(steps) else {
+            return Ok(None);
+        };
+        let Some(version) = self.layout_version().await else {
+            self.skip(CalculatorSkip::Layout(SkipReason::Version));
+            return Ok(None);
+        };
+        self.reader.state.layouts.version = Some(version.clone());
+        self.watch_launch();
+        let from = layout.keypad_y / layout.height;
+        let found = self.picture_now().and_then(|now| {
+            let frame = seen::mark(now.clone())?;
+            let pixels = seen::pad_digest(now, from, frame)?;
+            let is_same = layout.check == layout.checksum(&version, frame, pixels);
+            self.compared_pad(is_same);
+            is_same.then_some(frame)
+        });
+        let surface = self.device.as_ref().and_then(Device::input_surface);
+        let fits = match &surface {
+            Some((front, screen)) => {
+                self.judge(front.clone(), expect)?;
+                *screen == layout.screen()
+            }
+            None => !layout.reported,
+        };
+        let Some(frame) = found.filter(|_| fits) else {
+            self.skip(CalculatorSkip::Layout(match fits {
+                true => SkipReason::Pixels,
+                false => SkipReason::Bounds,
+            }));
+            return Ok(None);
+        };
+        self.may_show()?;
+        self.allowed(&expected_front(expect))?;
+        self.go_on()?;
+        // An answer from after the launch, and the listener that goes by it.
+        let mut events = self.opened.clone().ok_or(Reason::Interrupted)?;
+        Box::pin(self.answer_launch(&mut events, expect)).await?;
+        self.listener_catches_up(expect).await?;
+        let rev = self.device.as_ref().and_then(Device::front_revision);
+        events.opening(rev.as_ref(), expect)?;
+        if self.prepared_view.is_none() || !self.goes_by(frame) {
+            self.skip(CalculatorSkip::Layout(SkipReason::Monitor));
+            return Ok(None);
+        }
+        // Whatever made the listener doubtful came before this launch. The
+        // direct answer from after it names the same app as the listener.
+        self.reader.verify_front = false;
+        self.prepare(Input::Touch).await?;
+        // The direction is asked for after permission, and has to be this.
+        self.pin_direction(Some(layout.orientation))?;
+        self.stay_in(expect);
+        let name = if layout.korean {
+            "계산기"
+        } else {
+            "Calculator"
+        };
+        let root = RawTree {
+            app_name: Some(name.into()),
+            ..Default::default()
+        };
+        let app_mark = root.app_mark();
+        let cache = &mut self.reader.state.layouts;
+        cache.known = Some(Box::new(Verified {
+            surface: surface.is_some(),
+            layout,
+            version,
+            app_mark,
+            frame,
+            history: batch::TapEvents::before_launch(rev.as_ref(), Some(expected_front(expect))),
+        }));
+        cache.hit = true;
+        self.verify_launch = true;
+        self.pending_tap = Some(events);
+        self.opened = None;
+        let now = Instant::now();
+        let ground = batch::Ground {
+            read: now,
+            known: now,
+            app_mark,
+        };
+        Ok(Some((ground, points)))
+    }
+
     pub(super) async fn try_layout(
         &mut self,
         steps: &[Step],
@@ -643,7 +829,7 @@ impl<C: Connect> Worker<C> {
         if self.reader.state.layouts.known.is_some() && self.monitored().is_none() {
             self.skip(CalculatorSkip::Layout(SkipReason::Bounds));
             let cache = &mut self.reader.state.layouts;
-            cache.invalidate();
+            cache.invalidate(PadGone::Monitor);
             cache.recheck = Some(Recheck::Stop);
             return Ok(None);
         }
@@ -702,6 +888,7 @@ impl<C: Connect> Worker<C> {
                     self.skip(CalculatorSkip::Frame(reason));
                     return Ok(None);
                 } else {
+                    self.compared_pad(false);
                     SkipReason::Pixels
                 };
                 self.skip(CalculatorSkip::Layout(why));
@@ -724,11 +911,18 @@ impl<C: Connect> Worker<C> {
             || self.reader.verify_front
             || self.switcher.is_some()
         {
-            cache.invalidate();
+            let why = if cache.version.as_ref() != Some(&old.version) {
+                PadGone::Version
+            } else if candidate.as_ref() != Some(&old.layout) {
+                PadGone::File
+            } else {
+                PadGone::Monitor
+            };
+            cache.invalidate(why);
             return Ok(None);
         }
         let Some(points) = candidate.and_then(|layout| layout.select(steps)) else {
-            cache.invalidate();
+            cache.invalidate(PadGone::Keys);
             return Ok(None);
         };
         if !self.reader.managed
@@ -745,9 +939,12 @@ impl<C: Connect> Worker<C> {
         let mut events = self.opened.clone().ok_or(Reason::Interrupted)?;
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let Some(rev) = rev.filter(|rev| events.saw_arrival(rev, expect)) else {
-            self.reader.state.layouts.invalidate();
+            self.reader.state.layouts.invalidate(PadGone::News);
             return Ok(None);
         };
+        if let Some(frame) = frame {
+            self.compared_pad(frame == old.frame);
+        }
         let view = self.monitored();
         let current = self.device.as_ref().and_then(Device::input_surface);
         if let Some((front, _)) = &current {
@@ -761,15 +958,14 @@ impl<C: Connect> Worker<C> {
                 .as_ref()
                 .is_some_and(|(_, screen)| *screen != old.layout.screen());
         if contradiction || (old.surface && current.is_none()) || frame != Some(old.frame) {
-            self.skip(CalculatorSkip::Layout(
-                if contradiction || old.surface && current.is_none() {
-                    SkipReason::Bounds
-                } else {
-                    SkipReason::Pixels
-                },
-            ));
+            let (skip, why) = if contradiction || old.surface && current.is_none() {
+                (SkipReason::Bounds, PadGone::Bounds)
+            } else {
+                (SkipReason::Pixels, PadGone::Pixels)
+            };
+            self.skip(CalculatorSkip::Layout(skip));
             let cache = &mut self.reader.state.layouts;
-            cache.invalidate();
+            cache.invalidate(why);
             if view.is_none() || (contradiction && frame == Some(old.frame)) {
                 cache.recheck = Some(Recheck::Stop);
             } else if current.is_none() {
@@ -784,7 +980,7 @@ impl<C: Connect> Worker<C> {
                 .news()
                 .is_none_or(|h| !is_expected(&h.front, expect) || h.asked <= h.since)
         {
-            self.reader.state.layouts.invalidate();
+            self.reader.state.layouts.invalidate(PadGone::News);
             return Ok(None);
         }
         if self.prepared_view.is_none() {
@@ -831,7 +1027,11 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Frame(
                 latest.err().unwrap_or(VideoSkip::Mismatch),
             ));
-            self.reader.state.layouts.invalidate();
+            let why = match latest {
+                Ok(_) => PadGone::Pixels,
+                Err(_) => PadGone::Picture,
+            };
+            self.reader.state.layouts.invalidate(why);
             return Ok(None);
         }
         let rev = self.device.as_ref().and_then(Device::front_revision);
@@ -867,171 +1067,27 @@ impl<C: Connect> Worker<C> {
     }
 
     pub(super) async fn verify_launch_permit(&mut self, expect: &Expect) -> Result<(), Reason> {
-        let cache = &self.reader.state.layouts;
-        let opening = cache.learning.clone();
-        if opening.is_some() && cache.known.is_none() {
-            return Err(Reason::Interrupted);
+        if self.cold.is_some() {
+            let limit = self.launch_limit();
+            let checks = Box::pin(self.verify_cold(expect));
+            return match tokio::time::timeout_at(limit, checks).await {
+                Ok(checked) => checked,
+                Err(_) => Err(Reason::TooSlow),
+            };
         }
-        // A stale output may acquire a marker during the first query.
-        // Budget both from launch. Ordinary AX, including a fully retained
-        // fallback with no decoder wait, keeps its own foreground timeout.
-        if let Some(opening) = &opening
-            && opening.retained.is_none()
-            && (self
-                .device
-                .as_ref()
-                .and_then(Device::launch_frame_start)
-                .is_some()
-                || self.layout_frame(None) != Ok(opening.frame))
+        if self.again.is_some() {
+            return self.verify_again(expect).await;
+        }
+        // A late listener or missing video cannot rule out a silent
+        // half-turn during permission. Keep the AX direction pinned.
+        if self.reader.managed
+            || matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad))
         {
-            self.confirm_launch(expect, opening.settle_by).await?;
-        } else {
-            // A late listener or missing video cannot rule out a silent
-            // half-turn during permission. Keep the AX direction pinned.
-            if self.reader.managed
-                || matches!(self.reader.state.layouts.recheck, Some(Recheck::FreshPad))
-            {
-                let way = self.orientation_now().await;
-                self.pin_direction(way)?;
-            }
-            self.ask_for(expect).await?;
-        }
-        if let Some(opening) = opening
-            && self.await_launch_picture(&opening).await?
-        {
-            self.confirm_launch(expect, opening.settle_by).await?;
-        }
-        Ok(())
-    }
-
-    async fn confirm_launch(&mut self, expect: &Expect, settle_by: Instant) -> Result<(), Reason> {
-        let deadline = self.deadline.min(settle_by);
-        if Instant::now() >= deadline {
-            return Err(Reason::ScreenMoved);
-        }
-        tokio::time::timeout_at(deadline, async {
             let way = self.orientation_now().await;
             self.pin_direction(way)?;
-            self.ask_for_until(expect, deadline).await
-        })
-        .await
-        .map_err(|_| Reason::ScreenMoved)??;
-        if Instant::now() >= deadline {
-            return Err(Reason::ScreenMoved);
         }
+        self.ask_for(expect).await?;
         Ok(())
-    }
-
-    // Reconciliation can outlast the freshness of the last decoded picture.
-    // A fragmented unit can also hide the decoder until its last packet.
-    // Only finish a specific, already arriving picture on the same chain.
-    async fn await_launch_picture(&mut self, opening: &seen::Opening) -> Result<bool, Reason> {
-        use crate::control::TapFrame;
-        let frame = opening.frame;
-        let video = &Some((opening.scene, opening.stream.clone()));
-        if let Some(came) = opening.retained {
-            // The ordinary AX path already checks direction and foreground
-            // after permission. The retained picture can only veto it.
-            // No decoder wait or newer picture is allowed on this path.
-            self.check_prepared_view()?;
-            self.check_retained(frame, came)?;
-            if !self.same_video(None, video) {
-                return Err(Reason::ScreenMoved);
-            }
-            return Ok(false);
-        }
-        let deadline = self.deadline.min(opening.settle_by);
-        let mut until = deadline.min(Instant::now() + seen::PAD_QUIET);
-        let mut draining = None;
-        let mut waited = false;
-        loop {
-            self.check_prepared_view()?;
-            if !self.same_video(None, video) {
-                return Err(Reason::ScreenMoved);
-            }
-            if waited && Instant::now() >= deadline {
-                return Err(Reason::ScreenMoved);
-            }
-            if let Some((start, _)) = draining {
-                let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
-                if device.launch_frame_start() != Some(start)
-                    || !device.stationary_frame(start)
-                    || Instant::now() >= until
-                {
-                    return Err(Reason::ScreenMoved);
-                }
-            }
-            let reason = match self.calculator_layout_frame(None) {
-                Ok(now) if now == frame => {
-                    if let Some((start, _)) = draining
-                        && self.completed_result() != Some((frame, start))
-                    {
-                        return Err(Reason::ScreenMoved);
-                    }
-                    if Instant::now() >= deadline
-                        && (waited
-                            || self
-                                .device
-                                .as_ref()
-                                .and_then(Device::launch_frame_start)
-                                .is_some())
-                    {
-                        return Err(Reason::ScreenMoved);
-                    }
-                    return Ok(waited);
-                }
-                Ok(_) => VideoSkip::Mismatch,
-                Err(reason) => reason,
-            };
-            let device = self.device.as_ref().ok_or(Reason::ScreenMoved)?;
-            if reason == VideoSkip::StaleAge
-                && Instant::now() < until
-                && let picture @ TapFrame::Current { came, .. } = device.tap_frame()
-            {
-                if seen::mark(picture) != Some(frame) {
-                    return Err(Reason::ScreenMoved);
-                }
-                // Only advancing output behind one already SR-covered
-                // marker buys more time. Neither a new packet, an open
-                // fragment nor a heartbeat can renew this deadline.
-                if let Some(start) = device.launch_frame_start()
-                    && came < start
-                    && start.elapsed() >= seen::PAD_QUIET
-                    && device.stationary_frame(start)
-                {
-                    if let Some((_, previous)) = draining {
-                        if came < previous {
-                            return Err(Reason::ScreenMoved);
-                        }
-                        if came > previous {
-                            until = deadline.min(Instant::now() + seen::PAD_QUIET);
-                        }
-                    }
-                    draining = Some((start, came));
-                }
-                waited = true;
-                self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
-                    .await?;
-                continue;
-            }
-            if draining.is_none()
-                && matches!(
-                    reason,
-                    VideoSkip::StaleAge | VideoSkip::NoKeyframe | VideoSkip::Decoding
-                )
-                && let Some(start) = device.launch_frame_start()
-                && start < until
-                && start <= Instant::now()
-                && self
-                    .finish_marked_frame(frame, video, start, FrameWait::Launch { deadline })
-                    .await?
-                    .is_some()
-            {
-                return Ok(true);
-            }
-            self.skip(CalculatorSkip::Frame(reason));
-            return Err(Reason::ScreenMoved);
-        }
     }
 
     // The decoder may first resume with its previous output. Check that
@@ -1045,14 +1101,11 @@ impl<C: Connect> Worker<C> {
         wait: FrameWait<'_>,
     ) -> Result<Option<Instant>, Reason> {
         use crate::control::TapFrame;
-        let (deadline, toolbar, mut clear_until) = match wait {
-            FrameWait::Launch { deadline } => (deadline, None, None),
-            FrameWait::Clear {
-                toolbar,
-                successor_until,
-            } => (self.deadline, toolbar, successor_until),
-        };
-        let until = deadline.min(start + seen::PAD_QUIET);
+        let FrameWait {
+            toolbar,
+            successor_until: mut clear_until,
+        } = wait;
+        let until = self.deadline.min(start + seen::PAD_QUIET);
         while Instant::now() < until {
             self.check_prepared_view()?;
             if !self.same_video(None, video) {
@@ -1110,7 +1163,7 @@ impl<C: Connect> Worker<C> {
         if let Some((front, screen)) = surface {
             self.judge(front, expect)?;
             if screen != contact.screen {
-                self.reader.state.layouts.invalidate();
+                self.reader.state.layouts.invalidate(PadGone::Bounds);
                 self.recheck_direction(expect).await?;
                 return Err(Reason::ScreenMoved);
             }
@@ -1167,7 +1220,13 @@ impl<C: Connect> Worker<C> {
         let mut why = PermitWhy::Dispatch;
         self.keypad_permit(expect, before, &mut why)
             .await
-            .inspect_err(|_| self.skip(CalculatorSkip::Permit(why)))
+            .inspect_err(|reason| {
+                self.skip(CalculatorSkip::Permit(why));
+                if why == PermitWhy::IncompleteFrame && *reason == Reason::ScreenMoved {
+                    // A control above the keys is not what it was.
+                    self.skip(CalculatorSkip::Repeat(crate::control::RepeatWhy::Bounds));
+                }
+            })
     }
 
     async fn keypad_permit(
@@ -1241,6 +1300,13 @@ impl<C: Connect> Worker<C> {
                     && let Some(contact) = &mut self.keypad_contact
                 {
                     contact.timed_out = true;
+                    // Only the picture is missing, and not a pixel differs.
+                    // With live bounds the same reading is selected anew.
+                    if stationary.is_none() && !live {
+                        use crate::control::RepeatWhy;
+                        self.repeat_why.get_or_insert(RepeatWhy::Unproven);
+                        self.skip(CalculatorSkip::Repeat(RepeatWhy::Unproven));
+                    }
                 }
                 return Err(Reason::Interrupted);
             }
@@ -1330,7 +1396,8 @@ impl<C: Connect> Worker<C> {
                 }
                 *why = PermitWhy::IncompleteFrame;
                 if self.result_frame() != Some(frame) && !self.pending_clear_frame(frame) {
-                    return Err(Reason::Interrupted);
+                    let button = self.button.take().ok_or(Reason::Interrupted)?;
+                    return Err(self.not_finished(&button));
                 }
                 self.hold(NOTICE.min(until.saturating_duration_since(Instant::now())))
                     .await?;
@@ -1363,33 +1430,9 @@ impl<C: Connect> Worker<C> {
             })
     }
 
-    pub(super) fn check_retained(
-        &mut self,
-        frame: seen::FrameMark,
-        came: Instant,
-    ) -> Result<(), Reason> {
-        if self.completed_result() != Some((frame, came))
-            || self.device.as_ref().and_then(Device::launch_frame_start) != Some(came)
-        {
-            return Err(Reason::ScreenMoved);
-        }
-        Ok(())
-    }
-
     fn check_layout_surface(&mut self) -> Result<(), Reason> {
         let cache = &self.reader.state.layouts;
-        if let Some(opening) = &cache.learning {
-            let frame = cache.known.as_ref().ok_or(Reason::Interrupted)?.frame;
-            let video = Some((opening.scene, opening.stream.clone()));
-            if let Some(came) = opening.retained {
-                self.check_retained(frame, came)?;
-            }
-            if !self.same_video(None, &video) || self.calculator_frame() != Some(frame) {
-                return Err(Reason::ScreenMoved);
-            }
-        }
-        let cache = &self.reader.state.layouts;
-        let expected = if cache.hit || cache.learning.is_some() {
+        let expected = if cache.hit {
             let old = cache.known.as_ref().ok_or(Reason::Interrupted)?;
             Some((old.layout.screen(), old.surface))
         } else {

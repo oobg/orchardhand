@@ -752,7 +752,7 @@ impl<A: Ask> Session<'_, A> {
                     // or web process known only by name and PID.
                     self.log.overlay();
                 } else if pending {
-                    self.log.gap();
+                    self.log.unnamed();
                 } else {
                     self.log.changed(true);
                 }
@@ -762,8 +762,14 @@ impl<A: Ask> Session<'_, A> {
                 {
                     self.ask.emoji_keyboard(KeyboardOrder::next(), update);
                 }
+                // The app that was left and the system's own surfaces still
+                // have news after the last arrival. A newer list that names
+                // only the arrived app answers for those too.
+                let kept = self.arrival.take().filter(|app| change.spares(app));
                 self.moving();
-                if change.in_front() {
+                if kept.is_some() {
+                    self.arrival = kept;
+                } else if change.in_front() {
                     self.arrival = change.app.front().filter(|f| matches!(f, Front::App(_)));
                 }
                 let Some(shown) = &mut self.shown else {
@@ -775,7 +781,7 @@ impl<A: Ask> Session<'_, A> {
             None => {
                 self.moving();
                 if self.shown.is_none() {
-                    self.log.gap();
+                    self.log.unnamed();
                 } else {
                     self.log.changed(true);
                 }
@@ -831,6 +837,18 @@ struct Change {
 impl Change {
     fn in_front(&self) -> bool {
         self.state == IN_FRONT
+    }
+
+    /// Whether this cannot have moved `arrived` out of the foreground. Without
+    /// an identity nobody knows.
+    fn spares(&self, arrived: &Front) -> bool {
+        match self.app.front() {
+            Some(Front::App(id)) if self.in_front() => {
+                super::is_system_service(&id) || super::is_keyboard_service(&id)
+            }
+            Some(front) => !self.in_front() && front != *arrived,
+            None => false,
+        }
     }
 
     fn keyboard(&self) -> Option<EmojiUpdate> {
@@ -2054,7 +2072,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn only_a_post_arrival_list_and_beat_can_settle_a_launch_early() {
-        for case in ["new", "old", "different", "left"] {
+        for case in ["new", "old", "different", "left", "helper", "unknown"] {
             let mut s = start(Answers {
                 is_busy: true,
                 ..Answers::default()
@@ -2063,6 +2081,17 @@ mod tests {
             sleep(BEAT * 2).await;
             let old = Instant::now();
             s.orders.send(change(4, WEB, IN_FRONT)).ok().unwrap();
+            sleep(Duration::from_millis(5)).await;
+            // News about something else does not take the arrival back.
+            match case {
+                "helper" => {
+                    let helper = "com.apple.AccessibilityUIServer";
+                    s.orders.send(change(8, helper, IN_FRONT)).ok().unwrap();
+                    s.orders.send(change(1, HOME_SCREEN, 4)).ok().unwrap();
+                }
+                "unknown" => s.orders.send(change(8, "", IN_FRONT)).ok().unwrap(),
+                _ => (),
+            }
             sleep(Duration::from_millis(5)).await;
             let during = s.listener.revision();
             assert!(during.screen.is_none());
@@ -2078,8 +2107,9 @@ mod tests {
             s.phone.0.lock().unwrap().last_list = Some((asked, list));
             sleep(BEAT * 2).await;
             let now = s.listener.revision();
-            assert_eq!(now.screen.is_some(), case == "new", "{case}");
-            if case == "new" {
+            let settles = matches!(case, "new" | "helper");
+            assert_eq!(now.screen.is_some(), settles, "{case}");
+            if settles {
                 assert_eq!(s.front(), app(WEB));
                 assert_eq!(now.app_changes, during.app_changes);
                 assert!(

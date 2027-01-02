@@ -321,7 +321,7 @@ async fn taps_never_prints_a_different_apps_result_under_calculators_name() {
     let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(answer["done"], 2);
     assert!(answer["screen"].is_null());
-    assert_eq!(answer["reason"]["code"], "app_changed");
+    assert_eq!(answer["reason"]["code"], "result_layout_changed");
     assert_eq!((phone.taps(), phone.at().trees), (1, 2));
 }
 

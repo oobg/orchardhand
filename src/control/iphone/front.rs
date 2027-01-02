@@ -167,6 +167,7 @@ impl FrontState {
             // previous DTX request. Never lend a pre-scan sample to a
             // post-scan check, or a pre-contact sample to delivery.
             tokio::task::yield_now().await;
+            epoch.check()?;
             let asked = Instant::now();
             let front = questions
                 .ask(move |q| {

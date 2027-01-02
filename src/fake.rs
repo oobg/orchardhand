@@ -147,6 +147,10 @@ struct State {
     #[cfg(test)]
     without_changes: bool,
     #[cfg(test)]
+    needs_frame: bool,
+    #[cfg(test)]
+    key_asked: Option<(tokio::time::Instant, crate::control::KeyBy)>,
+    #[cfg(test)]
     keypad: Option<u16>,
     #[cfg(test)]
     display_pixel: u16,
@@ -187,6 +191,9 @@ struct State {
     before_input: Option<Then>,
     during_input: Option<Then>,
     at_question: Option<(usize, Then)>,
+    /// How many more looks at what the iPhone told come before this.
+    #[cfg(test)]
+    at_look: Option<(usize, Then)>,
     after_reading: Option<Then>,
     #[cfg(test)]
     after_home_sample: Option<Then>,
@@ -260,6 +267,10 @@ impl Default for Fake {
             #[cfg(test)]
             without_changes: false,
             #[cfg(test)]
+            needs_frame: false,
+            #[cfg(test)]
+            key_asked: None,
+            #[cfg(test)]
             keypad: None,
             #[cfg(test)]
             display_pixel: 0,
@@ -302,6 +313,8 @@ impl Default for Fake {
             before_input: None,
             during_input: None,
             at_question: None,
+            #[cfg(test)]
+            at_look: None,
             after_reading: None,
             #[cfg(test)]
             after_home_sample: None,
@@ -563,6 +576,12 @@ impl Fake {
     #[cfg(test)]
     pub fn at_question(&self, number: usize, act: impl FnOnce() + Send + 'static) {
         self.state().at_question = Some((number, Box::new(act)));
+    }
+
+    /// Does this once, right before what the iPhone told is looked at for this time, from 1.
+    #[cfg(test)]
+    pub fn at_look(&self, number: usize, act: impl FnOnce() + Send + 'static) {
+        self.state().at_look = Some((number, Box::new(act)));
     }
 
     /// Does this once, when the next list of elements was read and is about to arrive.
@@ -1072,6 +1091,39 @@ impl Device for Fake {
         true
     }
 
+    #[cfg(test)]
+    fn needs_tap_frame(&self) -> bool {
+        self.state().needs_frame
+    }
+
+    /// The detector knows nothing for sure until the picture is there.
+    #[cfg(test)]
+    fn request_tap_frame(&mut self, _until: tokio::time::Instant) {
+        let now = tokio::time::Instant::now();
+        let mut state = self.state();
+        if !std::mem::take(&mut state.needs_frame) {
+            return;
+        }
+        state.key_asked = Some((now, crate::control::KeyBy::Tap));
+        let screen = state.screen.clone();
+        drop(state);
+        let scene = |is_still, at| Scene {
+            is_still,
+            changed: Some(at),
+            settled: is_still.then_some(at),
+        };
+        screen.send_replace(scene(false, now));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(110)).await;
+            screen.send_replace(scene(true, tokio::time::Instant::now()));
+        });
+    }
+
+    #[cfg(test)]
+    fn key_asked(&self) -> Option<(tokio::time::Instant, crate::control::KeyBy)> {
+        self.state().key_asked
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         #[cfg(test)]
         if self.state().without_changes {
@@ -1195,6 +1247,18 @@ impl Device for Fake {
     }
 
     fn front_revision(&self) -> Option<crate::control::FrontRevision> {
+        #[cfg(test)]
+        {
+            let mut state = self.state();
+            if let Some((left, _)) = &mut state.at_look {
+                *left -= 1;
+            }
+            let then = state.at_look.take_if(|(left, _)| *left == 0);
+            drop(state);
+            if let Some((_, then)) = then {
+                then();
+            }
+        }
         let s = self.state();
         s.heard.as_ref().map(|_| s.log.revision())
     }

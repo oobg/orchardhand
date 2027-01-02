@@ -188,12 +188,18 @@ impl<C: Connect> Worker<C> {
                 .is_some_and(|mark| mark != end.app_mark)
         {
             self.block_screen();
-            return Err(Unread::Refused(Reason::ScreenMoved));
+            return Err(
+                self.result_moved(if end.view.as_ref() != Some(&reading.view) {
+                    ResultIssue::Monitor
+                } else {
+                    ResultIssue::Layout
+                }),
+            );
         }
         let mut pad = Tree::new(raw, true, Some(&reading.view.front));
         if !self.reader.state.layouts.matches_pad(&pad) {
             self.skip(CalculatorSkip::Display(SkipReason::Keypad));
-            self.reader.state.layouts.invalidate();
+            self.reader.state.layouts.invalidate(PadGone::Keys);
             return Ok(None);
         }
         // The reconciled launch and the same listener cover this entire
@@ -276,10 +282,14 @@ impl<C: Connect> Worker<C> {
                 return Err(Unread::Locked);
             }
             self.allowed(&front).map_err(Unread::Refused)?;
-            return Err(Unread::Refused(Reason::ScreenMoved));
+            return Err(self.result_moved(if matches!(front, Front::App(_)) {
+                ResultIssue::App
+            } else {
+                ResultIssue::Monitor
+            }));
         }
         if orientation.is_none() || way.ok().flatten() != orientation {
-            return Err(Unread::Refused(Reason::ScreenMoved));
+            return Err(self.result_moved(ResultIssue::Layout));
         }
         Ok(front)
     }
@@ -350,7 +360,7 @@ impl<C: Connect> Worker<C> {
                     .and_then(Device::changes)
                     .is_none_or(|live| !stream.same_channel(&live))
             {
-                return Err(Unread::Refused(Reason::ScreenMoved));
+                return Err(self.result_moved(ResultIssue::Channel));
             }
             let scene = *stream.borrow();
             // On a pulsing stream each complete picture can be younger
