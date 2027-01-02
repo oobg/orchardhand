@@ -6,6 +6,9 @@
 use super::{batch::TapEvents, *};
 use crate::control::{Break, FrontRevision, RepeatWhy, TapFrame};
 
+/// A key frame that never comes is given up after a second.
+const STILL_AGAIN: Duration = Duration::from_millis(1300);
+
 /// What a delivered result still was when its Clear was chosen.
 #[derive(Clone)]
 pub(super) struct ClearStart {
@@ -20,15 +23,17 @@ pub(super) struct RowEnd {
     expect: Expect,
     app_mark: u64,
     way: Option<Orientation>,
+    stream: Option<Changes>,
 }
 
 impl RowEnd {
-    pub(super) fn of(end: &SequenceEnd) -> Self {
+    pub(super) fn of(end: &SequenceEnd, stream: Option<Changes>) -> Self {
         Self {
             since: end.since.clone(),
             expect: end.expect.clone(),
             app_mark: end.app_mark,
             way: end.way,
+            stream,
         }
     }
 
@@ -36,8 +41,23 @@ impl RowEnd {
     /// app matters, not the layout. `None` if nobody listened all the time.
     fn broken_by(&self, now: Option<&FrontRevision>) -> Option<Option<(Break, bool)>> {
         let (old, now) = (self.since.as_ref()?, now?);
-        let events = TapEvents::new(Some(old), true).from_now(Some(old));
+        let events = TapEvents::new(Some(old), true).renewed(Some(old));
         Some(events.broken_by(now, &self.expect))
+    }
+
+    fn is_same(&self, tree: &Tree, front: Option<&Front>) -> bool {
+        tree.has_ended()
+            && front.is_some_and(|f| is_expected(f, &self.expect))
+            && tree.app_mark() == self.app_mark
+            && self.way.is_some()
+            && tree.screen.orientation == self.way
+    }
+
+    fn is_live(&self, live: Option<&Changes>) -> bool {
+        self.stream
+            .as_ref()
+            .zip(live)
+            .is_some_and(|(old, live)| old.same_channel(live) && live.has_changed().is_ok())
     }
 }
 
@@ -46,7 +66,7 @@ impl ClearStart {
     /// The keys may have moved with any layout that came in between.
     fn broken_by(&self, now: &FrontRevision, expect: &Expect) -> Option<(Break, bool)> {
         let old = &self.revision;
-        let events = TapEvents::new(Some(old), true).from_now(Some(old));
+        let events = TapEvents::new(Some(old), true).renewed(Some(old));
         let layouts = |rev: &FrontRevision| rev.changes - rev.app_changes;
         let broken = events.broken_by(now, expect);
         if layouts(now) != layouts(old) && broken.is_none_or(|(_, is_clear)| !is_clear) {
@@ -80,7 +100,7 @@ impl<C: Connect> Worker<C> {
             && self.cold.as_ref().is_some_and(|cold| cold.pad.is_none())
             && broken.is_none_or(|(_, is_clear)| !is_clear);
         self.skip(CalculatorSkip::Again(broken.map(|(why, _)| why), may));
-        may.then(|| since.from_now(revision.as_ref()))
+        may.then(|| since.renewed(revision.as_ref()))
     }
 
     fn nothing_sent(&self) -> bool {
@@ -126,7 +146,7 @@ impl<C: Connect> Worker<C> {
         let rev = revision.as_ref().ok_or(Reason::Interrupted)?;
         match events.broken_by(rev, expect) {
             Some((_, true)) => return Err(Reason::Interrupted),
-            Some(_) => events = events.from_now(Some(rev)),
+            Some(_) => events = events.renewed(Some(rev)),
             None => {}
         }
         self.opened = Some(events);
@@ -196,6 +216,10 @@ impl<C: Connect> Worker<C> {
         start: &ClearStart,
         expect: &Expect,
     ) -> Result<snapshot::View, Reason> {
+        if self.keypad_contact.as_ref().is_some_and(|c| c.timed_out) {
+            // Saved points cost a new scan, however the second try ends.
+            self.reader.state.layouts.timeout(false);
+        }
         self.forget_evidence();
         let until = self.deadline.min(Instant::now() + self.limits.fresh);
         self.ask_for(expect).await?;
@@ -237,13 +261,15 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// The listener lost track after the last tap, but nothing that it told
-    /// speaks against the result. Nothing is ever tapped again for that.
+    /// The listener lost track after the last tap, or the video was not still
+    /// during the reading, but nothing that was told speaks against the
+    /// result. Nothing is ever tapped again for that.
     pub(super) fn may_read_result_again(&mut self, row: &RowEnd, why: &Unread) -> bool {
-        if !matches!(why, Unread::Refused(Reason::ScreenMoved))
-            || self.result_issue != Some(ResultIssue::Monitor)
-        {
-            return false;
+        match why {
+            Unread::Refused(Reason::ScreenMoved)
+                if self.result_issue == Some(ResultIssue::Monitor) => {}
+            Unread::Refused(Reason::KeptChanging) => {}
+            _ => return false,
         }
         let now = self.device.as_ref().and_then(Device::front_revision);
         let broken = row.broken_by(now.as_ref());
@@ -265,17 +291,16 @@ impl<C: Connect> Worker<C> {
         row: &RowEnd,
         why: Unread,
     ) -> Result<(Tree, Option<Front>), Unread> {
+        if matches!(why, Unread::Refused(Reason::KeptChanging)) {
+            return self.read_still_result(how, row, why).await;
+        }
         self.reading_view = None;
         self.prepared_view = None;
         let (tree, front) = self.read(how, None).await?;
         let now = self.device.as_ref().and_then(Device::front_revision);
         let broken = row.broken_by(now.as_ref());
-        let is_same = tree.has_ended()
-            && front.as_ref().is_some_and(|f| is_expected(f, &row.expect))
-            && tree.app_mark() == row.app_mark
-            && row.way.is_some()
-            && tree.screen.orientation == row.way
-            && matches!(broken, Some(None | Some((_, false))));
+        let is_same =
+            row.is_same(&tree, front.as_ref()) && matches!(broken, Some(None | Some((_, false))));
         if !is_same {
             let broken = broken.flatten().map(|(why, _)| why);
             self.skip(CalculatorSkip::ResultAgain(broken, true));
@@ -283,6 +308,87 @@ impl<C: Connect> Worker<C> {
         }
         self.result_issue = None;
         Ok((tree, front))
+    }
+
+    /// Only once the same video is still again, and only this one reading. It
+    /// counts if it is whole and nothing at all moved or was told meanwhile.
+    async fn read_still_result(
+        &mut self,
+        how: Read,
+        row: &RowEnd,
+        why: Unread,
+    ) -> Result<(Tree, Option<Front>), Unread> {
+        let view = self.monitored();
+        let until = self.deadline.min(Instant::now() + STILL_AGAIN);
+        loop {
+            if !self.is_undisturbed(row, view.as_ref(), false) {
+                return Err(why);
+            }
+            if self.watched_still().is_some_and(|(scene, _)| {
+                let moved = scene.last_moved();
+                moved.is_none_or(|at| at.elapsed() >= seen::PAD_QUIET)
+            }) {
+                break;
+            }
+            if Instant::now() >= until {
+                self.skip(CalculatorSkip::ResultAgain(None, false));
+                return Err(why);
+            }
+            self.hold(NOTICE).await.map_err(Unread::Refused)?;
+        }
+        self.reading_view = None;
+        self.prepared_view = None;
+        let read = self.read_watched(&how, None).await?;
+        if !self.is_undisturbed(row, view.as_ref(), true)
+            || !read.is_sure
+            || !read.tree.is_known_screen()
+            || !row.is_same(&read.tree, read.front.as_ref())
+        {
+            return Err(why);
+        }
+        Ok((read.tree, read.front))
+    }
+
+    /// Whether the listener and the video went on without a break, and
+    /// nothing was told since the last tap that matters.
+    fn is_undisturbed(&mut self, row: &RowEnd, view: Option<&snapshot::View>, read: bool) -> bool {
+        let now = self.device.as_ref().and_then(Device::front_revision);
+        let broken = row.broken_by(now.as_ref());
+        let live = self.device.as_mut().and_then(Device::changes);
+        let is_same = matches!(broken, Some(None | Some((_, false))))
+            && view.is_some()
+            && self.monitored().as_ref() == view
+            && row.is_live(live.as_ref())
+            && !self.protected_seen;
+        if !is_same {
+            let broken = broken.flatten().map(|(why, _)| why);
+            self.skip(CalculatorSkip::ResultAgain(broken, read));
+        }
+        is_same
+    }
+
+    /// Why a result was not relied on. Only codes and times.
+    pub(super) fn tell_unsure(&mut self, began: Instant, watched: Option<&(Scene, Changes)>) {
+        use crate::control::{UnsureTrace, UnsureWhy};
+        // Negative before the reading began.
+        let ms = |at: Instant| match at.checked_duration_since(began) {
+            Some(after) => i32::try_from(after.as_millis()).ok(),
+            None => i32::try_from((began - at).as_millis()).ok().map(|ms| -ms),
+        };
+        let now = watched.map(|(_, changes)| *changes.borrow());
+        let why = match (watched, now) {
+            (Some((_, changes)), _) if changes.has_changed().is_err() => UnsureWhy::Ended,
+            (Some((scene, _)), _) if !scene.is_still => UnsureWhy::NotStill,
+            (Some((scene, _)), Some(now)) if *scene != now => UnsureWhy::Moved,
+            _ => UnsureWhy::Other,
+        };
+        let asked = self.device.as_ref().and_then(Device::key_asked);
+        self.skip(CalculatorSkip::Unsure(UnsureTrace {
+            why,
+            moved_ms: now.and_then(|scene| scene.last_moved()).and_then(ms),
+            key_ms: asked.and_then(|(at, _)| ms(at)),
+            key_by: asked.map(|(_, by)| by),
+        }));
     }
 
     /// After permission: the direction, the app and the lock. The picture

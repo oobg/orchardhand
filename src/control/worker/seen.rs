@@ -776,7 +776,8 @@ impl<C: Connect> Worker<C> {
         if !self.prime_keypad() {
             return Ok(false);
         }
-        let until = Instant::now() + PICTURE_AFTER;
+        let began = Instant::now();
+        let until = began + PICTURE_AFTER;
         loop {
             self.check_prepared_view()?;
             let Some(scene) = self.scene() else { break };
@@ -798,6 +799,10 @@ impl<C: Connect> Worker<C> {
             }
             self.hold(left.min(NOTICE)).await?;
         }
+        self.skip(CalculatorSkip::Map(MapTrace {
+            primed_ms: u32::try_from(began.elapsed().as_millis()).ok(),
+            ..MapTrace::default()
+        }));
         Ok(true)
     }
 

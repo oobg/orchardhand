@@ -3599,6 +3599,10 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
         ("gap", true),
         ("aged", true),
         ("aged for good", false),
+        ("late", true),
+        ("late for good", false),
+        ("late, then visible", false),
+        ("late, then revoked", false),
         ("refined twice", false),
         ("visible", false),
         ("touch", false),
@@ -3663,7 +3667,6 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
                         is_still: true,
                         changed: Some(now),
                         settled: Some(now),
-                        ..Scene::default()
                     });
                 } else if case.starts_with("aged") {
                     // A picture from during the answer about the app gets
@@ -3683,7 +3686,7 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
                         }
                     };
                     state.at_question = Some((state.questions + 1, Box::new(then)));
-                } else {
+                } else if !case.starts_with("late") {
                     state.keypad = Some(if case == "visible" { 222 } else { 1 });
                 }
                 if case.starts_with("silent ") {
@@ -3713,10 +3716,9 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
                             is_still: true,
                             changed: Some(now),
                             settled: Some(now),
-                            ..Scene::default()
                         });
                     }
-                    "changed after" => state.keypad = Some(222),
+                    "changed after" | "late, then visible" => state.keypad = Some(222),
                     "switched after" => {
                         state.listener_front = Some(state.front.clone());
                         state.front = Front::App("com.example.bank".into());
@@ -3724,12 +3726,15 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
                     "turned after" => {
                         state.tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
                     }
-                    "revoked" => return Err("revoked".into()),
+                    "revoked" | "late, then revoked" => return Err("revoked".into()),
                     _ => {}
                 }
             }
             Ok(())
         });
+        if case.starts_with("late") {
+            comes_late(&phone, case == "late for good");
+        }
         let done = clear_once(&control, how).await;
         let trace = calls.since(began);
         eprintln!("{case}: {done:?} {:?}", *calls.skips());
@@ -3753,6 +3758,15 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
             assert_eq!(skips.permit_why, Some(PermitWhy::Foreground));
             assert_eq!(skips.repeat_why, Some(RepeatWhy::Unproven));
         }
+        if case.starts_with("late") {
+            use crate::control::{PadFile, PadGone, PermitWhy, RepeatWhy};
+            let skips = *calls.skips();
+            assert_eq!(skips.permit_why, Some(PermitWhy::DeadlineDynamic));
+            assert_eq!(skips.repeat_why, Some(RepeatWhy::Unproven));
+            // Even if it ends well, a later launch does not go by the old points.
+            let gone = (PadGone::ClearTimeout, PadFile::SizeOnly);
+            assert_eq!(skips.pad_gone.zip(skips.pad_file), Some(gone), "{case}");
+        }
         if sent {
             assert_eq!(done.outcome, Outcome::Sent, "{case} {done:?}");
             assert_eq!((reads, asked), (1, 2), "{case} {trace:?}");
@@ -3764,9 +3778,109 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
         } else {
             assert_eq!(done.outcome, Outcome::NotSent, "{case} {done:?}");
         }
-        if !matches!(case, "silent switch" | "silent lock") {
+        if !case.starts_with("late") && !matches!(case, "silent switch" | "silent lock") {
             assert_eq!(fs::read(path).ok(), Some(saved), "{case}");
         }
+    }
+}
+
+/// The last picture comes right before permission, and no newer one in time
+/// after it. Not a pixel differs.
+fn comes_late(phone: &Fake, for_good: bool) {
+    let mut state = phone.state();
+    (state.reel, state.pulsing, state.ready) = (None, false, false);
+    state.pace.as_mut().unwrap().ready = 10 * MS;
+    drop(state);
+    let phone = phone.clone();
+    tokio::spawn(async move {
+        sleep(15 * MS).await;
+        phone.state().frozen_frame = Some(Instant::now());
+        if !for_good {
+            sleep(200 * MS).await;
+            phone.state().frozen_frame = None;
+        }
+    });
+}
+
+/// That a picture was late counts for one second try of one request. It is no
+/// reason for anything that stops later, nor once the finger was down.
+#[tokio::test(start_paused = true)]
+async fn a_late_picture_is_no_reason_for_a_later_stop() {
+    use crate::control::{PermitWhy, RepeatWhy};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for case in ["touch", "layout", "visible", "down"] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        phone.state().list_faults.clear();
+        let device = phone.clone();
+        let is_next = Arc::new(AtomicBool::new(false));
+        let next = is_next.clone();
+        let control = control.asking_first(move || {
+            if next.swap(false, Ordering::Relaxed) {
+                match case {
+                    "visible" => device.state().keypad = Some(222),
+                    event => tells(&device, event),
+                }
+            }
+            Ok(())
+        });
+        let counts = |calls: &Calls| {
+            let trace = calls.since(Instant::now() - Duration::from_secs(30));
+            let reads = trace.iter().filter(|c| c.call == "read elements").count();
+            let downs = phone.actions();
+            (
+                reads,
+                downs.iter().filter(|a| a.starts_with("down")).count(),
+            )
+        };
+        assert_eq!(control.taps_with_result(open_sum()).await.done.len(), 11);
+        let how = read_result(&phone, &control, &calls, true).await;
+        calls.clear();
+        phone.state().actions.clear();
+        if case == "down" {
+            let device = phone.clone();
+            phone.during_input(move || device.state().log.misses_a_beat());
+            comes_late(&phone, false);
+            clear_once(&control, how).await;
+            assert_eq!(counts(&calls), (1, 1), "{case}");
+            continue;
+        }
+        let before = {
+            let state = phone.state();
+            let pace = state.pace.as_ref().unwrap().ready;
+            (state.pulsing, state.ready, pace, state.frozen_frame)
+        };
+        comes_late(&phone, true);
+        let done = clear_once(&control, how).await;
+        assert_eq!(done.outcome, Outcome::NotSent, "{case}");
+        let skips = *calls.skips();
+        assert_eq!(skips.permit_why, Some(PermitWhy::DeadlineDynamic));
+        assert_eq!(skips.repeat_why, Some(RepeatWhy::Unproven));
+        assert_eq!(skips.read_again, Some(true));
+
+        {
+            let mut state = phone.state();
+            let pace;
+            (state.pulsing, state.ready, pace, state.frozen_frame) = before;
+            state.pace.as_mut().unwrap().ready = pace;
+        }
+        phone.show(Front::Home);
+        sleep(Duration::from_secs(5)).await;
+        calls.clear();
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11, "{report:?} {:?}", *calls.skips());
+        let how = read_result(&phone, &control, &calls, true).await;
+        calls.clear();
+        phone.state().actions.clear();
+        is_next.store(true, Ordering::Relaxed);
+        let done = clear_once(&control, how).await;
+        let skips = *calls.skips();
+        assert_eq!(done.outcome, Outcome::NotSent, "{case} {skips:?}");
+        assert!(!is_next.load(Ordering::Relaxed), "{case}");
+        assert_ne!(skips.read_again, Some(true), "{case} {skips:?}");
+        assert_ne!(skips.repeat_why, Some(RepeatWhy::Unproven), "{case}");
+        assert_eq!(counts(&calls), (0, 0), "{case} {skips:?}");
     }
 }
 
@@ -3776,17 +3890,26 @@ async fn a_clear_is_read_once_more_if_nothing_speaks_against_it() {
 #[test]
 fn a_second_clear_counts_everything_since_the_first_one() {
     const ASKING: u32 = 250;
-    let run = |event, at| paused(second_clear(event, at));
+    for late in [false, true] {
+        counts_everything(late, ASKING);
+    }
+}
+
+fn counts_everything(late: bool, asking: u32) {
+    let run = |event, at| paused(second_clear(late, event, at));
     let down = run(None, 0).expect("nothing came in between");
-    assert!(down > ASKING * MS, "{down:?}");
+    assert!(down > asking * MS, "{down:?}");
     let down = down.as_millis() as u32;
     // While that answer is on its way, and from then on up to the finger.
-    let times = (0..ASKING).step_by(60).chain((ASKING..down).step_by(90));
+    let times = (0..asking).step_by(60).chain((asking..down).step_by(90));
     let times = times.chain([down - 10]);
     for event in ["touch", "app", "home", "lock", "protected", "layout"] {
         let times = times.clone();
         let tapped: Vec<_> = times.filter(|at| run(Some(event), *at).is_some()).collect();
-        assert!(tapped.is_empty(), "{event} after {tapped:?} ms");
+        assert!(
+            tapped.is_empty(),
+            "{event}, late {late}, after {tapped:?} ms"
+        );
     }
 }
 
@@ -3823,6 +3946,15 @@ fn tells(phone: &Fake, event: &str) {
 /// between. No look may take it for something from before.
 #[test]
 fn a_clear_counts_news_between_any_two_looks() {
+    counts_news(false);
+}
+
+#[test]
+fn a_late_clear_counts_news_between_any_two_looks() {
+    counts_news(true);
+}
+
+fn counts_news(late: bool) {
     // One kind of news all the way to the finger, and the others while the
     // first try begins.
     for (event, looks) in [
@@ -3836,7 +3968,7 @@ fn a_clear_counts_news_between_any_two_looks() {
         let mut seen = 0;
         let mut tapped = vec![];
         for look in 1..=looks {
-            let Some(is_down) = paused(news_at_look(event, look)) else {
+            let Some(is_down) = paused(news_at_look(late, event, look)) else {
                 break;
             };
             seen = look;
@@ -3844,13 +3976,13 @@ fn a_clear_counts_news_between_any_two_looks() {
                 tapped.push(look);
             }
         }
-        assert!(tapped.is_empty(), "{event}: looks {tapped:?}");
-        assert!(seen >= looks.min(40), "{event}: {seen}");
+        assert!(tapped.is_empty(), "{event}, late {late}: looks {tapped:?}");
+        assert!(seen >= looks.min(40), "{event}, late {late}: {seen}");
     }
 }
 
 /// Whether the finger went down after the news. `None` if it was down before.
-async fn news_at_look(event: &'static str, look: usize) -> Option<bool> {
+async fn news_at_look(late: bool, event: &'static str, look: usize) -> Option<bool> {
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
     dual_trait_pad(&phone);
@@ -3863,8 +3995,10 @@ async fn news_at_look(event: &'static str, look: usize) -> Option<bool> {
     phone.state().actions.clear();
     let device = phone.clone();
     let control = control.asking_first(move || {
-        // Single pixels, which say nothing against another look.
-        device.state().keypad = Some(1);
+        if !late {
+            // Single pixels, which say nothing against another look.
+            device.state().keypad = Some(1);
+        }
         Ok(())
     });
     let is_down = |phone: &Fake| phone.actions().iter().any(|a| a.starts_with("down"));
@@ -3874,6 +4008,9 @@ async fn news_at_look(event: &'static str, look: usize) -> Option<bool> {
         *first.lock().unwrap() = !is_down(&device);
         tells(&device, event);
     });
+    if late {
+        comes_late(&phone, false);
+    }
     clear_once(&control, how).await;
     let came_first = *came_first.lock().unwrap();
     came_first.then(|| is_down(&phone))
@@ -3881,7 +4018,7 @@ async fn news_at_look(event: &'static str, look: usize) -> Option<bool> {
 
 /// When the finger went down, counted from the question that the second try
 /// begins with.
-async fn second_clear(event: Option<&'static str>, at: u32) -> Option<Duration> {
+async fn second_clear(late: bool, event: Option<&'static str>, at: u32) -> Option<Duration> {
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
     dual_trait_pad(&phone);
@@ -3902,8 +4039,6 @@ async fn second_clear(event: Option<&'static str>, at: u32) -> Option<Duration> 
             return Ok(());
         }
         state.pace.as_mut().unwrap().front = 250 * MS;
-        // Single pixels, which say nothing against another look.
-        state.keypad = Some(1);
         let (phone, asks) = (device.clone(), asks.clone());
         state.at_question = Some((
             state.questions + 1,
@@ -3917,8 +4052,15 @@ async fn second_clear(event: Option<&'static str>, at: u32) -> Option<Duration> 
                 });
             }),
         ));
+        if !late {
+            // Single pixels, which say nothing against another look.
+            state.keypad = Some(1);
+        }
         Ok(())
     });
+    if late {
+        comes_late(&phone, false);
+    }
     let done = clear_once(&control, how).await;
     let trace = calls.since(began);
     let asked = asked.lock().unwrap().expect("a second try");
@@ -4027,6 +4169,8 @@ async fn a_late_dynamic_clear_reselects_once_with_new_permission_and_direct_chec
             !trace.iter().any(|c| c.call == "read elements"),
             "{trace:?}"
         );
+        // That was the second try already.
+        assert_ne!(calls.skips().read_again, Some(true), "{case}");
         if case == "same" {
             assert_eq!((done.outcome, downs), (Outcome::Sent, 1), "{trace:?}");
             let at = |name| trace.iter().find(|c| c.call == name).unwrap().at_ms;
@@ -4090,11 +4234,14 @@ async fn a_second_clear_permission_requires_independent_bounds_through_dispatch(
                 };
                 let (done, ()) = tokio::join!(clear_once(&control, how), video);
                 let trace = calls.since(began);
-                assert_eq!(
-                    permits.load(Ordering::Relaxed),
-                    if native { 1 } else { 2 },
-                    "{case} {trace:?}"
-                );
+                let asked = permits.load(Ordering::Relaxed);
+                let reads = trace.iter().filter(|c| c.call == "read elements").count();
+                if native {
+                    // Only a new reading can lead to another permission.
+                    assert!(reads <= 1 && asked <= 1 + reads, "{case} {trace:?}");
+                } else {
+                    assert_eq!((asked, reads), (2, 0), "{case} {trace:?}");
+                }
                 let downs = phone
                     .actions()
                     .iter()
@@ -5373,8 +5520,8 @@ async fn early_clear(case: &'static str, dir: &Path) {
             return;
         }
         assert!(reads.is_empty(), "{case}");
-        // Only a picture that may be finished in time is worth a wait.
-        let is_open = matches!(case, "decoding unmarked" | "decoding stalled");
+        // Only a picture that may still come or be finished is worth a wait.
+        let is_open = matches!(case, "timeout" | "decoding unmarked" | "decoding stalled");
         let most = if is_open { 3300 } else { 1000 };
         assert!(began.elapsed() < most * MS, "{case} {:?}", began.elapsed());
     }
@@ -6730,5 +6877,283 @@ async fn a_result_is_read_once_more_if_only_the_listener_lost_track() {
             _ => {}
         }
         assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    }
+}
+
+/// When the video was not still during a reading of the result, it is read
+/// once more as soon as it is. That never taps anything either.
+#[tokio::test(start_paused = true)]
+async fn a_result_is_read_once_more_when_the_screen_is_still_again() {
+    use crate::control::{MapKept, UnsureWhy};
+    for (case, is_read, reads, again) in [
+        ("settled", true, 2, Some(true)),
+        ("moving", true, 2, Some(true)),
+        ("moving on", false, 1, Some(false)),
+        ("settled twice", false, 2, Some(true)),
+        ("touch", false, 1, None),
+        ("app", false, 1, None),
+        ("home", false, 1, None),
+        ("lock", false, 1, None),
+        ("protected", false, 1, None),
+        ("touch in between", false, 1, Some(false)),
+        ("app in between", false, 1, Some(false)),
+        ("home in between", false, 1, Some(false)),
+        ("lock in between", false, 1, Some(false)),
+        ("protected in between", false, 1, Some(false)),
+        ("layout in between", false, 1, Some(false)),
+        ("gap in between", false, 1, Some(false)),
+        ("channel in between", false, 1, Some(false)),
+        ("touch later", false, 2, Some(true)),
+        ("app later", false, 2, Some(true)),
+        ("home later", false, 2, Some(true)),
+        ("lock later", false, 2, Some(true)),
+        ("protected later", false, 2, Some(true)),
+        ("layout later", false, 2, Some(true)),
+        ("gap later", false, 2, Some(true)),
+        ("channel later", false, 2, Some(true)),
+        ("silent app later", false, 2, Some(true)),
+        ("turn later", false, 2, Some(true)),
+        ("root in between", false, 2, Some(true)),
+        ("error in between", false, 2, Some(true)),
+    ] {
+        let store = temporary();
+        let (phone, control, calls) = setup(store.dir());
+        dual_trait_pad(&phone);
+        {
+            let mut state = phone.state();
+            state.list_faults.clear();
+            let tree = state.tree.as_mut().unwrap();
+            tree.has_ids = true;
+            let display = tree.elements.last_mut().unwrap();
+            display.handle = None;
+            display.identifier = Some("StandardInputView;value:6,912".into());
+        }
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11);
+        calls.clear();
+        phone.state().actions.clear();
+        let scene = |is_still| {
+            let now = Instant::now();
+            let scene = Scene {
+                is_still,
+                changed: Some(now),
+                settled: is_still.then_some(now),
+            };
+            phone.state().screen.send_replace(scene);
+        };
+        let event = |what: &str| match what {
+            "gap" => phone.state().log.misses_a_beat(),
+            "channel" => {
+                let mut state = phone.state();
+                let scene = *state.screen.borrow();
+                state.screen = watch::Sender::new(scene);
+            }
+            "silent app" => {
+                let mut state = phone.state();
+                state.listener_front = Some(state.front.clone());
+                state.front = Front::App("com.example.bank".into());
+            }
+            "turn" => {
+                phone.state().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown);
+            }
+            "root" => phone.state().tree.as_mut().unwrap().app_name = Some("Bank".into()),
+            "error" => phone.state().tree.as_mut().unwrap().has_ended = false,
+            what => tells(&phone, what),
+        };
+        let reading = |which: usize| {
+            let calls = calls.clone();
+            async move {
+                while calls.begun("read elements") < which {
+                    sleep(10 * MS).await;
+                }
+                sleep(20 * MS).await;
+            }
+        };
+        let (what, when) = case
+            .split_once(" in between")
+            .map(|(what, _)| (what, 1))
+            .or_else(|| case.strip_suffix(" later").map(|what| (what, 2)))
+            .unwrap_or((case, 0));
+        let change = async {
+            reading(1).await;
+            let moves = case.starts_with("moving") || when == 1;
+            scene(!moves);
+            if matches!(what, "touch" | "app" | "home" | "lock" | "protected") && when == 0 {
+                event(what);
+            }
+            if case == "moving" || when == 1 {
+                // The first reading is over, and the screen still moves.
+                while calls.skips().result_again.is_none() {
+                    sleep(10 * MS).await;
+                }
+                sleep(50 * MS).await;
+                if when == 1 {
+                    event(what);
+                }
+                sleep(200 * MS).await;
+                assert_eq!(calls.begun("read elements"), 1, "{case}");
+                scene(true);
+            }
+            if when == 2 || case == "settled twice" {
+                reading(2).await;
+                match what {
+                    "settled twice" => scene(true),
+                    what => event(what),
+                }
+            }
+            std::future::pending::<()>().await;
+        };
+        let how = Read {
+            reader: "cli".into(),
+            is_result: true,
+            ..Read::default()
+        };
+        let (tree, _, issue) = tokio::select! {
+            biased;
+            () = change => unreachable!(),
+            read = control.read_for_state(how, false) => read,
+        };
+        let skips = *calls.skips();
+        let count = calls.begun("read elements");
+        eprintln!("{case}: {} {issue:?} {count} {skips:?}", tree.is_ok());
+        assert_eq!((tree.is_ok(), count), (is_read, reads), "{case} {skips:?}");
+        if when == 0 && !is_read && again.is_none() {
+            assert_ne!(skips.result_again, Some(true), "{case} {skips:?}");
+        } else {
+            assert_eq!(skips.result_again, again, "{case} {skips:?}");
+        }
+        if let Ok(tree) = tree {
+            let says = tree.elements.last().unwrap().identifier.as_deref();
+            assert_eq!(says, Some("StandardInputView;value:6,912"), "{case}");
+            let unsure = skips.unsure.unwrap();
+            assert_eq!(unsure.why, UnsureWhy::Moved, "{case}");
+            assert!(unsure.moved_ms.is_some_and(|ms| ms >= 0), "{unsure:?}");
+            assert_eq!(skips.map.and_then(|map| map.kept), Some(MapKept::No));
+        }
+        assert!(!phone.actions().iter().any(|a| a.starts_with("down")));
+    }
+}
+
+/// Keys that came with a result are compared with a new reading if they
+/// cannot be gone by alone. If that fails, it tells in what, but not what.
+#[tokio::test(start_paused = true)]
+async fn a_failed_comparison_of_the_keys_tells_only_the_kind_of_difference() {
+    use crate::control::{KeyBy, MapDiffers, MapStop, MapUnused, SkipReason};
+    let none = MapDiffers::default();
+    for (case, stop, differs) in [
+        ("same", None, None),
+        ("primed", None, None),
+        (
+            "name",
+            Some(MapStop::Differs),
+            Some(MapDiffers { name: true, ..none }),
+        ),
+        ("withheld", Some(MapStop::Withheld), None),
+        (
+            "value",
+            Some(MapStop::Differs),
+            Some(MapDiffers {
+                value: true,
+                ..none
+            }),
+        ),
+        (
+            "place",
+            Some(MapStop::Differs),
+            Some(MapDiffers {
+                place: true,
+                ..none
+            }),
+        ),
+        (
+            "state",
+            Some(MapStop::Differs),
+            Some(MapDiffers {
+                state: true,
+                ..none
+            }),
+        ),
+        (
+            "identifier",
+            Some(MapStop::Differs),
+            Some(MapDiffers {
+                identifier: true,
+                ..none
+            }),
+        ),
+        (
+            "count",
+            Some(MapStop::Differs),
+            Some(MapDiffers {
+                count: true,
+                ..none
+            }),
+        ),
+        (
+            "size",
+            Some(MapStop::Differs),
+            Some(MapDiffers {
+                screen: true,
+                ..none
+            }),
+        ),
+        ("root", Some(MapStop::ScreenMoved), None),
+    ] {
+        let store = temporary();
+        let (phone, control, calls, how, began) = dynamic_result(store.dir(), true, false).await;
+        {
+            let mut state = phone.state();
+            // A quick reading of a phone has no identifiers.
+            let tree = state.tree.as_mut().unwrap();
+            tree.has_ids = false;
+            tree.elements.iter_mut().for_each(|e| e.identifier = None);
+            let last = tree.elements.last_mut().unwrap();
+            match case {
+                "primed" => state.needs_frame = true,
+                "name" => last.name = Some("private-name".into()),
+                // Without a name, nobody knows what it is the value of.
+                "withheld" => last.value = Some("private-value".into()),
+                "value" => {
+                    let key = tree.elements.iter_mut().find(|e| e.name.is_some());
+                    key.unwrap().value = Some("private-value".into());
+                }
+                "place" => last.frame.as_mut().unwrap()[3] -= 1.,
+                "state" => last.traits = last.traits.map(|bits| bits | 1 << 8),
+                "identifier" => last.identifier = Some("private-id".into()),
+                "count" => drop(tree.elements.pop()),
+                "size" => tree.size = Some((429., 926.)),
+                "root" => tree.app_name = Some("private-app".into()),
+                _ => {}
+            }
+        }
+        let done = clear_once(&control, how).await;
+        let trace = calls.since(began);
+        let skips = *calls.skips();
+        let map = skips.map.unwrap();
+        assert_eq!((map.stop, map.differs), (stop, differs), "{case}");
+        let unused = match case {
+            "size" => MapUnused::NotCurrent,
+            _ => MapUnused::Late,
+        };
+        assert_eq!(map.unused, Some(unused), "{case}");
+        assert_eq!(map.primed_ms.is_some(), case == "primed", "{case}");
+        let reads = trace.iter().filter(|c| c.call == "read elements").count();
+        let downs = phone.actions();
+        let downs = downs.iter().filter(|a| a.starts_with("down")).count();
+        let sent = stop.is_none();
+        assert_eq!(downs, usize::from(sent), "{case} {trace:?}");
+        // A Clear without a picture in time is read once more.
+        assert!(reads == 1 || sent && reads == 2, "{case} {trace:?}");
+        assert_eq!(done.outcome == Outcome::Sent, sent, "{case} {done:?}");
+        if sent {
+            assert_eq!(skips.ac_skip, Some(SkipReason::Recheck), "{case}");
+        }
+        if case == "primed" {
+            // No picture comes, so all of that time goes by.
+            assert_eq!(map.primed_ms, Some(300));
+            assert!(phone.key_asked().is_some_and(|(_, by)| by == KeyBy::Tap));
+        }
+        let told = serde_json::to_string(&skips).unwrap();
+        assert!(!told.contains("private"), "{told}");
     }
 }

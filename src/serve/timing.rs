@@ -411,6 +411,10 @@ impl<D: Device> Device for Timed<D> {
         self.inner.needs_tap_frame()
     }
 
+    fn key_asked(&self) -> Option<(tokio::time::Instant, crate::control::KeyBy)> {
+        self.inner.key_asked()
+    }
+
     fn request_tap_frame(&mut self, until: tokio::time::Instant) {
         self.inner.request_tap_frame(until);
     }

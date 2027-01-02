@@ -412,6 +412,7 @@ pub(super) fn video(phone: Phone) -> LiveStream {
             dated: None,
         })),
         is_flickering: Arc::default(),
+        keys: Arc::default(),
         changes: Arc::new(watch::Sender::new(Scene::default())),
         task,
     }

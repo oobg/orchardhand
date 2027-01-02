@@ -339,7 +339,7 @@ impl TapEvents {
 
     /// The same launch, read once more after nobody knew what had happened
     /// meanwhile. From here on, only Calculator may come again.
-    pub(super) fn from_now(&self, rev: Option<&FrontRevision>) -> Self {
+    pub(super) fn renewed(&self, rev: Option<&FrontRevision>) -> Self {
         Self {
             timing: self.timing,
             confirmed: true,

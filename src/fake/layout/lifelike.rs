@@ -76,8 +76,11 @@ struct World {
     streaming: Instant,
     /// The decoder goes no further than this, while packets still come.
     decoded: Option<TapFrame>,
-    script: Vec<(u32, Box<dyn FnOnce(&Lifelike) + Send>)>,
+    script: Vec<(u32, Step)>,
 }
+
+/// What happens at some time after the launch.
+type Step = Box<dyn FnOnce(&Lifelike) + Send>;
 
 #[derive(Clone)]
 struct Lifelike {
@@ -857,9 +860,10 @@ async fn a_second_try_is_checked_like_the_first() {
     let plain = cold(DEVICE, None, &[SECRET], |phone| phone.then(2000, late)).await;
     assert_eq!((plain.downs(), plain.skips.read_again), (10, Some(true)));
     let down = plain.first().unwrap() as u32 - DEVICE.launch;
-    let world = plain.phone.world();
-    let read = (world.reads[1] - world.launched.unwrap()).as_millis() as u32;
-    drop(world);
+    let read = {
+        let world = plain.phone.world();
+        (world.reads[1] - world.launched.unwrap()).as_millis() as u32
+    };
     // Another beat that is lost before the second reading stops nothing, but
     // the app was asked for after it, and once more right before the tap.
     let mut taps = 0;

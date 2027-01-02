@@ -20,10 +20,11 @@ use super::{
     App, Ask, Avoid, Basis, Button, CalculatorSkip, Candidate, Change, Changes, Connect, Device,
     Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job,
     Key, KeyPress, KnownApps, Launch, LaunchTrace, Limits, Link, Listing, Look, MAX_FINGERS,
-    MOST_SCREENS, Method, Moves, NoUse, Outcome, PadGone, Permit, Pick, Power, Powering, Press,
-    Reason, Report, ResultIssue, RowWhy, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId,
-    SkipReason, StopKind, StopStage, Swipe, Tap, TapRead, TapsStop, Target, Ticket, Touch, Tracks,
-    TreeReading, TreeUse, Turn, Type, Typed, VideoSkip, Wait,
+    MOST_SCREENS, MapDiffers, MapKept, MapStop, MapTrace, MapUnused, Method, Moves, NoUse, Outcome,
+    PadGone, Permit, Pick, Power, Powering, Press, Reason, Report, ResultIssue, RowWhy,
+    SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, StopKind, StopStage, Swipe,
+    Tap, TapRead, TapsStop, Target, Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed,
+    VideoSkip, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -1556,17 +1557,19 @@ impl<C: Connect> Worker<C> {
                             .unwrap_or(Err(Unread::NoData(budget)))
                     }
                     (TreeUse::Screen, Some(end)) if how.is_result && !how.quick && !how.is_part => {
-                        let row = again::RowEnd::of(&end);
+                        let stream = self.device.as_mut().and_then(Device::changes);
+                        let row = again::RowEnd::of(&end, stream);
                         let result = self.read_sequence_result(how.clone(), end).await;
                         if result.is_err() {
                             self.reader.state.layouts.invalidate(PadGone::Result);
                         }
-                        match result {
+                        let result = match result {
                             Err(why) if self.may_read_result_again(&row, &why) => {
                                 Box::pin(self.read_result_again(how, &row, why)).await
                             }
                             result => result,
-                        }
+                        };
+                        result.inspect(|_| self.tell_map())
                     }
                     _ => self.read(how, sample).await,
                 };
@@ -2358,7 +2361,7 @@ impl<C: Connect> Worker<C> {
         // A single sequence result has no second scan to reconcile a
         // moving, incomplete tree, even when every app may be shown.
         let watch_result = how.is_result && self.trust_events && watched.is_some();
-        let is_sure = match watched {
+        let is_sure = match &watched {
             _ if is_open && !watch_result => true,
             None => {
                 observation.unchanged
@@ -2369,7 +2372,7 @@ impl<C: Connect> Worker<C> {
             }
             Some((scene, changes))
                 if !scene.is_still
-                    && !(scene == Scene::default()
+                    && !(*scene == Scene::default()
                         && self.trust_events
                         && snapshot::eligible(how)) =>
             {
@@ -2397,7 +2400,7 @@ impl<C: Connect> Worker<C> {
                     return Err(Unread::Refused(Reason::ScreenMoved));
                 }
                 if scene.is_still {
-                    changes.has_changed().is_ok() && *changes.borrow() == scene
+                    changes.has_changed().is_ok() && *changes.borrow() == *scene
                 } else {
                     // The stream can start while the first quick screen is
                     // being read. Only its first settle, before the dump,
@@ -2408,7 +2411,7 @@ impl<C: Connect> Worker<C> {
                         && self.reading_view.is_some()
                         && self.monitored_screen() == self.reading_view
                         && self.watched_still().is_some_and(|(now, live)| {
-                            live.same_channel(&changes)
+                            live.same_channel(changes)
                                 && now.changed.is_none()
                                 && now
                                     .settled
@@ -2417,6 +2420,9 @@ impl<C: Connect> Worker<C> {
                 }
             }
         };
+        if !is_sure && watch_result {
+            self.tell_unsure(began, watched.as_ref());
+        }
         Ok(Glance {
             tree,
             quick,
@@ -4836,6 +4842,7 @@ impl<C: Connect> Worker<C> {
             let from_map = previous
                 .as_ref()
                 .is_some_and(|button| self.calculator_map(button, &how));
+            let mut unused = MapUnused::NotCurrent;
             if let Some(button) = &mut previous
                 && let Some((point, place)) = self.repeat_point(button, &how, &mut pick)
                 && let Front::App(app) = &view.front
@@ -4882,6 +4889,7 @@ impl<C: Connect> Worker<C> {
                             if !retry && allow_clear && self.missed_clear_frame(button) {
                                 continue;
                             }
+                            unused = button.why_unused();
                             break;
                         }
                         button.selected_at.unwrap_or_else(Instant::now)
@@ -4936,6 +4944,7 @@ impl<C: Connect> Worker<C> {
                         // including the earlier frame and its deadline.
                         previous = self.button.take();
                         self.keypad_contact = None;
+                        self.repeat_why = None;
                         continue;
                     }
                     if matches!(report, Err(Reason::Interrupted))
@@ -4959,6 +4968,12 @@ impl<C: Connect> Worker<C> {
             }
             if from_map {
                 check_map = previous;
+                if check_map.is_some() {
+                    self.skip(CalculatorSkip::Map(MapTrace {
+                        unused: Some(unused),
+                        ..MapTrace::default()
+                    }));
+                }
             }
         }
         if let Some((start, expected)) = &again {

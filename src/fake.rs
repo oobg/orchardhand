@@ -147,6 +147,10 @@ struct State {
     #[cfg(test)]
     without_changes: bool,
     #[cfg(test)]
+    needs_frame: bool,
+    #[cfg(test)]
+    key_asked: Option<(tokio::time::Instant, crate::control::KeyBy)>,
+    #[cfg(test)]
     keypad: Option<u16>,
     #[cfg(test)]
     display_pixel: u16,
@@ -262,6 +266,10 @@ impl Default for Fake {
             is_dark: false,
             #[cfg(test)]
             without_changes: false,
+            #[cfg(test)]
+            needs_frame: false,
+            #[cfg(test)]
+            key_asked: None,
             #[cfg(test)]
             keypad: None,
             #[cfg(test)]
@@ -1081,6 +1089,39 @@ impl Device for Fake {
     async fn unplug_keys(&mut self) -> bool {
         self.state().has_keys = false;
         true
+    }
+
+    #[cfg(test)]
+    fn needs_tap_frame(&self) -> bool {
+        self.state().needs_frame
+    }
+
+    /// The detector knows nothing for sure until the picture is there.
+    #[cfg(test)]
+    fn request_tap_frame(&mut self, _until: tokio::time::Instant) {
+        let now = tokio::time::Instant::now();
+        let mut state = self.state();
+        if !std::mem::take(&mut state.needs_frame) {
+            return;
+        }
+        state.key_asked = Some((now, crate::control::KeyBy::Tap));
+        let screen = state.screen.clone();
+        drop(state);
+        let scene = |is_still, at| Scene {
+            is_still,
+            changed: Some(at),
+            settled: is_still.then_some(at),
+        };
+        screen.send_replace(scene(false, now));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(110)).await;
+            screen.send_replace(scene(true, tokio::time::Instant::now()));
+        });
+    }
+
+    #[cfg(test)]
+    fn key_asked(&self) -> Option<(tokio::time::Instant, crate::control::KeyBy)> {
+        self.state().key_asked
     }
 
     fn changes(&mut self) -> Option<Changes> {

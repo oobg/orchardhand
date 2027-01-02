@@ -36,8 +36,7 @@ pub(super) struct Cold {
     screen: Option<tree::Size>,
     /// The last answer still named Home.
     at_home: bool,
-    /// Calculator, when that was asked, and the epoch of the listener that this answer belongs to.
-    answered: Option<(Front, Instant, Option<(u64, u64, u64)>)>,
+    answered: Option<Answered>,
     watch: Option<Watch>,
     last: Option<FrameMark>,
     /// What the listener knew when the question went out and when it was
@@ -51,6 +50,10 @@ pub(super) struct Cold {
     pub(super) pad: Option<Box<layout::Pad>>,
     pub(super) trace: LaunchTrace,
 }
+
+/// Calculator, when that was asked, and the epoch of the listener that this
+/// answer belongs to.
+type Answered = (Front, Instant, Option<(u64, u64, u64)>);
 
 /// The screen that a reading began on. It can only refuse a tap.
 struct Watch {

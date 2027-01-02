@@ -214,6 +214,18 @@ impl Button {
             && view != Some(&self.screen.view)
     }
 
+    /// Why [`Worker::map_ready`] did not find it ready.
+    pub(super) fn why_unused(&self) -> MapUnused {
+        let is_over = |at: Instant| at.elapsed() >= Duration::from_millis(60);
+        if self.screen.frame.is_none() {
+            MapUnused::NoPicture
+        } else if self.selected_at.is_some_and(is_over) {
+            MapUnused::Late
+        } else {
+            MapUnused::NotCurrent
+        }
+    }
+
     pub(super) fn is_result(&self) -> bool {
         self.screen.result_bounds.is_some()
     }
@@ -262,6 +274,35 @@ impl Snapshot {
             && self.tree.front == tree.front
             && self.tree.screen == tree.screen
             && self.tree.elements == tree.elements
+    }
+
+    /// In what, once they do not agree. Never tells what was read.
+    fn differs(&self, tree: &Tree) -> MapDiffers {
+        let (old, new) = (&self.tree.elements, &tree.elements);
+        let mut all = MapDiffers {
+            screen: self.tree.screen != tree.screen,
+            count: old.len() != new.len(),
+            ..MapDiffers::default()
+        };
+        if !all.count {
+            for (a, b) in old.iter().zip(new).filter(|(a, b)| a != b) {
+                let kind = a.kind != b.kind;
+                let place = a.frame != b.frame || a.tap != b.tap;
+                let name = a.name != b.name;
+                let value = a.value != b.value || a.value_status != b.value_status;
+                let state = a.on != b.on || a.enabled != b.enabled || a.focused != b.focused;
+                let identifier = a.identifier != b.identifier;
+                all.kind |= kind;
+                all.place |= place;
+                all.name |= name;
+                all.value |= value;
+                all.state |= state;
+                all.identifier |= identifier;
+                all.other |= !(kind || place || name || value || state || identifier);
+            }
+        }
+        all.other |= all == MapDiffers::default();
+        all
     }
 
     pub(super) fn delivered(&self) -> bool {
@@ -1143,6 +1184,7 @@ impl<C: Connect> Worker<C> {
             && self.lost_keypad_video(button.clear_only)
         {
             self.skip(CalculatorSkip::Ac(SkipReason::Frame));
+            self.map_stopped(MapStop::Video);
             return Err(Reason::Interrupted);
         }
         // The projected pad has no auxiliary controls. Its AX comparison
@@ -1160,8 +1202,17 @@ impl<C: Connect> Worker<C> {
         self.check_prepared_view()?;
         let mut shown = match self.read_to_tap(how, expect).await {
             Err(
-                Reason::Moved | Reason::ScreenMoved | Reason::Incomplete | Reason::CoveredBySystem,
+                why @ (Reason::Moved
+                | Reason::ScreenMoved
+                | Reason::Incomplete
+                | Reason::CoveredBySystem),
             ) => {
+                self.map_stopped(match why {
+                    Reason::Moved => MapStop::Moved,
+                    Reason::ScreenMoved => MapStop::ScreenMoved,
+                    Reason::Incomplete => MapStop::Incomplete,
+                    _ => MapStop::Covered,
+                });
                 return Err(Reason::Interrupted);
             }
             shown => shown?,
@@ -1169,16 +1220,49 @@ impl<C: Connect> Worker<C> {
         self.check_prepared_view()?;
         let comparison = if button.clear_only {
             if !unchanged || !matches_result(self) {
+                self.map_stopped(MapStop::Picture);
                 return Err(Reason::Interrupted);
             }
             clear_pad(&mut shown.tree)
         } else {
             public_copy(&mut shown.tree)
         };
-        if !comparison.is_some_and(|tree| button.screen.agrees(&tree)) {
+        if !comparison
+            .as_ref()
+            .is_some_and(|tree| button.screen.agrees(tree))
+        {
+            self.skip(CalculatorSkip::Map(MapTrace {
+                stop: Some(match comparison {
+                    Some(_) => MapStop::Differs,
+                    None => MapStop::Withheld,
+                }),
+                differs: comparison.map(|tree| button.screen.differs(&tree)),
+                ..MapTrace::default()
+            }));
             return Err(Reason::Interrupted);
         }
         Ok(shown)
+    }
+
+    fn map_stopped(&self, why: MapStop) {
+        self.skip(CalculatorSkip::Map(MapTrace {
+            stop: Some(why),
+            ..MapTrace::default()
+        }));
+    }
+
+    /// Whether the keys can stay with the result that is about to go out.
+    pub(super) fn tell_map(&self) {
+        let screen = self.button.as_ref().map(|button| &button.screen);
+        let kept = match screen.or(self.reader.state.ax.as_ref()) {
+            None => MapKept::No,
+            Some(screen) if screen.frame.is_none() => MapKept::WithoutPicture,
+            Some(_) => MapKept::WithPicture,
+        };
+        self.skip(CalculatorSkip::Map(MapTrace {
+            kept: Some(kept),
+            ..MapTrace::default()
+        }));
     }
 
     pub(super) fn keypad_reading(

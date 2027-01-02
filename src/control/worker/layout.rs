@@ -1300,6 +1300,13 @@ impl<C: Connect> Worker<C> {
                     && let Some(contact) = &mut self.keypad_contact
                 {
                     contact.timed_out = true;
+                    // Only the picture is missing, and not a pixel differs.
+                    // With live bounds the same reading is selected anew.
+                    if stationary.is_none() && !live {
+                        use crate::control::RepeatWhy;
+                        self.repeat_why.get_or_insert(RepeatWhy::Unproven);
+                        self.skip(CalculatorSkip::Repeat(RepeatWhy::Unproven));
+                    }
                 }
                 return Err(Reason::Interrupted);
             }

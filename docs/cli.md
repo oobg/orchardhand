@@ -1442,6 +1442,7 @@ Other codes are `dispatch`, `no_contact`, `surface`, `frame_changed`, `incomplet
 `picture`, `no_picture`, `unproven` (nothing differs, but a later picture could not be ruled out in time) or `bounds`.
 `read_again` tells whether everything was read and checked once more after that, and `result_again` the same for a
 result after the last tap.
+`map` is about the keys that were read together with a result, and `unsure` about a result that was not relied on.
 `pad_gone` tells why a known or saved layout was not gone by any more, and `pad_file` what became of its file:
 `kept`, `size_only` or `deleted`. The reasons are `keys`, `version`, `kept_out`, `unfinished`, `monitor`, `file`, `news`,
 `bounds`, `pixels`, `picture`, `veto`, `result`, `clear`, `clear_timeout`, `home` and `read_again`.
@@ -1451,6 +1452,8 @@ For a sequence result, `app_changed` requires a direct check that found a differ
 `result_layout_changed` means the AX root, layout or direction failed its check.
 `result_monitor_lost` means continuous foreground confirmation was lost. If nothing that the iPhone told speaks against
 the result, it is read once more first, and a direct check of the app has to follow. Nothing is tapped again for that.
+The same happens when the video was not still during the reading. The screen has to come to rest first, on the same
+video channel and with the same app, root and direction, and the result counts only if it stays like that throughout.
 `result_channel_changed` means the video channel disappeared or was replaced.
 A missing result does not undo any taps. Check the screen before sending more input.
 
@@ -1467,6 +1470,20 @@ Sometimes nobody knows whether anything happened: a sign of life from the iPhone
 the picture was restless or not known to be the last one. As long as nothing was tapped, the screen is read once
 more then, and every check is made again from the start. That happens once. Another app, Home, a lock or a touch
 always ends the request, and so does anything that comes after the first tap.
+
+With `--timing`, `map` and `unsure` tell more about a result and the clear key after it. They contain only codes and
+times.
+
+| Field | Meaning |
+| --- | --- |
+| `map.kept` | Whether the keys stayed with the result: `no`, `without_picture` or `with_picture` |
+| `map.unused` | Why the clear key could not go by them alone: `not_current`, `no_picture` or `late` (no new picture in time) |
+| `map.primed_ms` | How long a first picture and a still screen took before the keys were read again |
+| `map.stop` | What ended the comparison with the new reading: `video`, `picture`, `moved`, `screen_moved`, `incomplete`, `covered`, `withheld` or `differs` |
+| `map.differs` | With `differs`, the kinds of difference that are `true`: `screen`, `count`, `kind`, `place`, `name`, `value`, `state`, `identifier` or `other` |
+| `unsure.why` | Why the result was not relied on: `not_still`, `moved`, `ended` or `other` |
+| `unsure.moved_ms` | The last motion, in milliseconds since that reading began. It is negative before the reading |
+| `unsure.key_ms`, `unsure.key_by` | When a key frame was last asked for, counted the same way, and for what: `tap` or `video` |
 
 With `--timing`, `launch` tells how the launch went. Times are in milliseconds since the iPhone answered the launch.
 

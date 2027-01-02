@@ -3627,6 +3627,22 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         waited_for: Some(crate::control::LaunchWait::Picture),
         ..Default::default()
     });
+    answer.skips.map = Some(crate::control::MapTrace {
+        kept: Some(crate::control::MapKept::WithPicture),
+        unused: Some(crate::control::MapUnused::Late),
+        primed_ms: Some(120),
+        stop: Some(crate::control::MapStop::Differs),
+        differs: Some(crate::control::MapDiffers {
+            place: true,
+            ..Default::default()
+        }),
+    });
+    answer.skips.unsure = Some(crate::control::UnsureTrace {
+        why: crate::control::UnsureWhy::Moved,
+        moved_ms: Some(40),
+        key_ms: Some(-15),
+        key_by: Some(crate::control::KeyBy::Tap),
+    });
     for (kind, code) in [
         (UnclearKind::NoMarker, "no_marker"),
         (UnclearKind::MultiApp, "multi_app"),
@@ -3652,6 +3668,12 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         assert_eq!(with["pad_file"], "size_only");
         assert_eq!(with["launch"]["stop"], "time_limit");
         assert_eq!(with["launch"]["waited_for"], "picture");
+        let map = serde_json::json!({"kept": "with_picture", "unused": "late",
+            "primed_ms": 120, "stop": "differs", "differs": {"place": true}});
+        assert_eq!(with["map"], map);
+        let unsure = serde_json::json!({"why": "moved", "moved_ms": 40,
+            "key_ms": -15, "key_by": "tap"});
+        assert_eq!(with["unsure"], unsure);
         for name in [
             "video_skip",
             "unclear_kind",
@@ -3664,6 +3686,8 @@ fn device27_diagnostics_are_only_visible_with_timing() {
             "pad_gone",
             "pad_file",
             "launch",
+            "map",
+            "unsure",
         ] {
             assert!(without.get(name).is_none());
         }

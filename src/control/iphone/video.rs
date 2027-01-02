@@ -2381,7 +2381,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_busy_input_stream_can_request_its_first_picture_without_a_viewer() {
-        use crate::control::{Connect, Device, iphone::synthetic};
+        use crate::control::{Connect, Device, KeyBy, iphone::synthetic};
 
         let mut peer = synthetic::Phone::new(Some(synthetic::CALC));
         let mut device = peer.connect(&|_| {}).await.unwrap();
@@ -2396,6 +2396,12 @@ mod tests {
         phone.plain(2);
         assert_eq!(phone.asked, 0);
         device.request_tap_frame(phone.now + Duration::from_millis(350));
+        // Only the next request is for the tap.
+        let keys = device.stream.as_ref().unwrap().keys.clone();
+        for by in [KeyBy::Tap, KeyBy::Video] {
+            keys.asked(phone.now);
+            assert_eq!(device.key_asked(), Some((phone.now, by)));
+        }
         phone.is_busy = !device.quiet.borrow().may_ask(phone.now);
         phone.plain(3);
         phone.plain(4);

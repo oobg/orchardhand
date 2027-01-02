@@ -355,6 +355,9 @@ pub enum CalculatorSkip {
     /// The same for a result after the last tap. Only the reading is repeated.
     ResultAgain(Option<Break>, bool),
     Repeat(RepeatWhy),
+    /// What became of the keys that were read together with a result.
+    Map(MapTrace),
+    Unsure(UnsureTrace),
     /// Why the saved pad was no longer gone by, and what became of its file.
     Pad(PadGone, PadFile),
 }
@@ -426,6 +429,133 @@ pub enum RepeatWhy {
     Unproven,
     /// The size, or the controls above the keys.
     Bounds,
+}
+
+/// The keys that were read together with a result, and why a Clear could not
+/// go by them alone. Nothing here comes from the screen itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MapTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<MapKept>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unused: Option<MapUnused>,
+    /// Spent on a first picture and on a still screen before the new reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primed_ms: Option<u32>,
+    /// What ended the comparison with a new reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<MapStop>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differs: Option<MapDiffers>,
+}
+
+impl MapTrace {
+    /// What was told first stays.
+    pub(crate) fn add(&mut self, later: Self) {
+        self.kept = self.kept.or(later.kept);
+        self.unused = self.unused.or(later.unused);
+        self.primed_ms = self.primed_ms.or(later.primed_ms);
+        self.stop = self.stop.or(later.stop);
+        self.differs = self.differs.or(later.differs);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapKept {
+    No,
+    WithoutPicture,
+    WithPicture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapUnused {
+    /// Something was not the same any more, or the key was not found.
+    NotCurrent,
+    /// It was read without one.
+    NoPicture,
+    /// No new picture came in time.
+    Late,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapStop {
+    /// The video had ended, or its picture was missing.
+    Video,
+    /// The picture was not the same.
+    Picture,
+    Moved,
+    ScreenMoved,
+    Incomplete,
+    Covered,
+    /// Not everything that was read may be compared.
+    Withheld,
+    Differs,
+}
+
+/// In what the two readings differ. Only the kinds, never what was read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MapDiffers {
+    /// Its size or direction.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
+    /// How many elements there are. Nothing else about them is compared then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub count: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kind: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub place: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub name: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub value: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub state: bool,
+    /// One has an identifier that the other has not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub identifier: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub other: bool,
+}
+
+/// Why a result was not relied on. Milliseconds count from the beginning of
+/// that reading and are negative before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnsureTrace {
+    pub why: UnsureWhy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_ms: Option<i32>,
+    /// The last time that a key frame was asked for, and for whom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_ms: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_by: Option<KeyBy>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnsureWhy {
+    /// The screen was not still when the reading began.
+    NotStill,
+    /// It did not stay as it was.
+    Moved,
+    /// The video ended.
+    Ended,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyBy {
+    /// A tap had no picture to go by.
+    Tap,
+    /// The video itself, after a gap or for somebody who began to watch.
+    Video,
 }
 
 /// How a cold Calculator launch got to its first tap. Milliseconds count
@@ -962,6 +1092,10 @@ pub trait Device: Send + 'static {
     }
     /// Ask the open input stream for a reference picture before a named tap.
     fn request_tap_frame(&mut self, _until: Instant) {}
+    /// When the input stream last asked for a key frame. Only for diagnostics.
+    fn key_asked(&self) -> Option<(Instant, KeyBy)> {
+        None
+    }
     /// Earliest packet of a continuous, sender-confirmed picture being
     /// assembled or most recently marked. Only a hint to wait, never evidence for a tap.
     fn launch_frame_start(&self) -> Option<Instant> {
