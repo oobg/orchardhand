@@ -7286,7 +7286,7 @@ fn redraws(phone: &Fake, is_other: bool) {
 }
 
 async fn clear_given(how: Given, event: &'static str) {
-    use crate::control::AfterResult;
+    use crate::control::{AfterResult, UnknownWhy};
     let (phone, control, calls, read, _store) = given(how).await;
     match event {
         "nothing" => {}
@@ -7326,21 +7326,30 @@ async fn clear_given(how: Given, event: &'static str) {
         "number" => (false, AfterResult::OtherNumber, 1),
         _ => (false, AfterResult::News, 0),
     };
-    if is_kept {
-        // Where the keys are has to be as it was, too.
-        let taps = matches!(event, "nothing" | "redrawn" | "no picture");
-        assert_eq!(downs(&phone), usize::from(taps), "{tag}");
-        return;
-    }
+    // Where the keys are that came with it has to be as it was, too.
+    let taps = match is_kept {
+        true => matches!(event, "nothing" | "redrawn" | "no picture"),
+        false => taps,
+    };
     assert_eq!(downs(&phone), usize::from(taps), "{tag}");
-    assert_eq!(after, Some(expected), "{tag}");
-    assert_eq!(asked, asks, "{tag}");
-    assert_eq!(calls.begun("read elements"), 1, "{tag}");
+    if !is_kept {
+        assert_eq!(after, Some(expected), "{tag}");
+        let why = (event == "gap, no number").then_some(UnknownWhy::NoAnswer);
+        assert_eq!(calls.skips().after_unknown, why, "{tag}");
+        assert_eq!(asked, asks, "{tag}");
+        assert_eq!(calls.begun("read elements"), 1, "{tag}");
+    }
     if !taps {
-        // Whoever asks again knows that something was different.
+        // Whoever asks again knows that something was different, so that stops it
+        // only once. The key comes from a reading after that.
         shows_number(&phone, Some(SHOWN));
+        calls.clear();
+        let _ = control.front().await;
         let done = clear_once(&control, read).await;
-        assert_eq!(done.outcome, Outcome::Sent, "{tag} {done:?}");
+        let tag = format!("{tag} {done:?} {:?}", *calls.skips());
+        assert_eq!(done.outcome, Outcome::Sent, "{tag}");
+        assert_eq!(downs(&phone), 1, "{tag}");
+        assert_eq!(calls.begun("read elements"), 1, "{tag}");
     }
 }
 
@@ -7370,6 +7379,43 @@ fn a_clear_counts_everything_since_its_result() {
             "number",
         ] {
             paused(clear_given(how, event));
+        }
+    }
+}
+
+/// A tap that ended for a reason of its own says nothing about what came, so the
+/// next one still counts it. Another app in front does say it.
+#[tokio::test(start_paused = true)]
+async fn a_clear_still_counts_what_the_one_before_did_not_tell() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for how in [Given::WithKeys, Given::WithoutKeys, Given::AfterGap] {
+        for (case, expected) in [("denied", [0, 0, 1]), ("other app", [0, 1, 0])] {
+            let (phone, control, _calls, read, _store) = given(how).await;
+            tells_number(&phone, SHOWN);
+            let (device, is_denied) = (phone.clone(), Arc::new(AtomicBool::new(case == "denied")));
+            let control = control.asking_first(move || {
+                if is_denied.swap(false, Ordering::Relaxed) {
+                    tells(&device, "touch");
+                    return Err("revoked".into());
+                }
+                Ok(())
+            });
+            if case == "other app" {
+                phone.show(Front::App("com.example.bank".into()));
+                sleep(300 * MS).await;
+            }
+            for tap in expected {
+                phone.state().actions.clear();
+                let done = clear_once(&control, read.clone()).await;
+                let downs = phone.actions();
+                let downs = downs.iter().filter(|a| a.starts_with("down")).count();
+                assert_eq!(downs, tap, "{how:?} {case} {done:?}");
+                if tap == 1 {
+                    break;
+                }
+                phone.show(Front::App(CALCULATOR.into()));
+                sleep(300 * MS).await;
+            }
         }
     }
 }
@@ -7413,35 +7459,80 @@ async fn given_at_look(how: Given, event: &'static str, look: usize) -> Option<b
     came_first.then(|| is_down(&phone))
 }
 
-/// Another number can also show up while the key is being looked for.
-#[test]
-fn a_clear_read_anew_looks_at_the_number_until_the_finger() {
-    for how in [Given::WithoutKeys, Given::AfterGap, Given::AfterMotion] {
-        for event in ["redrawn", "number", "number, never asked"] {
-            let cells = (0..1500).step_by(10).map(Some).chain([None]);
-            let cells: Vec<Option<u64>> = cells.collect();
-            let pressed: Vec<(Option<u64>, bool)> = std::thread::scope(|scope| {
-                let parts = cells.chunks(20).map(|part| {
-                    let run = move |at: &Option<u64>| {
-                        paused(number_during(how, event, *at)).map(|is_down| (*at, is_down))
-                    };
-                    scope.spawn(move || part.iter().filter_map(run).collect::<Vec<_>>())
-                });
-                let parts: Vec<_> = parts.collect();
-                parts
-                    .into_iter()
-                    .flat_map(|part| part.join().unwrap())
-                    .collect()
-            });
-            assert!(pressed.len() > 100, "{how:?} {event}: {}", pressed.len());
-            for (at, is_down) in pressed {
-                // Without a way to ask, only a reading can tell.
-                if event == "number, never asked" && at.is_none() {
-                    continue;
-                }
-                assert_eq!(is_down, event == "redrawn", "{how:?} {event} {at:?}");
-            }
+/// Another number can also show up while the key is being looked for. Each of
+/// these takes a while, so they run side by side.
+mod a_clear_read_anew_looks_at_the_number_until_the_finger {
+    use super::{Given::*, looks_at_the_number as looks};
+
+    #[test]
+    fn without_keys_and_redrawn() {
+        looks(WithoutKeys, "redrawn");
+    }
+
+    #[test]
+    fn without_keys_and_another() {
+        looks(WithoutKeys, "number");
+    }
+
+    #[test]
+    fn without_keys_and_another_never_asked() {
+        looks(WithoutKeys, "number, never asked");
+    }
+
+    #[test]
+    fn after_a_gap_and_redrawn() {
+        looks(AfterGap, "redrawn");
+    }
+
+    #[test]
+    fn after_a_gap_and_another() {
+        looks(AfterGap, "number");
+    }
+
+    #[test]
+    fn after_a_gap_and_another_never_asked() {
+        looks(AfterGap, "number, never asked");
+    }
+
+    #[test]
+    fn after_motion_and_redrawn() {
+        looks(AfterMotion, "redrawn");
+    }
+
+    #[test]
+    fn after_motion_and_another() {
+        looks(AfterMotion, "number");
+    }
+
+    #[test]
+    fn after_motion_and_another_never_asked() {
+        looks(AfterMotion, "number, never asked");
+    }
+}
+
+fn looks_at_the_number(how: Given, event: &'static str) {
+    let cells = (0..1500).step_by(10).map(Some).chain([None]);
+    let cells: Vec<Option<u64>> = cells.collect();
+    let pressed: Vec<(Option<u64>, bool)> = std::thread::scope(|scope| {
+        let parts = cells.chunks(20).map(|part| {
+            let run = move |at: &Option<u64>| {
+                paused(number_during(how, event, *at)).map(|is_down| (*at, is_down))
+            };
+            scope.spawn(move || part.iter().filter_map(run).collect::<Vec<_>>())
+        });
+        let parts: Vec<_> = parts.collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap())
+            .collect()
+    });
+    assert!(pressed.len() > 100, "{how:?} {event}: {}", pressed.len());
+    for (at, is_down) in pressed {
+        // Without a way to ask, only a reading can tell.
+        if event == "number, never asked" && at.is_none() {
+            continue;
         }
+        assert_eq!(is_down, event == "redrawn", "{how:?} {event} {at:?}");
     }
 }
 
@@ -7505,20 +7596,44 @@ async fn a_clear_goes_by_the_last_screen_that_went_out() {
     }
 }
 
+/// The operators are called by their names, as on an iPhone, and can be chosen by
+/// their symbols.
+fn named_operators(phone: &Fake) {
+    let mut state = phone.state();
+    for element in &mut state.tree.as_mut().unwrap().elements {
+        let name = match element.name.as_deref() {
+            Some("+") => "더하기",
+            Some("-") => "빼기",
+            Some("*") => "곱하기",
+            Some("/") => "나누기",
+            Some("%") => "퍼센트",
+            Some("=") => "등호",
+            _ => continue,
+        };
+        element.name = Some(name.into());
+    }
+}
+
 /// Where a comparison of the keys failed, it tells by how much, and whether
 /// that went away. Nothing that it tells is used for anything.
 #[tokio::test(start_paused = true)]
 async fn a_comparison_of_the_keys_tells_how_much_they_differ() {
-    use crate::control::{ClearEnd, PadDiff};
+    use crate::control::{ClearEnd, PadDiff, PartDiff};
     let store = temporary();
     let (phone, control, calls) = setup(store.dir());
     dual_trait_pad(&phone);
+    named_operators(&phone);
     phone.state().list_faults.clear();
+    let timed = calls.time();
     let same = PadDiff::default();
-    // One pixel of the pad, and none of it is on a key here.
-    let by = |max| PadDiff {
+    let faint = |max| PartDiff {
         max,
-        beside: 1,
+        faint: 1,
+        strong: 0,
+    };
+    // One pixel of the pad, and it is on none of the keys.
+    let by = |max| PadDiff {
+        between: faint(max),
         ..same
     };
     let plain = phone.state().keypad.unwrap();
@@ -7527,6 +7642,9 @@ async fn a_comparison_of_the_keys_tells_how_much_they_differ() {
         calls.clear();
         let report = control.taps_with_result(open_sum()).await;
         assert_eq!(report.done.len(), 11, "{more}");
+        // The answer came before anything was counted.
+        assert_eq!(calls.skips().pad_saved, None);
+        timed.measure();
         let saved = calls.skips().pad_saved;
         assert_eq!(saved.is_some(), more > 0, "{saved:?}");
         if let Some(saved) = saved {
@@ -7542,6 +7660,7 @@ async fn a_comparison_of_the_keys_tells_how_much_they_differ() {
             device.state().keypad = Some(plain + more);
         });
         let how = read_result(&phone, &control, &calls, true).await;
+        timed.measure();
         let settle = calls.skips().pad_settle.unwrap();
         assert_eq!((settle.first, settle.last), (Some(by(20)), Some(same)));
         assert_eq!(settle.fades, Some(true));
@@ -7553,6 +7672,7 @@ async fn a_comparison_of_the_keys_tells_how_much_they_differ() {
         phone.during_input(draws(&phone, 20));
         let done = clear_once(&control, how).await;
         assert_eq!(done.outcome, Outcome::Sent);
+        timed.measure();
         let clear = calls.skips().pad_clear.unwrap();
         assert_eq!(clear.end, Some(ClearEnd::Differs), "{clear:?}");
         assert!(clear.app_ms.is_some() && clear.waited_ms.is_some());
@@ -7560,20 +7680,295 @@ async fn a_comparison_of_the_keys_tells_how_much_they_differ() {
         phone.show(Front::Home);
         sleep(Duration::from_secs(5)).await;
     }
+    // On two keys, faintly on one of them, and below the last one.
+    phone.state().pixels = vec![(25, 12, 40), (31, 4, 200), (62, 12, 3)];
+    calls.clear();
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    timed.measure();
+    let parts = PadDiff {
+        keys: 2,
+        strong_keys: 1,
+        on_keys: PartDiff {
+            max: 200,
+            faint: 1,
+            strong: 1,
+        },
+        below: faint(3),
+        ..same
+    };
+    assert_eq!(calls.skips().pad_saved.unwrap().first, Some(parts));
     // The wait after a Clear that was read anew ends when the screen is
     // still, or with the time.
     for (ms, end) in [(300, ClearEnd::Differs), (3000, ClearEnd::Moving)] {
         let (phone, control, calls, read, _store) = given(Given::WithoutKeys).await;
+        let timed = calls.time();
         // New pictures go on coming.
         phone.state().stationary = false;
         phone.during_input(draws(&phone, ms));
         let done = clear_once(&control, read).await;
         assert_eq!(done.outcome, Outcome::Sent);
+        timed.measure();
         let clear = calls.skips().pad_clear.unwrap();
         assert_eq!(clear.end, Some(end), "{clear:?}");
         assert_eq!(clear.still_ms.is_some(), ms == 300, "{clear:?}");
         assert!(clear.moved_ms.is_some_and(|ms| ms > 0), "{clear:?}");
         assert!(clear.waited_ms.unwrap() <= 1500, "{clear:?}");
+    }
+}
+
+/// Without `--timing`, no picture is kept to be counted, also not for a later
+/// command that has it. The taps are the same.
+#[tokio::test(start_paused = true)]
+async fn keys_are_only_compared_for_a_command_with_timing() {
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    phone.state().list_faults.clear();
+    let mut all = vec![];
+    for (keypad, is_timed) in [(0, false), (0, false), (16, false), (32, true), (48, true)] {
+        phone.state().keypad = Some(keypad);
+        phone.state().actions.clear();
+        calls.clear();
+        let timed = is_timed.then(|| calls.time());
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11, "{keypad}");
+        let how = read_result(&phone, &control, &calls, true).await;
+        let done = clear_once(&control, how).await;
+        assert_eq!(done.outcome, Outcome::Sent);
+        let after = calls.time();
+        assert_eq!(after.has_any(), is_timed, "{keypad}");
+        after.measure();
+        drop((after, timed));
+        let skips = *calls.skips();
+        let looks = [skips.pad_settle, skips.pad_clear];
+        assert!(looks.iter().all(|look| look.is_some() == is_timed));
+        // The saved keys need a picture from a command with it.
+        let first = skips.pad_saved.map(|saved| saved.first.is_some());
+        assert_eq!(first, is_timed.then_some(keypad == 48), "{skips:?}");
+        all.push(phone.actions());
+        phone.show(Front::Home);
+        sleep(Duration::from_secs(5)).await;
+    }
+    assert!(all.iter().all(|actions| *actions == all[1]), "{all:?}");
+}
+
+/// The command line gets the numbers with the answer to everything else, as a step
+/// of their own after all others. Only the command that asked for them has them.
+#[tokio::test(start_paused = true)]
+async fn the_time_to_compare_keys_is_a_step_of_its_own() {
+    use crate::cli::{
+        answer::{Press, Request, Wait},
+        rules::Rules,
+        session::Session,
+    };
+    let store = temporary();
+    let (phone, _control, _calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    phone.state().list_faults.clear();
+    phone.show(Front::App(CALCULATOR.into()));
+    let rules = Rules::in_folder(store.dir().to_owned());
+    let mut session = Session::start(phone.clone(), Limits::default(), rules);
+    let tap = Request::TapNamed {
+        named: Named::only("5".into(), None),
+        press: Press::Once,
+        wait: Wait::Seen,
+        show: false,
+    };
+    for is_timed in [false, true, false] {
+        session.time(is_timed);
+        let answer = session.handle(&tap, &|_| {}).await;
+        assert_eq!(answer.outcome, crate::cli::answer::Ending::Sent);
+        assert_eq!(answer.skips.pad_clear.is_some(), is_timed);
+        let steps: Vec<_> = answer.timing.iter().map(|step| &*step.step).collect();
+        let counted = steps.iter().position(|step| *step == "diagnostics");
+        assert_eq!(counted, is_timed.then(|| steps.len() - 1), "{steps:?}");
+    }
+}
+
+/// What the listener said before permission leads to a new reading, as the same
+/// does after it. Then only that reading counts, and what it shows is checked
+/// like for any other.
+#[test]
+fn a_clear_goes_by_the_new_reading_whenever_it_was_read_again() {
+    let looks = looks_that_read_again();
+    for (scene, expected) in [
+        ("same", true),
+        ("place", true),
+        ("kind", false),
+        ("name", false),
+        // The same key, but as this makes it unusual, it is read twice.
+        ("value", true),
+        ("number", false),
+        ("window", false),
+    ] {
+        for &(look, before) in &looks {
+            let (down, reads) = paused(read_again_at_look(look, scene, None)).unwrap();
+            let at = |x: f64| format!("down {:.3} {:.3}", x / 428., 160. / 926.);
+            let place = at(if scene == "place" { 152. } else { 140. });
+            let tag = format!("{scene} look {look} before {before}");
+            assert_eq!(down, expected.then_some(place), "{tag}");
+            if expected {
+                assert_eq!(reads, 1 + usize::from(scene == "value"), "{tag}");
+            }
+        }
+    }
+}
+
+/// The same for what comes at any time after that, up to the finger. Each of these
+/// takes a while, so they run side by side.
+mod a_clear_that_was_read_again_counts_all_that_comes_then {
+    use super::counts_all_that_comes_then as counts;
+
+    #[test]
+    fn touch() {
+        counts("touch");
+    }
+
+    #[test]
+    fn app() {
+        counts("app");
+    }
+
+    #[test]
+    fn home() {
+        counts("home");
+    }
+
+    #[test]
+    fn lock() {
+        counts("lock");
+    }
+
+    #[test]
+    fn protected() {
+        counts("protected");
+    }
+
+    #[test]
+    fn picture() {
+        counts("picture");
+    }
+
+    #[test]
+    fn number_and_picture() {
+        counts("number and picture");
+    }
+}
+
+fn counts_all_that_comes_then(scene: &'static str) {
+    let looks = looks_that_read_again();
+    // Two of each way, and every 25 ms between all four.
+    let of = |way| looks.iter().filter(move |(_, before)| *before == way);
+    let looks = of(true).take(2).chain(of(false).take(2));
+    let mut came = [0, 0];
+    for (&(look, before), first) in looks.zip([0, 25, 50, 75]) {
+        for after in (first..1500).step_by(100) {
+            let run = read_again_at_look(look, scene, Some(after));
+            if let Some((down, _)) = paused(run) {
+                came[usize::from(before)] += 1;
+                assert_eq!(down, None, "{scene} look {look} {before} after {after}");
+            }
+        }
+    }
+    assert!(came.iter().all(|came| *came > 5), "{scene}: {came:?}");
+}
+
+/// Where a gap makes it read everything once more, and whether the keys that came
+/// with the result were given up before permission.
+fn looks_that_read_again() -> Vec<(usize, bool)> {
+    let looks = (1..=40).filter_map(|look| {
+        let (_, calls) = paused(gap_at_look(look, |_| {}));
+        let skips = *calls.skips();
+        let before = skips.map.is_some_and(|map| map.unused.is_some());
+        (skips.read_again == Some(true)).then_some((look, before))
+    });
+    let looks: Vec<_> = looks.collect();
+    for way in [false, true] {
+        assert!(looks.iter().filter(|(_, before)| *before == way).count() > 1);
+    }
+    looks
+}
+
+/// `then` comes with the gap.
+async fn gap_at_look(look: usize, then: impl FnOnce(&Fake) + Send + 'static) -> (Fake, Calls) {
+    let (phone, control, calls, read, _store) = given(Given::WithKeys).await;
+    tells_number(&phone, SHOWN);
+    let device = phone.clone();
+    phone.at_look(look, move || {
+        let log = device.state().log.clone();
+        log.misses_a_beat();
+        log.record(&Front::App(CALCULATOR.into()));
+        log.reconciled();
+        then(&device);
+    });
+    let _ = clear_once(&control, read).await;
+    (phone, calls)
+}
+
+/// Where the finger went, and how many readings came before. `None` if something
+/// came `after` so many ms, and the finger was down by then.
+async fn read_again_at_look(
+    look: usize,
+    scene: &'static str,
+    after: Option<u64>,
+) -> Option<(Option<String>, usize)> {
+    let is_down = |action: &String| action.starts_with("down");
+    let came_first = Arc::new(Mutex::new(after.is_none()));
+    let first = came_first.clone();
+    let (phone, calls) = gap_at_look(look, move |phone| {
+        let Some(after) = after else {
+            return changes_scene(phone, scene);
+        };
+        let phone = phone.clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(after)).await;
+            *first.lock().unwrap() = !phone.actions().iter().any(is_down);
+            changes_scene(&phone, scene);
+        });
+    })
+    .await;
+    let came_first = *came_first.lock().unwrap();
+    let downs: Vec<_> = phone.actions().into_iter().filter(is_down).collect();
+    assert!(downs.len() < 2, "{scene} {look} {after:?}");
+    came_first.then(|| (downs.into_iter().next(), calls.begun("read elements")))
+}
+
+/// Nothing tells of it, and the picture stays as it was, unless it is said so.
+fn changes_scene(phone: &Fake, scene: &str) {
+    if matches!(scene, "touch" | "app" | "home" | "lock" | "protected") {
+        return tells(phone, scene);
+    }
+    let mut state = phone.state();
+    let elements = &mut state.tree.as_mut().unwrap().elements;
+    let clear = elements
+        .iter()
+        .position(|e| e.name.as_deref() == Some(CLEAR));
+    let clear = clear.unwrap();
+    match scene {
+        "place" => {
+            for element in elements.iter_mut() {
+                element.frame.as_mut().unwrap()[0] += 12.;
+            }
+        }
+        "kind" => elements[clear].traits = Some(1 << 6),
+        "name" => elements[clear].name = Some("Send payment".into()),
+        "value" => elements[clear].value = Some("1".into()),
+        "number" => {
+            elements.last_mut().unwrap().identifier = Some("StandardInputView;value:7".into());
+        }
+        "window" => elements.push(RawElement {
+            name: Some("Allow".into()),
+            traits: Some(1),
+            frame: Some([40., 90., 340., 300.]),
+            ..RawElement::default()
+        }),
+        "picture" => state.keypad = Some(222),
+        "number and picture" => {
+            elements.last_mut().unwrap().identifier = Some("StandardInputView;value:7".into());
+            state.display_pixel = 222;
+        }
+        _ => {}
     }
 }
 

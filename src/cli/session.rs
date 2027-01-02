@@ -20,7 +20,7 @@ use super::{
         self, Answer, Ending, Glance, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press,
         Problem, Request, Step, Unchecked, Wait, Way, Why,
     },
-    calls::{Calls, Measured},
+    calls::{Calls, Measured, Timed},
     checks::{self, Kind},
     devices::Found,
     labs::{self, Used},
@@ -129,6 +129,8 @@ pub(crate) struct For {
 pub struct Session {
     control: Control,
     calls: Calls,
+    /// Only for the next request.
+    is_timed: bool,
     rules: Rules,
     /// Part of every capture name, so that names from another process never fit.
     id: String,
@@ -317,6 +319,7 @@ impl Session {
         Self {
             control,
             calls,
+            is_timed: false,
             rules,
             id: id[..8].to_owned(),
             seen: None,
@@ -364,6 +367,11 @@ impl Session {
     pub(crate) fn stop_with(&mut self, halt: Halt, ending: CancellationToken) {
         self.halt = halt;
         self.ending = ending;
+    }
+
+    /// For the next request, if it came with `--timing`.
+    pub(crate) fn time(&mut self, is_timed: bool) {
+        self.is_timed = is_timed;
     }
 
     /// For the next request.
@@ -464,6 +472,7 @@ impl Session {
             steps: Vec::new(),
         };
         self.calls.clear();
+        let timed = std::mem::take(&mut self.is_timed).then(|| self.calls.time());
         // The one before may have been cut off.
         self.labs.take();
         if request.is_input() {
@@ -530,6 +539,12 @@ impl Session {
                 _ => "launch refused",
             };
             timer.add(&[(stage, Duration::ZERO)]);
+        }
+        // Whatever was asked for has its answer, and only the command line that
+        // wants to see the numbers waits for them.
+        if let Some(timed) = timed.filter(Timed::has_any) {
+            let count = tokio::task::spawn_blocking(move || timed.measure());
+            let _ = timer.time("diagnostics", count).await;
         }
         answer.timing = timer.steps;
         answer.calls = self.calls.since(start);

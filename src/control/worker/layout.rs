@@ -133,10 +133,16 @@ impl Layout {
         format!("{:x}", Sha256::digest(data))
     }
 
+    /// A key with two names is in here twice, and in there once.
     fn centers(&self) -> pads::Centers {
-        let keys = self.keys.values();
-        keys.map(|[x, y]| [x / self.width, y / self.height])
-            .collect()
+        let mut centers = pads::Centers::new();
+        for [x, y] in self.keys.values() {
+            let center = [x / self.width, y / self.height];
+            if !centers.contains(&center) {
+                centers.push(center);
+            }
+        }
+        centers
     }
 
     fn agrees(&self, tree: &Tree) -> bool {
@@ -529,7 +535,7 @@ impl<C: Connect> Worker<C> {
 
     fn compared_pad(&mut self, is_same: bool, saved: &Layout) {
         self.launch_trace().pad_match = Some(is_same);
-        if is_same {
+        if is_same || !self.is_timed() {
             return;
         }
         let learned = self.reader.state.layouts.learned.as_ref();
@@ -651,7 +657,9 @@ impl<C: Connect> Worker<C> {
         };
         layout.check = layout.checksum(&version, frame, pixels);
         self.compare_pad_later(&layout.check);
-        let learned = now.and_then(|now| pads::Learned::new(now, from, layout.check.clone()));
+        let learned = now
+            .filter(|_| self.is_timed())
+            .and_then(|now| pads::Learned::new(now, from, layout.check.clone()));
         self.reader.state.layouts.learned = learned;
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let history = batch::TapEvents::before_launch(rev.as_ref(), Some(view.front));

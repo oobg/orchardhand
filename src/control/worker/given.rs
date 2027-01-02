@@ -2,12 +2,13 @@
 //! out without its keys, or only after one more reading. Then the key is read
 //! anew, and that reading knows nothing of what came in between.
 use super::{batch::TapEvents, *};
-use crate::control::{AfterResult, Break, Broken, FrontRevision, TapFrame};
+use crate::control::{AfterResult, Break, Broken, FrontRevision, TapFrame, UnknownWhy};
 
 /// So many readers can have a result at once.
 const READERS: usize = 8;
 
-/// What was known when a result went out. No text of it is kept.
+/// What was known when a result went out. Its picture stays in memory until the
+/// next input or another connection, and its number only as a mark.
 pub(super) struct Given {
     reader: String,
     told: Told,
@@ -138,7 +139,7 @@ impl<C: Connect> Worker<C> {
             return Err(self.refuse_given(Some(why), AfterResult::News, Reason::Interrupted));
         }
         if news.is_ok() && looks_same {
-            self.skip(CalculatorSkip::AfterResult(None, AfterResult::Quiet));
+            self.skip(CalculatorSkip::AfterResult(None, AfterResult::Quiet, None));
             return Ok(());
         }
         self.compare_given(news.err().flatten(), Some(tree)).await
@@ -185,24 +186,26 @@ impl<C: Connect> Worker<C> {
         }
         let number = followed.number;
         let now = match (number, followed.display.clone()) {
-            (None, _) => None,
-            (_, Some(handle)) => self.ask_number(&handle).await?,
+            (None, _) => Err(UnknownWhy::NoResult),
+            (_, Some(handle)) => (self.ask_number(&handle).await?).ok_or(UnknownWhy::NoAnswer),
             (_, None) => tree
                 .and_then(display::number)
-                .and_then(|display| display.identifier.clone()),
+                .and_then(|display| display.identifier.clone())
+                .ok_or(UnknownWhy::NoDisplay),
         };
-        let now = now
-            .filter(|id| display::numeric_identifier(id))
-            .map(|id| tree::hidden_mark(&id));
-        let after = match (number, now) {
-            (Some(old), Some(now)) if old == now => AfterResult::SameNumber,
-            (Some(_), Some(_)) => {
+        let now = now.and_then(|id| match display::numeric_identifier(&id) {
+            true => Ok(tree::hidden_mark(&id)),
+            false => Err(UnknownWhy::NotANumber),
+        });
+        let (after, why) = match now {
+            Ok(now) if Some(now) == number => (AfterResult::SameNumber, None),
+            Ok(_) => {
                 let moved = Reason::ScreenMoved;
                 return Err(self.refuse_given(None, AfterResult::OtherNumber, moved));
             }
-            _ => AfterResult::Unknown,
+            Err(why) => (AfterResult::Unknown, Some(why)),
         };
-        self.skip(CalculatorSkip::AfterResult(by, after));
+        self.skip(CalculatorSkip::AfterResult(by, after, why));
         Ok(())
     }
 
@@ -228,7 +231,36 @@ impl<C: Connect> Worker<C> {
         if let Some(followed) = self.clears_given.take() {
             self.given.retain(|given| given.reader != followed.reader);
         }
-        self.skip(CalculatorSkip::AfterResult(by, after));
+        self.skip(CalculatorSkip::AfterResult(by, after, None));
         reason
+    }
+
+    /// The same when an older check refused first, as with the keys that came with
+    /// the result. It stays if nothing is known to have come since then, or if the
+    /// tap ended for another reason, because then the caller has not heard of it.
+    pub(super) fn spend_given(&mut self, reader: &str, reason: &Reason) {
+        let is_told = matches!(
+            reason,
+            Reason::Interrupted
+                | Reason::ScreenMoved
+                | Reason::WrongApp { .. }
+                | Reason::NotInFront(_)
+        );
+        let was_ended = self.halt.is_set() || self.unwanted().is_some();
+        if !is_told || was_ended || self.touched {
+            return;
+        }
+        let device = self.device.as_ref();
+        let now = device.and_then(Device::front_revision);
+        let picture = device.map_or(TapFrame::Missing, Device::tap_frame);
+        self.given.retain(|given| {
+            let can_compare = matches!(
+                (&given.picture, &picture),
+                (TapFrame::Current { .. }, TapFrame::Current { .. })
+            );
+            let is_new = matches!(given.news(now.as_ref()), Ok(Some(_)))
+                || can_compare && !seen::looks_same(&given.picture, &picture);
+            given.reader != reader || !is_new
+        });
     }
 }

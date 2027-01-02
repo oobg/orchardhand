@@ -35,6 +35,8 @@ pub enum ToKeeper {
         request: Request,
         /// How often the owner had taken control when this was asked for, if that is known.
         asked: Option<u64>,
+        /// It wants to see what was measured.
+        timing: bool,
     },
     /// The server wants the iPhone. What runs may end first.
     HandOver {

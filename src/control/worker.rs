@@ -1674,7 +1674,11 @@ impl<C: Connect> Worker<C> {
                     && matches!(tap.wait, Wait::Sent | Wait::Seen)
                     && tap.seen.is_none()
                     && snapshot::eligible(&tap.how);
+                let reader = tap.how.reader.clone();
                 let result = self.tap_read(tap, pick, Act::Press).await;
+                if let Err(why) = &result {
+                    self.spend_given(&reader, why);
+                }
                 if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent
                     && r.reason.is_none() && r.front_changed != Some(true) && !self.protected_seen)
                 {
@@ -4940,7 +4944,7 @@ impl<C: Connect> Worker<C> {
                         }
                         button.selected_at.unwrap_or_else(Instant::now)
                     };
-                    self.pad_keys = pads::centers(&button.screen.tree);
+                    self.note_keys(&button.screen.tree);
                     let way = self.pin_direction(button.screen.tree.screen.orientation)?;
                     let clear = if allow_clear {
                         let mut contact = button.map_clear(selected).ok_or(Reason::Interrupted)?;
@@ -5014,8 +5018,11 @@ impl<C: Connect> Worker<C> {
                 }
             }
             if from_map {
-                check_map = previous;
-                if check_map.is_some() {
+                let was_there = previous.is_some();
+                // A reading after everything was asked for again stands for
+                // itself, with its own places and the checks that follow.
+                check_map = previous.filter(|_| again.is_none());
+                if was_there {
                     self.skip(CalculatorSkip::Map(MapTrace {
                         unused: Some(unused),
                         ..MapTrace::default()
@@ -5104,7 +5111,7 @@ impl<C: Connect> Worker<C> {
                 Reason::ScreenMoved
             });
         }
-        self.pad_keys = pads::centers(&shown.tree);
+        self.note_keys(&shown.tree);
         // The tap could still be on another number than the one that was read.
         let clear = act == Act::Press
             && self.trust_events

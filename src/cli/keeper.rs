@@ -657,8 +657,17 @@ impl Keeper {
                 let _awaiting = is_for_the_loss.then(|| Counted::new(&self.awaiting));
                 return tell_event(&self.feed, &self.rules, event, millis, client).await;
             }
-            ToKeeper::Work { request, asked, .. } => {
+            ToKeeper::Work {
+                request,
+                asked,
+                timing,
+                ..
+            } => {
                 let _working = Active::begin(&self.working);
+                let asked = Along {
+                    since: asked,
+                    timing,
+                };
                 return self.work(client, &request, asked).await;
             }
             ToKeeper::HandOver { .. } => {
@@ -754,13 +763,13 @@ impl Keeper {
         let _ = wire::send(&mut to, &FromKeeper::Net(why), &result).await;
     }
 
-    async fn work(&self, client: Server, request: &Request, before: Option<u64>) {
+    async fn work(&self, client: Server, request: &Request, before: Along) {
         let (mut from, mut to) = tokio::io::split(client);
         let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
         // Before waiting for the turn, so that going on again allows nothing that
         // came while the owner had control.
         let asked = match self.rules.arrive() {
-            Ok(asked) => before.unwrap_or(asked),
+            Ok(asked) => before.since.unwrap_or(asked),
             Err(_) if request.only_locks() => {
                 let _ = timeout(BEFORE_LOCK, self.owner_was_noticed()).await;
                 0
@@ -838,6 +847,7 @@ impl Keeper {
             };
             let telling = Telling::begin(&self.control, request);
             session.stop_with(Halt::default(), ending.clone());
+            session.time(before.timing);
             let _running = is_login.then(|| self.logins.begin(&self.screen));
             let mut working = std::pin::pin!(session.handle_asked(request, asked, &tell));
             let mut stopping = std::pin::pin!(async {
@@ -1098,6 +1108,15 @@ async fn until_it_ended(dir: &Path) {
     }
 }
 
+/// What a command says along with its request.
+#[derive(Clone, Copy, Default)]
+pub struct Along {
+    /// What [`Rules::arrive`] said when the command began that it belongs to.
+    pub since: Option<u64>,
+    /// Came with `--timing`.
+    pub timing: bool,
+}
+
 /// Passes a request on, and starts the background process if there is none. `began`
 /// hears when the request has its turn. If the answer takes long and the iPhone is
 /// behind a relay, `say` hears that once per session.
@@ -1109,7 +1128,7 @@ pub async fn ask(
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
     let stop = CancellationToken::new();
-    ask_until(&stop, dir, address, request, None, say, began).await
+    ask_until(&stop, dir, address, request, Along::default(), say, began).await
 }
 
 /// Leave standard error to the ready signal. Without a listener for progress, do
@@ -1121,22 +1140,25 @@ pub(super) async fn ask_quietly(
     since: Option<u64>,
 ) -> Result<Answer> {
     let stop = CancellationToken::new();
-    pass(&stop, dir, address, request, since, &|_| {}, &|| {}).await
+    let asked = Along {
+        since,
+        ..Along::default()
+    };
+    pass(&stop, dir, address, request, asked, &|_| {}, &|| {}).await
 }
 
 /// The same, until the person stops it with `stop`. Then the answer says that nothing was
-/// sent only if the background process says that the request had not begun. `since`: what
-/// [`Rules::arrive`] said when the command began that this request belongs to.
+/// sent only if the background process says that the request had not begun.
 pub async fn ask_until(
     stop: &CancellationToken,
     dir: &Path,
     address: &Address,
     request: &Request,
-    since: Option<u64>,
+    asked: Along,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
-    let asked = ask_and_wait(stop, dir, address, request, since, say, began);
+    let asked = ask_and_wait(stop, dir, address, request, asked, say, began);
     let given_up = async {
         stop.cancelled().await;
         sleep(STOPPED).await;
@@ -1161,7 +1183,7 @@ async fn ask_and_wait(
     dir: &Path,
     address: &Address,
     request: &Request,
-    asked: Option<u64>,
+    asked: Along,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
@@ -1217,7 +1239,7 @@ async fn pass(
     dir: &Path,
     address: &Address,
     request: &Request,
-    since: Option<u64>,
+    Along { since, timing }: Along,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
@@ -1226,6 +1248,7 @@ async fn pass(
         address: address.clone(),
         request: request.clone(),
         asked,
+        timing,
     };
     // Whoever answers may only be there after the owner took control and returned it.
     let mut asked = match Rules::in_folder(dir.to_owned()).arrive() {

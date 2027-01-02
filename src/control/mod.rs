@@ -356,9 +356,10 @@ pub enum CalculatorSkip {
     ResultAgain(Option<Broken>, bool),
     Repeat(RepeatWhy),
     /// What came between a result and the Clear that was read anew for it.
-    AfterResult(Option<Broken>, AfterResult),
-    /// How much the keys differed in one comparison.
-    PadLook(PadKind, PadTrace),
+    AfterResult(Option<Broken>, AfterResult, Option<UnknownWhy>),
+    /// How much the keys differed in one comparison. Only if [`Device::is_timed`],
+    /// and it is for whoever gets this to count it once the answer is there.
+    PadLook(PadKind, Measure),
     /// What became of the keys that were read together with a result.
     Map(MapTrace),
     Unsure(UnsureTrace),
@@ -424,24 +425,60 @@ pub enum PadKind {
     Clear,
 }
 
-/// How much two pictures of the keys differ. Only counts, never where.
+/// Counts the differences between two pictures, which takes a moment.
+pub type Measure = Box<dyn FnOnce() -> PadTrace + Send>;
+
+/// How much two pictures differ in one part. Only counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PadDiff {
-    /// The most that one sample differs, of 255, on a key or beside it.
+pub struct PartDiff {
+    /// The most that one sample of brightness or color differs, of 255.
     pub max: u16,
-    /// So many samples of brightness or color on the keys differ at all.
-    pub points: u32,
+    /// So many samples differ where a comparison that allows for the compression
+    /// of the video would still call the pictures the same.
+    pub faint: u32,
+    /// So many differ where it would not.
+    pub strong: u32,
+}
+
+impl PartDiff {
+    fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn points(self) -> u64 {
+        u64::from(self.faint) + u64::from(self.strong)
+    }
+}
+
+/// How much two pictures of the keys differ, on the keys and in the parts around
+/// them. Never tells which key it was, or what it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PadDiff {
     /// On so many keys.
     pub keys: u32,
-    /// The same as `points`, for everything around the keys.
-    pub beside: u32,
+    /// So many of them differ strongly.
+    pub strong_keys: u32,
+    #[serde(skip_serializing_if = "PartDiff::is_none")]
+    pub on_keys: PartDiff,
+    /// Higher than the first row of keys.
+    #[serde(skip_serializing_if = "PartDiff::is_none")]
+    pub above: PartDiff,
+    /// In the rows of the keys, but on none of them.
+    #[serde(skip_serializing_if = "PartDiff::is_none")]
+    pub between: PartDiff,
+    /// Lower than the last row of keys.
+    #[serde(skip_serializing_if = "PartDiff::is_none")]
+    pub below: PartDiff,
 }
 
 impl PadDiff {
     /// Less than before, and nowhere more.
     fn faded_from(self, old: Self) -> bool {
-        let all = |diff: Self| u64::from(diff.points) + u64::from(diff.beside);
-        all(self) < all(old) && self.max <= old.max
+        let parts = |diff: Self| [diff.on_keys, diff.above, diff.between, diff.below];
+        let all = |diff| parts(diff).into_iter().map(PartDiff::points).sum::<u64>();
+        let pairs = parts(self).into_iter().zip(parts(old));
+        all(self) < all(old) && { pairs }.all(|(now, old)| now.max <= old.max)
     }
 }
 
@@ -540,6 +577,20 @@ pub enum AfterResult {
     News,
     /// Nobody could tell, and nothing speaks against it.
     Unknown,
+}
+
+/// Why the number could not be compared with the one in the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownWhy {
+    /// The result had none.
+    NoResult,
+    /// The new reading has no display that could be asked about.
+    NoDisplay,
+    /// It was asked about, and no answer came in time.
+    NoAnswer,
+    /// What came is not a number.
+    NotANumber,
 }
 
 /// The keys that were read together with a result, and why a Clear could not
@@ -1270,6 +1321,11 @@ pub trait Device: Send + 'static {
     fn stopped(&self, _kind: StopKind, _stage: StopStage) {}
     /// Optional local timing diagnostics. This never contacts the phone.
     fn calculator_skip(&self, _skip: CalculatorSkip) {}
+    /// Somebody wants to know how much pictures of the keys differ. Otherwise
+    /// none are kept for that.
+    fn is_timed(&self) -> bool {
+        false
+    }
     /// The decoder is caught up to this complete, marked picture on a
     /// continuous live stream. Never infer this from silence alone.
     fn stationary_frame(&self, _came: Instant) -> bool {

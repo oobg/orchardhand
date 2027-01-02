@@ -1,7 +1,7 @@
 //! How much the keys differ where a launch, a result or a Clear compares
-//! them, to tell a faint redraw from other keys. Nothing is decided by this,
-//! and it is only counted once the fingers are up. Pictures stay in memory
-//! until then, and only numbers go out.
+//! them, to tell a faint redraw from other keys. Nothing is decided by this.
+//! Only a command with `--timing` keeps pictures for it, in memory, and they are
+//! counted once it has its answer. Only numbers go out.
 
 use super::*;
 use crate::control::{ClearEnd, PadKind, PadTrace, TapFrame};
@@ -82,7 +82,7 @@ pub(super) fn ms_since(at: Instant) -> Option<u32> {
 }
 
 impl PadLook {
-    fn measure(&self) -> PadTrace {
+    fn measure(self) -> PadTrace {
         let against = |now: &Option<Arc<Picture>>| {
             let (old, now) = (self.reference.as_ref()?, now.as_ref()?);
             seen::difference(old, now, &self.regions, &self.keys)
@@ -107,15 +107,29 @@ impl<C: Connect> Worker<C> {
         picture_of(&self.device.as_ref()?.tap_frame())
     }
 
+    pub(super) fn is_timed(&self) -> bool {
+        self.device.as_ref().is_some_and(Device::is_timed)
+    }
+
+    pub(super) fn note_keys(&mut self, tree: &Tree) {
+        if self.is_timed() {
+            self.pad_keys = centers(tree);
+        }
+    }
+
     pub(super) fn looked(&mut self, look: PadLook) {
+        if !self.is_timed() {
+            return;
+        }
         self.pad_looks.retain(|old| old.kind != look.kind);
         self.pad_looks.push(look);
     }
 
-    /// Before the answer of a command goes out.
+    /// Before the answer of a command goes out. Nothing is counted yet.
     pub(super) fn tell_looks(&mut self) {
         for look in std::mem::take(&mut self.pad_looks) {
-            self.skip(CalculatorSkip::PadLook(look.kind, look.measure()));
+            let (kind, measure) = (look.kind, Box::new(move || look.measure()));
+            self.skip(CalculatorSkip::PadLook(kind, measure));
         }
     }
 

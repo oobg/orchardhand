@@ -526,9 +526,9 @@ pub(super) fn paint_over(picture: &mut Picture, from: f64) {
     }
 }
 
-/// Counts the samples of brightness and color that differ at all, on a key and
-/// beside them. A key reaches halfway to the next one. `None` if the pictures
-/// cannot be compared.
+/// Counts the samples of brightness and color that differ at all, on the keys
+/// and in the parts around them. A key reaches halfway to the next one, and two
+/// names of one key are one. `None` if the pictures cannot be compared.
 pub(super) fn difference(
     old: &Picture,
     now: &Picture,
@@ -543,24 +543,29 @@ pub(super) fn difference(
         return None;
     }
     let (x, y, width, height) = old.crop;
-    let centers: Vec<_> = keys
-        .iter()
-        .map(|key| {
-            (
-                x as f64 + key[0] * width as f64,
-                y as f64 + key[1] * height as f64,
-            )
-        })
-        .collect();
     // Squared, and so is the reach.
     let apart = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+    let mut centers: Vec<(f64, f64)> = vec![];
+    for key in keys {
+        let at = (
+            x as f64 + key[0] * width as f64,
+            y as f64 + key[1] * height as f64,
+        );
+        if centers.iter().all(|other| apart(*other, at) >= 1.) {
+            centers.push(at);
+        }
+    }
     let mut reach = f64::INFINITY;
     for (i, a) in centers.iter().enumerate() {
         for b in &centers[i + 1..] {
             reach = reach.min(apart(*a, *b) / 4.);
         }
     }
-    let mut hit = vec![false; centers.len()];
+    let rows = centers.iter().map(|key| key.1);
+    let first = rows.clone().fold(f64::INFINITY, f64::min) - reach.sqrt();
+    let last = rows.fold(f64::NEG_INFINITY, f64::max) + reach.sqrt();
+    // Whether anything differs on it, and whether strongly.
+    let mut hit = vec![(false, false); centers.len()];
     let mut all = crate::control::PadDiff::default();
     for region in regions {
         for span in spans(old, *region)? {
@@ -580,6 +585,7 @@ pub(super) fn difference(
                 let in_row: Vec<_> = (centers.iter().enumerate())
                     .filter(|(_, key)| (key.1 - y).powi(2) <= reach)
                     .collect();
+                let shift = depth.saturating_sub(8);
                 for (i, (a, b)) in a.chunks(8).zip(b.chunks(8)).enumerate() {
                     let deltas = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
                     let (mut points, mut most) = (0, 0);
@@ -590,22 +596,31 @@ pub(super) fn difference(
                     if points == 0 {
                         continue;
                     }
-                    // As if every sample had 8 bits, and never down to 0.
-                    all.max = all.max.max(most.div_ceil(1 << depth.saturating_sub(8)));
+                    let is_strong = !is_noise(a, b, shift);
                     let column = span.columns.start + i * 8 + a.len() / 2;
                     let at = ((column * dx) as f64, y);
-                    match in_row.iter().find(|(_, key)| apart(**key, at) <= reach) {
+                    let part = match in_row.iter().find(|(_, key)| apart(**key, at) <= reach) {
                         Some((key, _)) => {
-                            hit[*key] = true;
-                            all.points += points;
+                            hit[*key].0 = true;
+                            hit[*key].1 |= is_strong;
+                            &mut all.on_keys
                         }
-                        None => all.beside += points,
+                        None if y < first => &mut all.above,
+                        None if y > last => &mut all.below,
+                        None => &mut all.between,
+                    };
+                    // As if every sample had 8 bits, and never down to 0.
+                    part.max = part.max.max(most.div_ceil(1 << shift));
+                    match is_strong {
+                        true => part.strong += points,
+                        false => part.faint += points,
                     }
                 }
             }
         }
     }
-    all.keys = hit.into_iter().filter(|hit| *hit).count() as u32;
+    all.keys = hit.iter().filter(|hit| hit.0).count() as u32;
+    all.strong_keys = hit.iter().filter(|hit| hit.1).count() as u32;
     Some(all)
 }
 
@@ -700,6 +715,19 @@ pub(super) fn looks_same(old: &TapFrame, now: &TapFrame) -> bool {
     from == to && similar(a, b, Orientation::Portrait)
 }
 
+/// Whether the compression alone can explain how a run of up to 8 samples differs.
+fn is_noise(a: &[u16], b: &[u16], shift: u8) -> bool {
+    let mut sum = 0;
+    for (x, y) in a.iter().zip(b) {
+        let delta = x.abs_diff(*y) >> shift;
+        if delta > 48 {
+            return false;
+        }
+        sum += delta;
+    }
+    usize::from(sum) <= 8 * a.len()
+}
+
 // HEVC is lossy. Compare small local runs in every plane so a changed
 // digit cannot disappear in an average over a mostly stationary screen.
 fn similar(a: &Picture, b: &Picture, way: Orientation) -> bool {
@@ -752,18 +780,9 @@ fn similar(a: &Picture, b: &Picture, way: Orientation) -> bool {
             if left == right {
                 continue;
             }
-            for (a, b) in left.chunks(8).zip(right.chunks(8)) {
-                let mut sum = 0;
-                for (x, y) in a.iter().zip(b) {
-                    let delta = x.abs_diff(*y) >> shift;
-                    if delta > 48 {
-                        return false;
-                    }
-                    sum += delta;
-                }
-                if usize::from(sum) > 8 * a.len() {
-                    return false;
-                }
+            let mut runs = left.chunks(8).zip(right.chunks(8));
+            if !runs.all(|(a, b)| is_noise(a, b, shift)) {
+                return false;
             }
         }
     }
@@ -808,8 +827,8 @@ fn a_video_comparison_uses_only_the_display_crop_on_every_plane() {
 
 #[cfg(test)]
 #[test]
-fn a_difference_is_counted_by_keys_and_scaled_to_eight_bits() {
-    use crate::control::PadDiff;
+fn a_difference_is_counted_by_parts_and_scaled_to_eight_bits() {
+    use crate::control::{PadDiff, PartDiff};
     // Two keys with their centers 40 pixels apart.
     let keys = [[0.25, 0.5], [0.75, 0.5]];
     let whole = [Region::rows(0., 1.)];
@@ -822,33 +841,66 @@ fn a_difference_is_counted_by_keys_and_scaled_to_eight_bits() {
         now.planes[0].row_mut(60)[16..24].fill(of(5));
         now.planes[0].row_mut(61)[20] = of(19);
         let one = PadDiff {
-            max: 19,
-            points: 9,
             keys: 1,
-            beside: 0,
+            on_keys: PartDiff {
+                max: 19,
+                faint: 9,
+                strong: 0,
+            },
+            ..PadDiff::default()
         };
         assert_eq!(count(&now), one);
+        // One sample is enough, or a little in all of a run.
+        for (columns, by) in [(16..17, 49), (16..24, 9)] {
+            let mut now = plain.clone();
+            now.planes[0].row_mut(60)[columns.clone()].fill(of(by));
+            let found = count(&now);
+            assert_eq!((found.keys, found.strong_keys), (1, 1));
+            let strong = columns.len() as u32;
+            let on_keys = PartDiff {
+                max: by,
+                faint: 0,
+                strong,
+            };
+            assert_eq!(found.on_keys, on_keys);
+            let frame = |picture: &Picture| TapFrame::Current {
+                picture: std::sync::Arc::new(picture.clone()),
+                generation: 1,
+                came: Instant::now(),
+            };
+            assert!(!looks_same(&frame(&plain), &frame(&now)));
+        }
         // Color has half the rows and columns.
         now.planes[1].row_mut(30)[30] = of(7);
-        let two = PadDiff {
-            points: 10,
-            keys: 2,
-            ..one
-        };
+        let mut two = one;
+        (two.keys, two.on_keys.faint) = (2, 10);
         assert_eq!(count(&now), two);
         now.planes[0].row_mut(5)[3] = of(125);
         let all = PadDiff {
-            max: 125,
-            beside: 1,
+            above: PartDiff {
+                max: 125,
+                faint: 0,
+                strong: 1,
+            },
             ..two
         };
         assert_eq!(count(&now), all);
+        // A second name for a key changes nothing.
+        let twice = [keys[0], keys[1], keys[0]];
+        assert_eq!(difference(&plain, &now, &whole, &twice), Some(all));
+        let mut low = now.clone();
+        low.planes[0].row_mut(110)[3] = of(3);
+        low.planes[0].row_mut(75)[40] = of(2);
+        let found = count(&low);
+        assert_eq!((found.below.max, found.below.faint), (3, 1));
+        assert_eq!((found.between.max, found.between.faint), (2, 1));
         // Only what was compared counts.
         let low = [Region::rows(0.4, 1.)];
         assert_eq!(difference(&plain, &now, &low, &keys), Some(two));
         // Without keys, everything is beside them.
         let none = difference(&plain, &now, &whole, &[]).unwrap();
-        assert_eq!((none.points, none.keys, none.beside), (0, 0, 11));
+        assert_eq!((none.keys, none.on_keys), (0, PartDiff::default()));
+        assert_eq!((none.between.faint, none.between.strong), (10, 1));
         paint_over(&mut now, 0.4);
         assert_eq!(count(&now), two);
         let other = Picture::new(80, 122, 1, depth, depth);
@@ -858,7 +910,8 @@ fn a_difference_is_counted_by_keys_and_scaled_to_eight_bits() {
     let plain = Picture::new(80, 120, 1, 10, 10);
     let mut now = plain.clone();
     now.planes[0].row_mut(60)[20] = 1;
-    assert_eq!(difference(&plain, &now, &whole, &keys).unwrap().max, 1);
+    let least = difference(&plain, &now, &whole, &keys).unwrap();
+    assert_eq!((least.on_keys.max, least.on_keys.faint), (1, 1));
 }
 
 #[cfg(test)]

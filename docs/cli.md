@@ -1449,15 +1449,21 @@ or `none` if nothing asked again.
 `read_again` tells whether everything was read and checked once more after that, and `result_again` the same for a
 result after the last tap.
 `after_result` appears when a clear key was read anew after a result: `quiet`, `same_number` or `unknown` if it could be
-tapped, and `news` or `other_number` if not.
+tapped, and `news` or `other_number` if not. For `unknown`, `after_unknown` tells why the number could not be compared:
+`no_result` (the result had none), `no_display` (the new reading has none to ask about), `no_answer` or `not_a_number`.
 `pad_saved`, `pad_settle` and `pad_clear` tell how much the keys of Calculator differed from an earlier picture: from
 the saved layout, before a result was read, and after a tap with `--wait seen`. `first` and `last` are the first and the
-last look, and `between` compares these two. In each, `max` is the largest difference of 255, `points` how many samples
-of brightness or color differ on the keys, `keys` on how many keys, and `beside` how many differ around them. `fades`
-tells whether the difference shrank, and `waited_ms` how long this took. `later_match` tells whether the saved layout
-matched later in the same launch. After a tap, `moved_ms`, `app_ms` and `still_ms` divide the time, and `end` is `quiet`,
-`seen`, `same` or `differs`, or what was still missing: `app`, `moving` or `picture`. A saved layout has no picture, so
-`first` and `last` need one that the same background process learned.
+last look, and `between` compares these two. Each tells on how many keys anything differs (`keys`) or differs strongly
+(`strong_keys`), and how much there is on the keys (`on_keys`), above the first row (`above`), in the rows of the keys but
+on none of them (`between`) and below the last row (`below`). A part without any difference is left out. In a part, `max`
+is the largest difference of 255, `faint` counts the samples of brightness or color whose difference the compression of
+the video can explain, and `strong` the others. `fades` tells whether the difference shrank, and `waited_ms` how long
+this took. `later_match` tells whether the saved layout matched later in the same launch. After a tap, `moved_ms`,
+`app_ms` and `still_ms` divide the time, and `end` is `quiet`, `seen`, `same` or `differs`, or what was still missing:
+`app`, `moving` or `picture`. A saved layout has no picture, so `first` and `last` need one that the same background
+process learned during an earlier command with `--timing`. Without `--timing`, no picture is kept for these fields. With
+it, the differences are counted after the iPhone has done everything and the other steps were timed. The command waits
+for that, and its time is the step `diagnostics`. `ohand do` leaves these fields out.
 `map` is about the keys that were read together with a result, and `unsure` about a result that was not relied on.
 `pad_gone` tells why a known or saved layout was not gone by any more, and `pad_file` what became of its file:
 `kept`, `size_only` or `deleted`. The reasons are `keys`, `version`, `kept_out`, `unfinished`, `monitor`, `file`, `news`,

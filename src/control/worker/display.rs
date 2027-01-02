@@ -329,6 +329,7 @@ impl<C: Connect> Worker<C> {
     pub(super) async fn settle_display(&mut self, end: &mut SequenceEnd) -> Result<(), Unread> {
         let display = end.display.as_ref().ok().and_then(Option::as_ref);
         let look = display
+            .filter(|_| self.is_timed())
             .and_then(|d| d.clear.as_ref())
             .map(snapshot::Clear::look);
         let began = Instant::now();

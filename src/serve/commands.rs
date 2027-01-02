@@ -24,7 +24,7 @@ use crate::{
     cli::{
         answer::{Answer, Request},
         devices::Found,
-        keeper::{HEARING, RECEIVING, pass_on, tell_event, tell_moves, tell_states},
+        keeper::{Along, HEARING, RECEIVING, pass_on, tell_event, tell_moves, tell_states},
         rules::Rules,
         saved::Address,
         session::describe,
@@ -134,7 +134,16 @@ impl Door {
                 self.address.proxy.is_none() && !self.relay_noted.swap(true, Ordering::Relaxed),
             ),
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.desk.screen(&self.rules))),
-            ToKeeper::Work { request, asked, .. } => {
+            ToKeeper::Work {
+                request,
+                asked,
+                timing,
+                ..
+            } => {
+                let asked = Along {
+                    since: asked,
+                    timing,
+                };
                 return self.work(client, request, asked).await;
             }
             ToKeeper::Follow { .. } => {
@@ -198,12 +207,12 @@ impl Door {
         }
     }
 
-    async fn work(&self, client: Server, request: Request, before: Option<u64>) {
+    async fn work(&self, client: Server, request: Request, before: Along) {
         let (mut from, mut to) = tokio::io::split(client);
         // Before waiting for the turn, so that going on again allows nothing that
         // came while the owner had control.
         let asked = match self.rules.arrive() {
-            Ok(asked) => before.unwrap_or(asked),
+            Ok(asked) => before.since.unwrap_or(asked),
             Err(_) if request.only_locks() => 0,
             Err(why) => {
                 let answer = FromKeeper::Done(Box::new(Answer::refused(&request, why)));
@@ -219,6 +228,7 @@ impl Door {
             request,
             rules,
             asked,
+            is_timed: before.timing,
             news,
             left: left.clone(),
             agent: None,

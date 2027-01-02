@@ -13,9 +13,9 @@ use tokio::time::Instant;
 use super::times::Observer;
 use crate::control::{
     Asking, BreakThen, Broken, Button, CalculatorSkip, Changes, Connect, Device, Fault, Front,
-    Fronts, Input, Launch, Listing, Naming, PadFile, PadKind, PadTrace, Powering, Reading, Say,
-    SkipReason, StopKind, StopStage, TapsStop, Touch, TreeReading, Turning, UnclearKind, VideoSkip,
-    watching::Film,
+    Fronts, Input, Launch, Listing, Measure, Naming, PadFile, PadKind, PadTrace, Powering, Reading,
+    Say, SkipReason, StopKind, StopStage, TapsStop, Touch, TreeReading, Turning, UnclearKind,
+    VideoSkip, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -85,6 +85,9 @@ pub struct Skips {
     pub result_again: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_result: Option<crate::control::AfterResult>,
+    /// Why that is `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_unknown: Option<crate::control::UnknownWhy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_gone: Option<crate::control::PadGone>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,12 +115,49 @@ struct Answers {
     broken_at: Option<Instant>,
 }
 
+/// What to count once the answer to a request with `--timing` is there.
+#[derive(Default)]
+struct Looks {
+    is_timed: bool,
+    list: Vec<(PadKind, Measure)>,
+}
+
+/// For one request with `--timing`. Others can use the same connection after it.
+pub struct Timed(Calls);
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        *self.0.looks() = Looks::default();
+    }
+}
+
+impl Timed {
+    pub fn has_any(&self) -> bool {
+        !self.0.looks().list.is_empty()
+    }
+
+    /// Counts what was kept since then.
+    pub fn measure(&self) {
+        let looks = std::mem::take(&mut self.0.looks().list);
+        for (kind, measure) in looks {
+            let trace = Some(measure());
+            let mut skips = self.0.skips();
+            match kind {
+                PadKind::Saved => skips.pad_saved = trace,
+                PadKind::Settle => skips.pad_settle = trace,
+                PadKind::Clear => skips.pad_clear = trace,
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Calls(
     Arc<Mutex<Vec<Done>>>,
     Observer,
     Arc<Mutex<Skips>>,
     Arc<Mutex<Answers>>,
+    Arc<Mutex<Looks>>,
     #[cfg(test)] Arc<Mutex<Vec<&'static str>>>,
 );
 
@@ -137,7 +177,17 @@ impl Calls {
         *self.skips() = Skips::default();
         *self.answers() = Answers::default();
         #[cfg(test)]
-        self.4.lock().unwrap().clear();
+        self.5.lock().unwrap().clear();
+    }
+
+    fn looks(&self) -> MutexGuard<'_, Looks> {
+        self.4.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Until the returned guard is dropped.
+    pub fn time(&self) -> Timed {
+        self.looks().is_timed = true;
+        Timed(self.clone())
     }
 
     pub(crate) fn skips(&self) -> MutexGuard<'_, Skips> {
@@ -212,7 +262,7 @@ impl Calls {
     /// How many calls of this kind began, including the one that still runs.
     #[cfg(test)]
     pub(crate) fn begun(&self, call: &'static str) -> usize {
-        self.4
+        self.5
             .lock()
             .unwrap()
             .iter()
@@ -223,7 +273,7 @@ impl Calls {
     /// Also counts a call that is dropped halfway.
     fn begin(&self, call: &'static str) -> Running {
         #[cfg(test)]
-        self.4.lock().unwrap().push(call);
+        self.5.lock().unwrap().push(call);
         Running {
             calls: self.clone(),
             call,
@@ -510,7 +560,7 @@ impl<D: Device> Device for Measured<D> {
     fn calculator_skip(&self, skip: CalculatorSkip) {
         if let CalculatorSkip::Again(broken, _)
         | CalculatorSkip::ResultAgain(broken, _)
-        | CalculatorSkip::AfterResult(broken, _) = &skip
+        | CalculatorSkip::AfterResult(broken, ..) = &skip
         {
             self.calls.broken(*broken);
         }
@@ -553,16 +603,14 @@ impl<D: Device> Device for Measured<D> {
             CalculatorSkip::ResultAgain(_, again) => {
                 skips.result_again = Some(again);
             }
-            CalculatorSkip::AfterResult(_, after) => {
-                skips.after_result = Some(after);
+            CalculatorSkip::AfterResult(_, after, why) => {
+                (skips.after_result, skips.after_unknown) = (Some(after), why);
             }
-            CalculatorSkip::PadLook(kind, trace) => {
-                let field = match kind {
-                    PadKind::Saved => &mut skips.pad_saved,
-                    PadKind::Settle => &mut skips.pad_settle,
-                    PadKind::Clear => &mut skips.pad_clear,
-                };
-                *field = Some(trace);
+            CalculatorSkip::PadLook(kind, measure) => {
+                let mut looks = self.calls.looks();
+                if looks.is_timed {
+                    looks.list.push((kind, measure));
+                }
             }
             CalculatorSkip::Repeat(why) => {
                 skips.repeat_why.get_or_insert(why);
@@ -580,6 +628,10 @@ impl<D: Device> Device for Measured<D> {
                 skips.unsure.get_or_insert(trace);
             }
         };
+    }
+
+    fn is_timed(&self) -> bool {
+        self.calls.looks().is_timed
     }
 
     fn stationary_frame(&self, came: tokio::time::Instant) -> bool {
