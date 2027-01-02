@@ -83,6 +83,9 @@ pub struct Skips {
     pub read_again: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_again: Option<bool>,
+    /// Why that one was of no use either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_unread: Option<crate::control::ResultUnread>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_result: Option<crate::control::AfterResult>,
     /// Why that is `unknown`.
@@ -104,6 +107,9 @@ pub struct Skips {
     pub pad_clear: Option<PadTrace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsure: Option<crate::control::UnsureTrace>,
+    /// The same for the next reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure_again: Option<crate::control::UnsureTrace>,
 }
 
 /// What was asked about the app in front during a request, for [`Skips`].
@@ -636,6 +642,9 @@ impl<D: Device> Device for Measured<D> {
             CalculatorSkip::ResultAgain(_, again) => {
                 skips.result_again = Some(again);
             }
+            CalculatorSkip::ResultUnread(why) => {
+                skips.result_unread.get_or_insert(why);
+            }
             CalculatorSkip::AfterResult(_, after, why) => {
                 (skips.after_result, skips.after_unknown) = (Some(after), why);
             }
@@ -658,7 +667,11 @@ impl<D: Device> Device for Measured<D> {
             CalculatorSkip::Launch(trace) => skips.launch = Some(trace),
             CalculatorSkip::Map(trace) => skips.map.get_or_insert_default().add(trace),
             CalculatorSkip::Unsure(trace) => {
-                skips.unsure.get_or_insert(trace);
+                if skips.unsure.is_none() {
+                    skips.unsure = Some(trace);
+                } else {
+                    skips.unsure_again.get_or_insert(trace);
+                }
             }
         };
     }

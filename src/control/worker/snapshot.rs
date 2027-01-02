@@ -2,7 +2,7 @@
 //! screen and the separate candidate for a repeated button.
 
 use super::*;
-use crate::control::PermitWhy;
+use crate::control::{PermitWhy, RepeatWhy};
 
 // The isolated reply is never a reusable screen. Only a previously
 // identified All Clear with unchanged keypad pixels can be offered once.
@@ -147,6 +147,8 @@ pub(super) struct Snapshot {
     began: Instant,
     video: Option<(Scene, Changes)>,
     frame: Option<seen::FrameMark>,
+    /// Only as a mark. A quick reading has none.
+    pub(super) number: Option<u64>,
     pub(super) tree: Tree,
 }
 
@@ -303,6 +305,20 @@ impl Snapshot {
             && self.tree.elements == tree.elements
     }
 
+    /// The same, except that the elements may be somewhere else.
+    fn agrees_but_for_places(&self, tree: &Tree) -> bool {
+        let (old, new) = (&self.tree.elements, &tree.elements);
+        tree.is_known_screen()
+            && self.tree.front == tree.front
+            && self.tree.screen == tree.screen
+            && old.len() == new.len()
+            && old.iter().zip(new).all(|(old, new)| {
+                let mut old = old.clone();
+                (old.frame, old.tap) = (new.frame, new.tap);
+                old == *new
+            })
+    }
+
     /// In what, once they do not agree. Never tells what was read.
     fn differs(&self, tree: &Tree) -> MapDiffers {
         let (old, new) = (&self.tree.elements, &tree.elements);
@@ -319,13 +335,31 @@ impl Snapshot {
                 let value = a.value != b.value || a.value_status != b.value_status;
                 let state = a.on != b.on || a.enabled != b.enabled || a.focused != b.focused;
                 let identifier = a.identifier != b.identifier;
+                if place {
+                    let moved = if crate::elements::calculator_key(tree, b) {
+                        &mut all.moved_keys
+                    } else if crate::elements::calculator_clear(tree, b) {
+                        &mut all.moved_clear
+                    } else {
+                        &mut all.moved_others
+                    };
+                    let moved = moved.get_or_insert_default();
+                    moved.count = moved.count.saturating_add(1);
+                    moved.tenths = moved.tenths.max(tenths(a, b));
+                }
                 all.kind |= kind;
                 all.place |= place;
                 all.name |= name;
                 all.value |= value;
                 all.state |= state;
                 all.identifier |= identifier;
-                all.other |= !(kind || place || name || value || state || identifier);
+                if !(kind || name || value || state) {
+                    // These explain more that differs. A place does not.
+                    let mut old = a.clone();
+                    (old.frame, old.tap) = (b.frame, b.tap);
+                    old.identifier.clone_from(&b.identifier);
+                    all.other |= old != *b;
+                }
             }
         }
         all.other |= all == MapDiffers::default();
@@ -335,6 +369,17 @@ impl Snapshot {
     pub(super) fn delivered(&self) -> bool {
         !self.refreshed && self.tree.told.is_set()
     }
+}
+
+/// How far apart the same element is in two readings, in tenths of a point.
+fn tenths(a: &tree::Element, b: &tree::Element) -> u32 {
+    let edges = |f: tree::Frame| [f.x, f.y, f.x + f.width, f.y + f.height];
+    let frames = a.frame.zip(b.frame).map(|(a, b)| (edges(a), edges(b)));
+    let taps = a.tap.zip(b.tap);
+    let frames = frames.into_iter().flat_map(|(a, b)| a.into_iter().zip(b));
+    let taps = taps.into_iter().flat_map(|(a, b)| [(a.x, b.x), (a.y, b.y)]);
+    let most = frames.chain(taps).map(|(a, b)| (a - b).abs());
+    (most.fold(0., f64::max) * 10.).ceil() as u32
 }
 
 pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
@@ -648,6 +693,10 @@ impl<C: Connect> Worker<C> {
         if let Some(mut snapshot) = self.remember_map(&key, quick, view, began, frame) {
             // Never authorize a tap with a result the caller did not receive.
             snapshot.tree.told = read.tree.told.clone();
+            snapshot.number = display::number(&read.tree)
+                .and_then(|e| e.identifier.as_deref())
+                .filter(|id| display::numeric_identifier(id))
+                .map(tree::hidden_mark);
             if how.is_result
                 && let Some(frame) = snapshot.frame
             {
@@ -802,6 +851,7 @@ impl<C: Connect> Worker<C> {
             began,
             video,
             frame,
+            number: None,
             tree: screen_copy(tree)?,
         })
     }
@@ -886,8 +936,8 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Which part of a comparison failed, in the order in which it is made.
-    pub(super) fn why_not_repeated(&mut self, cached: &Snapshot) -> crate::control::RepeatWhy {
-        use crate::control::{RepeatWhy, TapFrame};
+    pub(super) fn why_not_repeated(&mut self, cached: &Snapshot) -> RepeatWhy {
+        use crate::control::TapFrame;
         if self.look_after.is_some() {
             return RepeatWhy::Unsure;
         }
@@ -1037,6 +1087,22 @@ impl<C: Connect> Worker<C> {
         Ok(self.can_repeat(button))
     }
 
+    /// Whether these keys could only not be gone by because no picture came after
+    /// the choice. What the iPhone told, the video and every pixel are as they
+    /// were during the reading, and the picture is known to be the last one, which
+    /// the next try needs. The keys of a result have a proof of their own.
+    pub(super) fn is_only_late(&mut self, button: &Button) -> bool {
+        let is_late = !button.is_result()
+            && button.why_unused() == MapUnused::Late
+            && self.why_not_repeated(&button.screen) == RepeatWhy::Unproven
+            && self.stationary_mark() == button.screen.frame;
+        if is_late {
+            self.repeat_why = Some(RepeatWhy::Unproven);
+            self.skip(CalculatorSkip::Repeat(RepeatWhy::Unproven));
+        }
+        is_late
+    }
+
     // Only a plain absence of new pixels can restart selection. Never
     // retry an interrupted decoder, a changed toolbar or a rejected
     // marked picture. This check confers no permission to touch.
@@ -1087,7 +1153,7 @@ impl<C: Connect> Worker<C> {
             // Observe the full screen once, never reselect even if the
             // original pixels have returned while the scan was in flight.
             *why = PermitWhy::FrameChanged;
-            self.skip(CalculatorSkip::Repeat(crate::control::RepeatWhy::Bounds));
+            self.skip(CalculatorSkip::Repeat(RepeatWhy::Bounds));
             let how = Read {
                 keep_out: self.keep_out.clone(),
                 ..Read::default()
@@ -1107,7 +1173,6 @@ impl<C: Connect> Worker<C> {
     /// last one. Only that alone may be tried again. Other pixels, motion and
     /// anything that the iPhone told are final here.
     pub(super) fn not_finished(&mut self, button: &Button) -> Reason {
-        use crate::control::RepeatWhy;
         let why = self.why_not_repeated(&button.screen);
         if matches!(why, RepeatWhy::NoPicture | RepeatWhy::Unproven) {
             self.repeat_why.get_or_insert(why);
@@ -1202,11 +1267,14 @@ impl<C: Connect> Worker<C> {
     /// The listener can still say Calculator at both ends of an AX scan
     /// after a silent switch. Check independently before reading. A failed
     /// comparison must stop the batch. A retry would lose the delivered map.
+    /// After [`Self::look_again`] the app was asked for already, and the picture
+    /// was the same, so only the places may be others. The new ones count.
     pub(super) async fn recheck_map(
         &mut self,
         button: &Button,
         how: &Read,
         expect: &mut Option<Expect>,
+        is_again: bool,
     ) -> Result<Shown, Reason> {
         // A full AX map can be compared again during a decoder gap on a
         // live stream. An isolated result has no complete tree to compare.
@@ -1228,8 +1296,10 @@ impl<C: Connect> Worker<C> {
             })
         };
         let unchanged = !button.clear_only || matches_result(self);
-        self.ask_for(&Expect::App(crate::elements::CALCULATOR.into()))
-            .await?;
+        if !is_again {
+            self.ask_for(&Expect::App(crate::elements::CALCULATOR.into()))
+                .await?;
+        }
         self.check_prepared_view()?;
         let mut shown = match self.read_to_tap(how, expect).await {
             Err(
@@ -1258,21 +1328,22 @@ impl<C: Connect> Worker<C> {
         } else {
             public_copy(&mut shown.tree)
         };
-        if !comparison
-            .as_ref()
-            .is_some_and(|tree| button.screen.agrees(tree))
-        {
-            self.skip(CalculatorSkip::Map(MapTrace {
-                stop: Some(match comparison {
-                    Some(_) => MapStop::Differs,
-                    None => MapStop::Withheld,
-                }),
-                differs: comparison.map(|tree| button.screen.differs(&tree)),
-                ..MapTrace::default()
-            }));
-            return Err(Reason::Interrupted);
+        let agrees = |tree| button.screen.agrees(tree);
+        if comparison.as_ref().is_some_and(agrees) {
+            return Ok(shown);
         }
-        Ok(shown)
+        let may_go = is_again
+            && (comparison.as_ref()).is_some_and(|tree| button.screen.agrees_but_for_places(tree));
+        self.skip(CalculatorSkip::Map(MapTrace {
+            stop: match comparison {
+                _ if may_go => None,
+                Some(_) => Some(MapStop::Differs),
+                None => Some(MapStop::Withheld),
+            },
+            differs: comparison.map(|tree| button.screen.differs(&tree)),
+            ..MapTrace::default()
+        }));
+        may_go.then_some(shown).ok_or(Reason::Interrupted)
     }
 
     fn map_stopped(&self, why: MapStop) {

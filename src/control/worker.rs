@@ -4922,6 +4922,7 @@ impl<C: Connect> Worker<C> {
             .then(|| self.prepared_view.clone().or_else(|| self.monitored()))
             .flatten();
         let mut again = None;
+        let mut is_late = false;
         if self.trust_events
             && matches!(&expect, Some(Expect::App(app)) if app == crate::elements::CALCULATOR)
             && (std::mem::take(&mut self.reader.state.layouts.changed_result)
@@ -4993,6 +4994,15 @@ impl<C: Connect> Worker<C> {
                                 continue;
                             }
                             unused = button.why_unused();
+                            // Nothing speaks against a Clear, but without a
+                            // later picture the places can be out of date.
+                            if let Some(start) = &start
+                                && self.is_only_late(button)
+                                && self.may_look_again(start, &expected)
+                            {
+                                again = Some((start.clone(), expected));
+                                is_late = true;
+                            }
                             break;
                         }
                         button.selected_at.unwrap_or_else(Instant::now)
@@ -5087,8 +5097,9 @@ impl<C: Connect> Worker<C> {
             if from_map {
                 let was_there = previous.is_some();
                 // A reading after everything was asked for again stands for
-                // itself, with its own places and the checks that follow.
-                check_map = previous.filter(|_| again.is_none());
+                // itself, with its own places and the checks that follow. If
+                // these keys were only late, all but the places has to agree.
+                check_map = previous.filter(|_| again.is_none() || is_late);
                 if was_there {
                     self.skip(CalculatorSkip::Map(MapTrace {
                         unused: Some(unused),
@@ -5118,8 +5129,10 @@ impl<C: Connect> Worker<C> {
             && matches!(&view, Some(v) if matches!(&v.front, Front::App(id) if id == crate::elements::CALCULATOR))
             && Box::pin(self.prime_clear()).await?;
         let rechecking = check_map.is_some();
+        let late_map = check_map.as_ref().filter(|_| is_late);
+        let number = late_map.and_then(|button| button.screen.number);
         let mut shown = match check_map {
-            Some(button) => Box::pin(self.recheck_map(&button, &how, &mut expect)).await?,
+            Some(button) => Box::pin(self.recheck_map(&button, &how, &mut expect, is_late)).await?,
             None => self.read_to_tap(&how, &mut expect).await?,
         };
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
@@ -5197,6 +5210,9 @@ impl<C: Connect> Worker<C> {
         {
             self.number_area = pads::number_area(&shown.tree);
             Box::pin(self.follow_given(&how, &shown.tree)).await?;
+            if let Some(number) = number {
+                Box::pin(self.follow_look(&how, &shown.tree, number)).await?;
+            }
         }
         if clear
             && shown.monitored

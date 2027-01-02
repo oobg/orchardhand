@@ -324,6 +324,42 @@ async fn events_show_every_tap_and_do_not_keep_the_connection() {
     assert_eq!(states(&(first + 2).into()), ["queued", "sent", "no_change"]);
 }
 
+/// When nobody can tell whether the screen changed, that is said beside the
+/// answer, which stays as it was for whatever reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tap_says_beside_its_answer_if_no_change_could_be_told() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let picture = folder.0.join("now.png");
+    let picture = picture.to_str().unwrap();
+    let tap = ["tap", "0.5", "0.5"];
+    for (is_told, more) in [
+        (false, &["--wait", "seen"][..]),
+        (true, &["--wait", "seen"]),
+        (false, &["--wait", "seen", "--json"]),
+        (false, &["--wait", "sent"]),
+        (false, &["--image", picture]),
+    ] {
+        run(&folder, &["screen", "--image", picture]).await;
+        // Without the detector, nothing tells of a change.
+        phone.at().no_changes = is_told || more.len() > 2 || more[1] != "seen";
+        let out = run(&folder, &[&tap, more].concat()).await;
+        let (said, beside) = (text(&out.stdout), text(&out.stderr));
+        let tag = format!("{more:?}: {said} {beside}");
+        assert_eq!(out.status.code(), Some(0), "{tag}");
+        assert!(said.contains("sent"), "{tag}");
+        assert!(!said.contains("ohand screen"), "{tag}");
+        assert_eq!(beside.contains("ohand screen"), is_told, "{tag}");
+        if is_told {
+            assert!(!said.contains("change"), "{tag}");
+        }
+        if more.contains(&"--json") {
+            let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+            assert!(answer.get("state").is_none(), "{tag}");
+        }
+    }
+}
+
 /// Here the program starts the process itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_command_starts_it_and_does_not_wait_for_its_end() {

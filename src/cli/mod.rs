@@ -1698,7 +1698,13 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         }
         _ => None,
     };
+    // Beside the answer, so that what reads it gets the same as before.
+    let is_unseen = !out.json && request.watches() && answer.as_ref().is_ok_and(Answer::is_unseen);
     let ended = finish(&dir, kind, answer, image.as_deref(), out, began);
+    if is_unseen {
+        let terminal = Terminal::of_a_command();
+        eprintln!("{}", terminal.text(&Line::ChangeNotSeen.into()));
+    }
     if let Some(after) = after {
         eprintln!("{after}");
     }
@@ -3673,6 +3679,10 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         stop: Some(crate::control::MapStop::Differs),
         differs: Some(crate::control::MapDiffers {
             place: true,
+            moved_clear: Some(crate::control::Moved {
+                count: 1,
+                tenths: 25,
+            }),
             ..Default::default()
         }),
     });
@@ -3682,6 +3692,8 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         key_ms: Some(-15),
         key_by: Some(crate::control::KeyBy::Tap),
     });
+    answer.skips.unsure_again = answer.skips.unsure;
+    answer.skips.result_unread = Some(crate::control::ResultUnread::NotStill);
     for (kind, code) in [
         (UnclearKind::NoMarker, "no_marker"),
         (UnclearKind::MultiApp, "multi_app"),
@@ -3721,11 +3733,14 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         assert_eq!(with["launch"]["stop"], "time_limit");
         assert_eq!(with["launch"]["waited_for"], "picture");
         let map = serde_json::json!({"kept": "with_picture", "unused": "late",
-            "primed_ms": 120, "stop": "differs", "differs": {"place": true}});
+            "primed_ms": 120, "stop": "differs",
+            "differs": {"place": true, "moved_clear": {"count": 1, "tenths": 25}}});
         assert_eq!(with["map"], map);
         let unsure = serde_json::json!({"why": "moved", "moved_ms": 40,
             "key_ms": -15, "key_by": "tap"});
         assert_eq!(with["unsure"], unsure);
+        assert_eq!(with["unsure_again"], unsure);
+        assert_eq!(with["result_unread"], "not_still");
         for name in [
             "video_skip",
             "unclear_kind",
@@ -3748,6 +3763,8 @@ fn device27_diagnostics_are_only_visible_with_timing() {
             "launch",
             "map",
             "unsure",
+            "unsure_again",
+            "result_unread",
         ] {
             assert!(without.get(name).is_none());
         }

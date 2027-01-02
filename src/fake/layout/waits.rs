@@ -3,7 +3,7 @@
 //! at a quarter of their size. Every run has a clock of its own, which costs no
 //! time.
 use super::*;
-use crate::control::{Change, ClearEnd, ResultIssue, UnsureWhy};
+use crate::control::{Change, ClearEnd, ResultIssue, ResultUnread, UnsureWhy};
 use rusty_h265::Picture;
 use std::sync::{Arc, Mutex};
 
@@ -672,8 +672,8 @@ async fn into_reading(calls: Calls, (reading, at): Step) {
 }
 
 /// The answer, if there is one, whether that is the number of this moment, and
-/// how often the screen was read for it.
-async fn result_while(plan: Plan) -> (Option<String>, bool, usize) {
+/// how often the screen was read for it. Then why the second time was of no use.
+async fn result_while(plan: Plan) -> (Option<String>, bool, usize, Option<ResultUnread>) {
     let store = temporary();
     let (phone, control, calls) = tapped(store.dir()).await;
     {
@@ -740,7 +740,8 @@ async fn result_while(plan: Plan) -> (Option<String>, bool, usize) {
         .ok()
         .and_then(|tree| tree.elements.last()?.identifier.clone());
     let is_current = number.as_deref() == Some(*truth.lock().unwrap());
-    (number, is_current, calls.begun("read elements"))
+    let unread = calls.skips().result_unread;
+    (number, is_current, calls.begun("read elements"), unread)
 }
 
 /// The plan with everything that the detector and the pictures can be. Every
@@ -785,9 +786,12 @@ fn a_result_read_once_more_is_the_number_of_that_moment() {
         ..*plan
     }));
     let (mut refused, mut read) = (0, 0);
-    for (plan, (number, is_current, readings)) in all(&every, |p| paused(result_while(p))) {
+    for (plan, (number, is_current, readings, unread)) in all(&every, |p| paused(result_while(p))) {
         assert!(number.is_none() || is_current, "{plan:?} {number:?}");
         assert!(readings <= 2, "{plan:?}");
+        if number.is_none() && !plan.is_seen {
+            assert_eq!(unread, Some(ResultUnread::Number), "{plan:?}");
+        }
         refused += usize::from(number.is_none());
         read += usize::from(is_current);
     }
@@ -813,7 +817,9 @@ fn a_result_read_after_a_gap_is_the_number_of_that_moment() {
         });
     }
     let mut read = 0;
-    for (plan, (number, is_current, _)) in all(&in_every_way(&plans), |p| paused(result_while(p))) {
+    for (plan, (number, is_current, _, _)) in
+        all(&in_every_way(&plans), |p| paused(result_while(p)))
+    {
         assert!(number.is_none() || is_current, "{plan:?} {number:?}");
         // Nothing changed, but only a picture can show that.
         let has_reason = plan.steps[0].is_some() || plan.pictures == Pictures::Unproven;
@@ -831,7 +837,7 @@ fn a_result_read_once_more_is_there_if_the_number_stays() {
         layout: Some(at),
         ..QUIET
     }));
-    for (plan, (number, is_current, readings)) in
+    for (plan, (number, is_current, readings, unread)) in
         all(&in_every_way(&plans), |p| paused(result_while(p)))
     {
         if plan.pictures == Pictures::Unproven {
@@ -839,7 +845,7 @@ fn a_result_read_once_more_is_there_if_the_number_stays() {
             continue;
         }
         assert!(is_current, "{plan:?} {number:?}");
-        assert_eq!(readings, 2, "{plan:?}");
+        assert_eq!((readings, unread), (2, None), "{plan:?}");
     }
 }
 
@@ -854,11 +860,12 @@ fn a_result_that_changes_twice_is_never_the_number_in_between() {
         }));
     }
     assert_eq!(plans.len(), 180);
-    for (plan, (number, is_current, readings)) in
+    for (plan, (number, is_current, readings, unread)) in
         all(&in_every_way(&plans), |p| paused(result_while(p)))
     {
         assert!(number.is_none() || is_current, "{plan:?} {number:?}");
         assert!(readings <= 2, "{plan:?}");
+        assert_eq!(number.is_none(), unread.is_some(), "{plan:?}");
     }
 }
 
@@ -872,7 +879,9 @@ fn a_result_that_changes_once_is_read_well() {
             ..QUIET
         })
         .collect();
-    for (plan, (number, is_current, _)) in all(&in_every_way(&plans), |p| paused(result_while(p))) {
+    for (plan, (number, is_current, _, _)) in
+        all(&in_every_way(&plans), |p| paused(result_while(p)))
+    {
         let is_told = is_current || number.is_none() && plan.pictures == Pictures::Unproven;
         assert!(is_told, "{plan:?} {number:?}");
     }
@@ -911,8 +920,9 @@ fn a_result_is_not_read_once_more_without_a_picture_of_the_number() {
             }));
         }
     }
-    for (plan, (number, _, readings)) in all(&plans, |p| paused(result_while(p))) {
+    for (plan, (number, _, readings, unread)) in all(&plans, |p| paused(result_while(p))) {
         assert_eq!(number, None, "{plan:?}");
+        assert_eq!(unread, Some(ResultUnread::Number), "{plan:?}");
         assert_eq!(Some(readings), plan.gone.map(|gone| gone.0), "{plan:?}");
     }
 }

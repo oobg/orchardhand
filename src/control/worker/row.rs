@@ -388,7 +388,7 @@ impl<C: Connect> Worker<C> {
             let shown = if let Some(shown) = cached.take() {
                 shown
             } else if from_map && let Some(button) = &delivered {
-                Box::pin(self.recheck_map(button, &row.how, &mut expect)).await?
+                Box::pin(self.recheck_map(button, &row.how, &mut expect, false)).await?
             } else {
                 self.watch_launch();
                 let read = self

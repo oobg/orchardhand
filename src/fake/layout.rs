@@ -13,6 +13,7 @@ use std::{fs, path::Path};
 use tokio::time::{Instant, sleep, sleep_until};
 
 mod lifelike;
+mod looked;
 mod waits;
 
 fn korean_pad(phone: &Fake) {
@@ -6886,7 +6887,7 @@ async fn a_result_is_read_once_more_if_only_the_listener_lost_track() {
 /// once more as soon as it is. That never taps anything either.
 #[tokio::test(start_paused = true)]
 async fn a_result_is_read_once_more_when_the_screen_is_still_again() {
-    use crate::control::{MapKept, UnsureWhy};
+    use crate::control::{MapKept, ResultUnread, UnsureWhy};
     for (case, is_read, reads, again) in [
         ("settled", true, 2, Some(true)),
         ("moving", true, 2, Some(true)),
@@ -7024,6 +7025,23 @@ async fn a_result_is_read_once_more_when_the_screen_is_still_again() {
         } else {
             assert_eq!(skips.result_again, again, "{case} {skips:?}");
         }
+        let unread = match what {
+            _ if again.is_none() || is_read => None,
+            "moving on" => Some(ResultUnread::NotStill),
+            "settled twice" => Some(ResultUnread::Moved),
+            "gap" | "layout" => Some(ResultUnread::Monitor),
+            "channel" => Some(ResultUnread::Video),
+            "silent app" | "turn" | "root" | "error" => Some(ResultUnread::Layout),
+            _ => Some(ResultUnread::News),
+        };
+        assert_eq!(skips.result_unread, unread, "{case} {skips:?}");
+        let moved = skips.unsure_again.map(|unsure| unsure.why);
+        let expected = match case {
+            "settled twice" => Some(UnsureWhy::Moved),
+            "channel later" => Some(UnsureWhy::Ended),
+            _ => None,
+        };
+        assert_eq!(moved, expected, "{case}");
         if let Ok(tree) = tree {
             let says = tree.elements.last().unwrap().identifier.as_deref();
             assert_eq!(says, Some("StandardInputView;value:6,912"), "{case}");
@@ -7040,7 +7058,7 @@ async fn a_result_is_read_once_more_when_the_screen_is_still_again() {
 /// cannot be gone by alone. If that fails, it tells in what, but not what.
 #[tokio::test(start_paused = true)]
 async fn a_failed_comparison_of_the_keys_tells_only_the_kind_of_difference() {
-    use crate::control::{KeyBy, MapDiffers, MapStop, MapUnused, SkipReason};
+    use crate::control::{KeyBy, MapDiffers, MapStop, MapUnused, Moved, SkipReason};
     let none = MapDiffers::default();
     for (case, stop, differs) in [
         ("same", None, None),
@@ -7064,6 +7082,10 @@ async fn a_failed_comparison_of_the_keys_tells_only_the_kind_of_difference() {
             Some(MapStop::Differs),
             Some(MapDiffers {
                 place: true,
+                moved_others: Some(Moved {
+                    count: 1,
+                    tenths: 10,
+                }),
                 ..none
             }),
         ),

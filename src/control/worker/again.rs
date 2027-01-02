@@ -4,7 +4,7 @@
 //! and the permission is asked for anew, and every check comes once more.
 //! Another app, Home, a lock or a touch always ends the request instead.
 use super::{batch::TapEvents, *};
-use crate::control::{Break, Broken, FrontRevision, RepeatWhy, TapFrame, UnsureWhy};
+use crate::control::{Break, Broken, FrontRevision, RepeatWhy, ResultUnread, TapFrame, UnsureWhy};
 
 /// A key frame that never comes is given up after a second.
 const STILL_AGAIN: Duration = Duration::from_millis(1300);
@@ -81,6 +81,17 @@ impl ClearStart {
             return Some((layout, true));
         }
         broken
+    }
+}
+
+/// Why a reading of its own ended without a result.
+fn ended_by(why: &Unread) -> ResultUnread {
+    match why {
+        Unread::Refused(Reason::KeptChanging) => ResultUnread::Moved,
+        Unread::Refused(Reason::ScreenMoved | Reason::WrongApp { .. } | Reason::NotInFront(_)) => {
+            ResultUnread::Layout
+        }
+        _ => ResultUnread::Failed,
     }
 }
 
@@ -310,14 +321,25 @@ impl<C: Connect> Worker<C> {
         }
         self.reading_view = None;
         self.prepared_view = None;
-        let (tree, front) = self.read(how, None).await?;
-        let held = !row.is_calculator() || self.last_number_held().await? != Some(false);
+        let read = self.read(how, None).await;
+        let held = match &read {
+            Ok(_) if row.is_calculator() => self.last_number_held().await? != Some(false),
+            _ => true,
+        };
         let now = self.device.as_ref().and_then(Device::front_revision);
         let broken = row.broken_by(now.as_ref());
-        let is_same = held
-            && row.is_same(&tree, front.as_ref())
-            && matches!(broken, Some(None | Some((_, false))));
-        if !is_same {
+        let told = match broken {
+            Some(None | Some((_, false))) => None,
+            Some(_) => Some(ResultUnread::News),
+            None => Some(ResultUnread::Monitor),
+        };
+        let (tree, front) =
+            read.inspect_err(|e| self.unread(told.unwrap_or_else(|| ended_by(e))))?;
+        let told = told
+            .or_else(|| (!row.is_same(&tree, front.as_ref())).then_some(ResultUnread::Layout))
+            .or_else(|| (!held).then_some(ResultUnread::Number));
+        if let Some(told) = told {
+            self.unread(told);
             let broken = broken.flatten().map(|(why, _)| why);
             self.skip(CalculatorSkip::ResultAgain(broken, true));
             return Err(why);
@@ -338,6 +360,7 @@ impl<C: Connect> Worker<C> {
         let pictures = self.device.as_ref().map(Device::tap_frame);
         if row.is_calculator() && matches!(pictures, None | Some(TapFrame::Unsupported)) {
             // Nothing will ever show whether the number stays.
+            self.unread(ResultUnread::Number);
             self.skip(CalculatorSkip::ResultAgain(None, false));
             return Err(why);
         }
@@ -347,14 +370,19 @@ impl<C: Connect> Worker<C> {
             if !self.is_undisturbed(row, view.as_ref(), false) {
                 return Err(why);
             }
-            if self.watched_still().is_some_and(|(scene, _)| {
+            let is_still = self.watched_still().is_some_and(|(scene, _)| {
                 let moved = scene.last_moved();
                 moved.is_none_or(|at| at.elapsed() >= seen::PAD_QUIET)
-            }) && (!row.is_calculator() || self.newest_picture().is_some())
-            {
+            });
+            if is_still && (!row.is_calculator() || self.newest_picture().is_some()) {
                 break;
             }
             if Instant::now() >= until {
+                let why_not = match is_still {
+                    true => ResultUnread::Number,
+                    false => ResultUnread::NotStill,
+                };
+                self.unread(why_not);
                 self.skip(CalculatorSkip::ResultAgain(None, false));
                 return Err(why);
             }
@@ -362,19 +390,34 @@ impl<C: Connect> Worker<C> {
         }
         self.reading_view = None;
         self.prepared_view = None;
-        let read = self.read_watched(&how, None).await?;
-        if !self.is_undisturbed(row, view.as_ref(), true)
-            || !read.is_sure
-            || !read.tree.is_known_screen()
-            || !row.is_same(&read.tree, read.front.as_ref())
-        {
+        let read = self.read_watched(&how, None).await;
+        if !self.is_undisturbed(row, view.as_ref(), true) {
+            return Err(read.err().unwrap_or(why));
+        }
+        let read = read.inspect_err(|e| self.unread(ended_by(e)))?;
+        let anew = (self.number_before.as_ref())
+            .is_some_and(|(before, _)| before.as_ref().is_some_and(|b| self.is_drawn_anew(b)));
+        let unread = if !read.is_sure {
+            let moved = ResultUnread::Moved;
+            Some(if anew { ResultUnread::Number } else { moved })
+        } else if !read.tree.is_known_screen() || !row.is_same(&read.tree, read.front.as_ref()) {
+            Some(ResultUnread::Layout)
+        } else {
+            None
+        };
+        if let Some(unread) = unread {
+            self.unread(unread);
             return Err(why);
         }
-        if row.is_calculator()
-            && (self.last_number_held().await? != Some(true)
-                || !self.is_undisturbed(row, view.as_ref(), true))
-        {
-            return Err(why);
+        if row.is_calculator() {
+            let held = self.last_number_held().await? == Some(true);
+            if !self.is_undisturbed(row, view.as_ref(), true) {
+                return Err(why);
+            }
+            if !held {
+                self.unread(ResultUnread::Number);
+                return Err(why);
+            }
         }
         self.result_issue = None;
         Ok((read.tree, read.front))
@@ -386,16 +429,23 @@ impl<C: Connect> Worker<C> {
         let now = self.device.as_ref().and_then(Device::front_revision);
         let broken = row.broken_by(now.as_ref());
         let live = self.device.as_mut().and_then(Device::changes);
-        let is_same = matches!(broken, Some(None | Some((_, false))))
-            && view.is_some()
-            && self.monitored().as_ref() == view
-            && row.is_live(live.as_ref())
-            && !self.protected_seen;
-        if !is_same {
-            let broken = broken.flatten().map(|(why, _)| why);
-            self.skip(CalculatorSkip::ResultAgain(broken, read));
-        }
-        is_same
+        let unread = if self.protected_seen || matches!(broken, Some(Some((_, true)))) {
+            ResultUnread::News
+        } else if broken.is_none() || view.is_none() || self.monitored().as_ref() != view {
+            ResultUnread::Monitor
+        } else if !row.is_live(live.as_ref()) {
+            ResultUnread::Video
+        } else {
+            return true;
+        };
+        self.unread(unread);
+        let broken = broken.flatten().map(|(why, _)| why);
+        self.skip(CalculatorSkip::ResultAgain(broken, read));
+        false
+    }
+
+    fn unread(&self, why: ResultUnread) {
+        self.skip(CalculatorSkip::ResultUnread(why));
     }
 
     /// Why a result was not relied on. Only codes and times.
