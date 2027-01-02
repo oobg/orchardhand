@@ -821,6 +821,9 @@ lines! {
     TaskRepeated
         "You did these same steps {detail} times. To keep them as a preset, run `{ohand} skill draft NAME` now."
         "같은 단계를 {detail}번 했습니다. 프리셋으로 만들려면 지금 `{ohand} skill draft 이름` 명령을 실행하세요.";
+    ChangeNotSeen
+        "It is not known whether the screen changed. Run `{ohand} screen` to check."
+        "화면 변화를 확인하지 못했습니다. 화면을 읽어 확인하려면 `{ohand} screen` 명령을 실행하세요.";
     DraftNotSaved
         "Nothing was saved. The draft is still there."
         "아무것도 저장하지 않았습니다. 초안은 그대로 있습니다.";

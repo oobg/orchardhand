@@ -145,6 +145,27 @@ impl<C: Connect> Worker<C> {
         self.compare_given(news.err().flatten(), Some(tree)).await
     }
 
+    /// The same after a whole screen that went out later than the result. Its keys
+    /// are compared, too, and quick readings have no number, so it is asked for.
+    pub(super) async fn follow_look(
+        &mut self,
+        how: &Read,
+        tree: &Tree,
+        number: u64,
+    ) -> Result<(), Reason> {
+        if self.clears_given.is_some() {
+            return Ok(());
+        }
+        let device = self.device.as_ref();
+        self.clears_given = Some(Followed {
+            reader: how.reader.clone(),
+            picture: device.map_or(TapFrame::Missing, Device::tap_frame),
+            number: Some(number),
+            display: display::number(tree).and_then(|e| e.handle.clone()),
+        });
+        self.compare_given(None, Some(tree)).await
+    }
+
     /// Getting ready can take a while and need another reading, and so can the
     /// permission. What still looks as it did at the last comparison needs no
     /// other question.

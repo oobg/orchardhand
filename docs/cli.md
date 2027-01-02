@@ -443,7 +443,8 @@ shows `모두 지우기`, an immediate `ohand tap --name "모두 지우기"` can
 reading, including with `--wait seen`. A numeric result alone cannot identify AC. The worker must
 also have seen AC on the same keypad and verified its pixels. If that AC tap reports a change
 with `--wait seen`, one more AC can qualify when a new stationary picture shows identical
-keypad pixels on the same monitored screen. C never qualifies for this repeat.
+keypad pixels on the same monitored screen. Without that picture, such as when the answer came while
+the screen still moved, the keys are read again. C never qualifies for this repeat.
 On a stationary result with no new
 picture in 60 ms, continuous dated video, a fresh lock heartbeat and a new orientation check
 can confirm the same screen after permission. After a single-element result, the worker
@@ -602,10 +603,14 @@ measured.
 
 A single `ohand tap --name` without `--screen` returns at `sent` by default. Use `--wait seen` to wait for a screen
 change or about a second without one. Other taps still default to `seen`. When the screen was moving anyway, the
-answer can only say `sent`. None of this proves what the tap did.
+answer can only say `sent`. None of this proves what the tap did. If a tap with `--wait seen` ends like that, a line on
+standard error says that no change could be confirmed, and that `ohand screen` shows what is there. The result, the exit
+code and `--json` stay the same, and with `--json` the field `state` is missing then.
 
 For a single tap by name without `--screen`, `--wait seen` can compare the app before the tap and after the
-motion stops. If only a button lit up and faded, the answer is `no_change`. The comparison ignores the top
+motion stops. If only a button lit up and faded, the answer is `no_change`. After a tap on the clear key of
+Calculator, the answer is `changed` as soon as the area of the number looks different and stays so for a moment,
+even if the rest still moves. A flash does not count for that. The comparison ignores the top
 8% where the clock and sharing indicator can move. It compares recent frames of the existing iPhone
 video stream in memory. It never saves them or uses them to authorize input. With protected apps, this
 needs uninterrupted monitoring of the app in front. If frames are missing, stale or too slow to decode,
@@ -1447,10 +1452,13 @@ or `none` if nothing asked again.
 `repeat_why` tells why a result no longer vouched for its clear key: `unsure`, `view`, `age`, `channel`, `scene`,
 `picture`, `no_picture`, `unproven` (nothing differs, but a later picture could not be ruled out in time) or `bounds`.
 `read_again` tells whether everything was read and checked once more after that, and `result_again` the same for a
-result after the last tap.
-`after_result` appears when a clear key was read anew after a result: `quiet`, `same_number` or `unknown` if it could be
-tapped, and `news` or `other_number` if not. For `unknown`, `after_unknown` tells why the number could not be compared:
-`no_result` (the result had none), `no_display` (the new reading has none to ask about), `no_answer` or `not_a_number`.
+result after the last tap. If that one was of no use either, `result_unread` tells why: `news`, `monitor` (the listener
+lost track, or told of another layout), `video`, `not_still`, `moved`, `number` (drawn anew, or no picture told), `layout` (another app, root or
+direction) or `failed` (the reading ended with another error).
+`after_result` appears when a clear key was read anew after a result, or after a whole screen that was read later:
+`quiet`, `same_number` or `unknown` if it could be tapped, and `news` or `other_number` if not. For `unknown`,
+`after_unknown` tells why the number could not be compared: `no_result` (the result had none), `no_display` (the new
+reading has none to ask about), `no_answer` or `not_a_number`.
 `pad_saved`, `pad_settle` and `pad_clear` tell how much the keys of Calculator differed from an earlier picture: from
 the saved layout, before a result was read, and after a tap with `--wait seen`. `first` and `last` are the first and the
 last look, and `between` compares these two. Each tells on how many keys anything differs (`keys`) or differs strongly
@@ -1459,9 +1467,10 @@ on none of them (`between`) and below the last row (`below`). A part without any
 is the largest difference of 255, `faint` counts the samples of brightness or color whose difference the compression of
 the video can explain, and `strong` the others. `fades` tells whether the difference shrank, and `waited_ms` how long
 this took. `later_match` tells whether the saved layout matched later in the same launch. After a tap, `moved_ms`,
-`app_ms` and `still_ms` divide the time, and `end` is `quiet`, `seen`, `same` or `differs`, or what was still missing:
-`app`, `moving` or `picture`. A saved layout has no picture, so `first` and `last` need one that the same background
-process learned during an earlier command with `--timing`. Without `--timing`, no picture is kept for these fields. With
+`app_ms` and `still_ms` divide the time, and `end` is `quiet`, `seen`, `same`, `differs` or `changed` (another number
+stayed while the rest could still move), or what was still missing: `app`, `moving` or `picture`. A saved layout has no
+picture, so `first` and `last` need one that the same background process learned during an earlier command with
+`--timing`. Without `--timing`, no picture is kept for these fields. With
 it, the differences are counted after the iPhone has done everything and the other steps were timed. The command waits
 for that, and its time is the step `diagnostics`. `ohand do` leaves these fields out.
 `map` is about the keys that were read together with a result, and `unsure` about a result that was not relied on.
@@ -1474,8 +1483,15 @@ For a sequence result, `app_changed` requires a direct check that found a differ
 `result_layout_changed` means the AX root, layout or direction failed its check.
 `result_monitor_lost` means continuous foreground confirmation was lost. If nothing that the iPhone told speaks against
 the result, it is read once more first, and a direct check of the app has to follow. Nothing is tapped again for that.
-The same happens when the video was not still during the reading. The screen has to come to rest first, on the same
-video channel and with the same app, root and direction, and the result counts only if it stays like that throughout.
+The same happens when the video was not still during the reading, when the number was drawn anew meanwhile, or when
+the iPhone told of another layout and nothing else. The screen has to come to rest first, on the same video channel and
+with the same app, root and direction, and the result counts only if it stays like that throughout.
+Every reading of a result compares the pictures of the number from right before and after it. If they differ, that reading
+does not count. For the second one there also has to be a picture that is known to be the newest, both times. Without
+pictures, nothing is read again after motion or another layout.
+Before the first reading, the controls around the number get a moment to look as before. Once something else is clearly
+drawn there, such as the sum, the whole screen is read without more waiting, and the number has to look the same after
+that reading.
 `result_channel_changed` means the video channel disappeared or was replaced.
 A missing result does not undo any taps. Check the screen before sending more input.
 
@@ -1493,6 +1509,11 @@ the picture was restless or not known to be the last one. As long as nothing was
 more then, and every check is made again from the start. That happens once. Another app, Home, a lock or a touch
 always ends the request, and so does anything that comes after the first tap.
 
+The same happens before a clear key when the whole screen was read after the result, and the picture has stood still
+since. The new reading may have the elements in other places, and the clear key is tapped where it is now. Everything
+else has to be as it was: how many elements there are, their kinds, names, values and states, and the number, if the
+iPhone tells it.
+
 With `--timing`, `map` and `unsure` tell more about a result and the clear key after it. They contain only codes and
 times.
 
@@ -1502,10 +1523,12 @@ times.
 | `map.unused` | Why the clear key could not go by them alone: `not_current`, `no_picture` or `late` (no new picture in time) |
 | `map.primed_ms` | How long a first picture and a still screen took before the keys were read again |
 | `map.stop` | What ended the comparison with the new reading: `video`, `picture`, `moved`, `screen_moved`, `incomplete`, `covered`, `withheld` or `differs` |
-| `map.differs` | With `differs`, the kinds of difference that are `true`: `screen`, `count`, `kind`, `place`, `name`, `value`, `state`, `identifier` or `other` |
-| `unsure.why` | Why the result was not relied on: `not_still`, `moved`, `ended` or `other` |
+| `map.differs` | With `differs`, or if only the places differ and the new ones were used, the kinds of difference that are `true`: `screen`, `count`, `kind`, `place`, `name`, `value`, `state`, `identifier` or `other` |
+| `map.differs.moved_keys`, `.moved_clear`, `.moved_others` | How many digits and operators, clear keys and other elements are somewhere else (`count`), and the most that one of them moved, in tenths of a point (`tenths`) |
+| `unsure.why` | Why the result was not relied on: `not_still`, `moved`, `number` (it was drawn anew), `ended` or `other` |
 | `unsure.moved_ms` | The last motion, in milliseconds since that reading began. It is negative before the reading |
 | `unsure.key_ms`, `unsure.key_by` | When a key frame was last asked for, counted the same way, and for what: `tap` or `video` |
+| `unsure_again` | The same for the next reading of this result, if that was not relied on either |
 
 With `--timing`, `launch` tells how the launch went. Times are in milliseconds since the iPhone answered the launch.
 

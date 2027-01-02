@@ -2882,9 +2882,8 @@ async fn moving_results_need_a_complete_tree_even_without_protected_apps() {
                 );
             }
             let p = at(&phone);
-            // One more reading needs a still screen and has to be complete too.
-            let reads = if case == "moves during AX" { 3 } else { 2 };
-            assert_eq!(p.tree_requests, reads, "{case}, protected={protected}");
+            // Once more only with pictures, which this iPhone does not have.
+            assert_eq!(p.tree_requests, 2, "{case}, protected={protected}");
             check_sum(&p);
         }
     }
@@ -3075,11 +3074,10 @@ async fn a_refused_result_does_not_start_an_overdue_background_scan() {
         })
         .await;
     assert!(matches!(result, Err(Unread::Refused(Reason::KeptChanging))));
-    // It was read once more on the still screen, and that was all.
-    assert_eq!(at(&phone).tree_requests, 3);
+    assert_eq!(at(&phone).tree_requests, 2);
     let _ = control.front().await;
     sleep(Duration::from_secs(4)).await;
-    assert_eq!(at(&phone).tree_requests, 3);
+    assert_eq!(at(&phone).tree_requests, 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -4192,7 +4190,7 @@ async fn a_single_result_scan_needs_the_same_app_and_an_uninterrupted_listener()
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_last_scan_is_repeated_once_on_a_still_screen_but_never_after_an_unconfirmed_stop() {
+async fn the_last_scan_is_not_repeated_without_pictures_or_after_an_unconfirmed_stop() {
     for failed_stop in [false, true] {
         let (phone, control, how) = keypad().await;
         at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
@@ -4213,10 +4211,10 @@ async fn the_last_scan_is_repeated_once_on_a_still_screen_but_never_after_an_unc
         if failed_stop {
             assert!(matches!(result, Err(Unread::CleanupUnconfirmed)));
         } else {
-            assert!(result.unwrap().complete);
+            assert!(matches!(result, Err(Unread::Refused(Reason::KeptChanging))));
         }
         let p = at(&phone);
-        assert_eq!(p.tree_requests, if failed_stop { 2 } else { 3 });
+        assert_eq!(p.tree_requests, 2);
         check_sum(&p);
     }
 }

@@ -290,6 +290,20 @@ impl Request {
         )
     }
 
+    /// Whether it is a tap that comes back once the screen changed, without a
+    /// picture that would show it.
+    pub fn watches(&self) -> bool {
+        let (Self::TapNamed { wait, show, .. }
+        | Self::TapSpot { wait, show, .. }
+        | Self::TapInside { wait, show, .. }
+        | Self::TapBeside { wait, show, .. }
+        | Self::Tap { wait, show, .. }) = self
+        else {
+            return false;
+        };
+        *wait == Wait::Seen && !show
+    }
+
     /// What can be refused before it waits for the iPhone.
     pub fn check_size(&self) -> Result<(), Why> {
         let goal = match self {
@@ -975,6 +989,11 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// It went out, and nobody could tell whether the screen changed.
+    pub(crate) fn is_unseen(&self) -> bool {
+        self.outcome == Ending::Sent && self.state.is_none() && self.reason.is_none()
+    }
+
     /// Takes out what travels beside the rest: the picture or the text.
     pub(crate) fn attachment(&mut self) -> Vec<u8> {
         let text = self.text.take().map(String::into_bytes);

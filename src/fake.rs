@@ -193,6 +193,9 @@ struct State {
     /// Happen once.
     before_input: Option<Then>,
     during_input: Option<Then>,
+    /// Until then it tells nothing on its own.
+    #[cfg(test)]
+    quiet_until: Option<tokio::time::Instant>,
     at_question: Option<(usize, Then)>,
     /// How many more looks at what the iPhone told come before this.
     #[cfg(test)]
@@ -317,6 +320,8 @@ impl Default for Fake {
             is_undated: false,
             before_input: None,
             during_input: None,
+            #[cfg(test)]
+            quiet_until: None,
             at_question: None,
             #[cfg(test)]
             at_look: None,
@@ -525,6 +530,10 @@ impl Fake {
 
     fn tell(&self) {
         let state = self.state();
+        #[cfg(test)]
+        if { state.quiet_until }.is_some_and(|until| tokio::time::Instant::now() < until) {
+            return;
+        }
         let Some(heard) = &state.heard else {
             return;
         };

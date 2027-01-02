@@ -1195,9 +1195,16 @@ impl<C: Connect> Worker<C> {
                         return Ok(None);
                     }
                     if came == start {
-                        return Ok((self.completed_result_with(toolbar)? == (frame, start)
-                            && Instant::now() < until)
-                            .then_some(start));
+                        // The next picture can begin right here. Then this one
+                        // did not stay the last, which is all that is known.
+                        // Other controls above the keys are still final.
+                        let last = match self.completed_result_with(toolbar) {
+                            Err(Reason::Interrupted) => return Ok(None),
+                            last => last?,
+                        };
+                        return Ok(
+                            (last == (frame, start) && Instant::now() < until).then_some(start)
+                        );
                     }
                 }
                 TapFrame::Missing => (),

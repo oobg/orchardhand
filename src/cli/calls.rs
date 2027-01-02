@@ -83,6 +83,9 @@ pub struct Skips {
     pub read_again: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_again: Option<bool>,
+    /// Why that one was of no use either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_unread: Option<crate::control::ResultUnread>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_result: Option<crate::control::AfterResult>,
     /// Why that is `unknown`.
@@ -104,6 +107,9 @@ pub struct Skips {
     pub pad_clear: Option<PadTrace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsure: Option<crate::control::UnsureTrace>,
+    /// The same for the next reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure_again: Option<crate::control::UnsureTrace>,
 }
 
 /// What was asked about the app in front during a request, for [`Skips`].
@@ -125,6 +131,18 @@ struct Looks {
 /// For one request with `--timing`. Others can use the same connection after it.
 pub struct Timed(Calls);
 
+/// What one request kept to be counted. It belongs to nobody else, so a count
+/// that goes on after its request was cut off reaches no later one.
+pub struct Counting(Vec<(PadKind, Measure)>);
+
+/// What came out of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    saved: Option<PadTrace>,
+    settle: Option<PadTrace>,
+    clear: Option<PadTrace>,
+}
+
 impl Drop for Timed {
     fn drop(&mut self) {
         *self.0.looks() = Looks::default();
@@ -132,22 +150,43 @@ impl Drop for Timed {
 }
 
 impl Timed {
-    pub fn has_any(&self) -> bool {
-        !self.0.looks().list.is_empty()
+    /// Ends the request for everything that is not counted yet. `None` if there
+    /// is nothing to count.
+    pub fn end(self) -> Option<Counting> {
+        let list = std::mem::take(&mut self.0.looks().list);
+        (!list.is_empty()).then_some(Counting(list))
     }
 
-    /// Counts what was kept since then.
-    pub fn measure(&self) {
-        let looks = std::mem::take(&mut self.0.looks().list);
-        for (kind, measure) in looks {
+    /// Counts what was kept since the last time.
+    #[cfg(test)]
+    pub(crate) fn measure(&self) {
+        let list = std::mem::take(&mut self.0.looks().list);
+        self.0.skips().count(Counting(list).count());
+    }
+}
+
+impl Counting {
+    /// This takes a while, so it should not block anything else.
+    pub fn count(self) -> Counted {
+        let mut counted = Counted::default();
+        for (kind, measure) in self.0 {
             let trace = Some(measure());
-            let mut skips = self.0.skips();
             match kind {
-                PadKind::Saved => skips.pad_saved = trace,
-                PadKind::Settle => skips.pad_settle = trace,
-                PadKind::Clear => skips.pad_clear = trace,
+                PadKind::Saved => counted.saved = trace,
+                PadKind::Settle => counted.settle = trace,
+                PadKind::Clear => counted.clear = trace,
             }
         }
+        counted
+    }
+}
+
+impl Skips {
+    /// What was not counted stays as it is.
+    pub fn count(&mut self, counted: Counted) {
+        self.pad_saved = counted.saved.or(self.pad_saved);
+        self.pad_settle = counted.settle.or(self.pad_settle);
+        self.pad_clear = counted.clear.or(self.pad_clear);
     }
 }
 
@@ -603,6 +642,9 @@ impl<D: Device> Device for Measured<D> {
             CalculatorSkip::ResultAgain(_, again) => {
                 skips.result_again = Some(again);
             }
+            CalculatorSkip::ResultUnread(why) => {
+                skips.result_unread.get_or_insert(why);
+            }
             CalculatorSkip::AfterResult(_, after, why) => {
                 (skips.after_result, skips.after_unknown) = (Some(after), why);
             }
@@ -625,7 +667,11 @@ impl<D: Device> Device for Measured<D> {
             CalculatorSkip::Launch(trace) => skips.launch = Some(trace),
             CalculatorSkip::Map(trace) => skips.map.get_or_insert_default().add(trace),
             CalculatorSkip::Unsure(trace) => {
-                skips.unsure.get_or_insert(trace);
+                if skips.unsure.is_none() {
+                    skips.unsure = Some(trace);
+                } else {
+                    skips.unsure_again.get_or_insert(trace);
+                }
             }
         };
     }

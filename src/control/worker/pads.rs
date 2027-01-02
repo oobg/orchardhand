@@ -77,6 +77,21 @@ pub(super) fn centers(tree: &Tree) -> Centers {
     .collect()
 }
 
+/// The part of Calculator that shows the number. It ends well above the first
+/// keys, because the light of a pressed one can reach beyond it.
+pub(super) fn number_area(tree: &Tree) -> Option<seen::Region> {
+    let height = tree.screen.height?;
+    let keys = tree.elements.iter().filter(|e| {
+        crate::elements::calculator_key(tree, e) || crate::elements::calculator_clear(tree, e)
+    });
+    let first = keys
+        .filter_map(|key| key.frame)
+        .min_by(|a, b| a.y.total_cmp(&b.y))?;
+    let end = (first.y - first.height / 2.) / height;
+    (end > crate::control::TOP_EDGE && end < 1.)
+        .then(|| seen::Region::rows(crate::control::TOP_EDGE, end))
+}
+
 pub(super) fn ms_since(at: Instant) -> Option<u32> {
     u32::try_from(at.elapsed().as_millis()).ok()
 }

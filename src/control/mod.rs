@@ -354,6 +354,8 @@ pub enum CalculatorSkip {
     Again(Option<Broken>, bool),
     /// The same for a result after the last tap. Only the reading is repeated.
     ResultAgain(Option<Broken>, bool),
+    /// Why the repeated one was of no use either.
+    ResultUnread(ResultUnread),
     Repeat(RepeatWhy),
     /// What came between a result and the Clear that was read anew for it.
     AfterResult(Option<Broken>, AfterResult, Option<UnknownWhy>),
@@ -527,6 +529,8 @@ pub enum ClearEnd {
     /// The screen looked as before once it was still.
     Same,
     Differs,
+    /// The number changed and stayed so, however much still moved.
+    Changed,
     /// The app in front was not confirmed.
     App,
     /// The screen was still moving.
@@ -683,6 +687,43 @@ pub struct MapDiffers {
     pub identifier: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub other: bool,
+    /// With `place`, for the digits and operators, for the clear key and for all else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_keys: Option<Moved>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_clear: Option<Moved>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_others: Option<Moved>,
+}
+
+/// How many elements are somewhere else. Never tells which ones, or where.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Moved {
+    pub count: u16,
+    /// The most that an edge or a point to tap moved, in tenths of a point.
+    pub tenths: u32,
+}
+
+/// Why a result that was read once more was not relied on either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultUnread {
+    /// The iPhone told of something that matters.
+    News,
+    /// The listener lost track of the app, or told of another layout.
+    Monitor,
+    /// The video ended, or became another one.
+    Video,
+    /// The screen did not come to rest in time.
+    NotStill,
+    /// The reading ended with another error.
+    Failed,
+    /// It was read, but the screen may have moved meanwhile.
+    Moved,
+    /// The number was drawn anew, or no picture told whether it was.
+    Number,
+    /// Another app, root or direction.
+    Layout,
 }
 
 /// Why a result was not relied on. Milliseconds count from the beginning of
@@ -708,6 +749,9 @@ pub enum UnsureWhy {
     Moved,
     /// The video ended.
     Ended,
+    /// The number was drawn anew after the reading had begun, or no picture
+    /// told whether it was.
+    Number,
     Other,
 }
 
@@ -3634,6 +3678,8 @@ enum TreeUse {
 pub(crate) enum ResultIssue {
     App,
     Layout,
+    /// Only news of another layout, in the same app. Nothing else was different.
+    LayoutOnly,
     Monitor,
     Channel,
 }
