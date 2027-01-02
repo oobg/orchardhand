@@ -7,7 +7,7 @@ use crate::{
     },
     control::{Batch, Control, Expect, Limits, Outcome, Press, Step, TapRead, Wait, tree::Read},
     elements::{self, CALCULATOR, Named, Wanted},
-    serve::state::temporary,
+    serve::state::{Store, temporary},
 };
 use std::{fs, path::Path};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -7155,5 +7155,438 @@ async fn a_failed_comparison_of_the_keys_tells_only_the_kind_of_difference() {
         }
         let told = serde_json::to_string(&skips).unwrap();
         assert!(!told.contains("private"), "{told}");
+    }
+}
+
+const SHOWN: &str = "StandardInputView;value:6,912";
+
+/// How a result went out, and what was left of its keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Given {
+    WithKeys,
+    WithoutKeys,
+    /// With its keys, but something else was asked before the Clear.
+    KeysLost,
+    AfterGap,
+    AfterMotion,
+}
+
+/// A whole sum and its result, read by the one that clears it later.
+async fn given(given: Given) -> (Fake, Control, Calls, Read, Store) {
+    use crate::control::MapKept;
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    {
+        let mut state = phone.state();
+        state.no_surface = true;
+        state.list_faults.clear();
+        let tree = state.tree.as_mut().unwrap();
+        if given == Given::WithoutKeys {
+            // What is called so now can be something else after the sum.
+            let clear = tree.elements.iter_mut();
+            let mut clear = clear.filter(|e| e.name.as_deref() == Some(CLEAR));
+            clear.next().unwrap().name = Some("지우기".into());
+        } else if given != Given::KeysLost {
+            // Then the whole screen is read for the result.
+            tree.has_ids = true;
+            let display = tree.elements.last_mut().unwrap();
+            display.identifier = Some(SHOWN.into());
+            display.handle = None;
+        }
+    }
+    let report = control.taps_with_result(open_sum()).await;
+    assert_eq!(report.done.len(), 11);
+    calls.clear();
+    {
+        let mut state = phone.state();
+        let elements = &mut state.tree.as_mut().unwrap().elements;
+        let clear = elements.iter_mut();
+        let mut clear = clear.filter(|e| e.name.as_deref() == Some("지우기"));
+        if let Some(clear) = clear.next() {
+            clear.name = Some(CLEAR.into());
+        }
+        elements.last_mut().unwrap().identifier = Some(SHOWN.into());
+    }
+    if given == Given::AfterGap {
+        phone.state().log.misses_a_beat();
+    } else if given == Given::AfterMotion {
+        let (phone, calls) = (phone.clone(), calls.clone());
+        tokio::spawn(async move {
+            while calls.begun("read elements") < 1 {
+                sleep(5 * MS).await;
+            }
+            sleep(20 * MS).await;
+            moves(&phone, false);
+            sleep(250 * MS).await;
+            moves(&phone, true);
+        });
+    }
+    let how = Read {
+        reader: "cli".into(),
+        ..Read::default()
+    };
+    let result = Read {
+        is_result: true,
+        ..how.clone()
+    };
+    let tree = control.read_tree(result).await.expect("a result");
+    tree.told.set();
+    let kept = calls.skips().map.and_then(|map| map.kept);
+    let has_keys = matches!(given, Given::WithKeys | Given::KeysLost);
+    let expected = match has_keys {
+        true => MapKept::WithPicture,
+        false => MapKept::No,
+    };
+    assert_eq!(kept, Some(expected), "{given:?}");
+    shows_number(&phone, Some(SHOWN));
+    calls.clear();
+    phone.state().actions.clear();
+    sleep(300 * MS).await;
+    (phone, control, calls, how, store)
+}
+
+fn moves(phone: &Fake, is_still: bool) {
+    let now = Instant::now();
+    phone.state().screen.send_replace(Scene {
+        is_still,
+        changed: Some(now),
+        settled: is_still.then_some(now),
+    });
+}
+
+/// A quick reading has no identifier, and the iPhone tells it when asked.
+fn shows_number(phone: &Fake, number: Option<&'static str>) {
+    let mut state = phone.state();
+    let display = state.tree.as_mut().unwrap().elements.last_mut().unwrap();
+    display.handle = Some(vec![60, 7]);
+    display.identifier = None;
+    let device = phone.clone();
+    state.after_reading = Some(Box::new(move || {
+        let mut state = device.state();
+        let display = state.tree.as_mut().unwrap().elements.last_mut().unwrap();
+        display.identifier = number.map(Into::into);
+    }));
+}
+
+/// From now on, in a reading as well as to a question.
+fn tells_number(phone: &Fake, number: &str) {
+    let mut state = phone.state();
+    state.after_reading = None;
+    let display = state.tree.as_mut().unwrap().elements.last_mut().unwrap();
+    display.identifier = Some(number.into());
+}
+
+fn redraws(phone: &Fake, is_other: bool) {
+    phone.state().display_pixel = 222;
+    if is_other {
+        moves(phone, true);
+        shows_number(phone, Some("StandardInputView;value:7"));
+    }
+}
+
+async fn clear_given(how: Given, event: &'static str) {
+    use crate::control::AfterResult;
+    let (phone, control, calls, read, _store) = given(how).await;
+    match event {
+        "nothing" => {}
+        "gap" | "gap, no number" => {
+            let log = phone.state().log.clone();
+            log.misses_a_beat();
+            log.record(&Front::App(CALCULATOR.into()));
+            log.reconciled();
+            if event != "gap" {
+                shows_number(&phone, None);
+            }
+        }
+        "no picture" => phone.state().keypad = None,
+        "redrawn" | "number" => redraws(&phone, event == "number"),
+        event => tells(&phone, event),
+    }
+    sleep(300 * MS).await;
+    if how == Given::KeysLost {
+        let _ = control.capture().await;
+    }
+    let _ = control.front().await;
+    let done = clear_once(&control, read.clone()).await;
+    let tag = format!("{how:?} {event} {done:?} {:?}", *calls.skips());
+    let downs = |phone: &Fake| {
+        let all = phone.actions();
+        all.iter().filter(|a| a.starts_with("down")).count()
+    };
+    let asked = calls.begun("read element identifier");
+    let after = calls.skips().after_result;
+    let is_kept = how == Given::WithKeys;
+    let (taps, expected, asks) = match event {
+        "nothing" => (true, AfterResult::Quiet, 0),
+        // The reading finds the keys where they are now.
+        "layout" => (true, AfterResult::Quiet, 0),
+        "gap" | "redrawn" | "no picture" => (true, AfterResult::SameNumber, 1),
+        "gap, no number" => (true, AfterResult::Unknown, 1),
+        "number" => (false, AfterResult::OtherNumber, 1),
+        _ => (false, AfterResult::News, 0),
+    };
+    if is_kept {
+        // Where the keys are has to be as it was, too.
+        let taps = matches!(event, "nothing" | "redrawn" | "no picture");
+        assert_eq!(downs(&phone), usize::from(taps), "{tag}");
+        return;
+    }
+    assert_eq!(downs(&phone), usize::from(taps), "{tag}");
+    assert_eq!(after, Some(expected), "{tag}");
+    assert_eq!(asked, asks, "{tag}");
+    assert_eq!(calls.begun("read elements"), 1, "{tag}");
+    if !taps {
+        // Whoever asks again knows that something was different.
+        shows_number(&phone, Some(SHOWN));
+        let done = clear_once(&control, read).await;
+        assert_eq!(done.outcome, Outcome::Sent, "{tag} {done:?}");
+    }
+}
+
+/// Nothing may have happened since the result that the caller saw, whichever
+/// way the key is found. Without any sign of that, the Clear goes out.
+#[test]
+fn a_clear_counts_everything_since_its_result() {
+    for how in [
+        Given::WithKeys,
+        Given::WithoutKeys,
+        Given::KeysLost,
+        Given::AfterGap,
+        Given::AfterMotion,
+    ] {
+        for event in [
+            "nothing",
+            "gap",
+            "gap, no number",
+            "redrawn",
+            "no picture",
+            "layout",
+            "touch",
+            "app",
+            "home",
+            "lock",
+            "protected",
+            "number",
+        ] {
+            paused(clear_given(how, event));
+        }
+    }
+}
+
+/// The same up to the finger, between any two looks at the news.
+#[test]
+fn a_clear_read_anew_counts_news_between_any_two_looks() {
+    for (how, event) in [
+        (Given::WithoutKeys, "touch"),
+        (Given::WithoutKeys, "app"),
+        (Given::AfterGap, "touch"),
+        (Given::AfterGap, "home"),
+        (Given::AfterMotion, "lock"),
+        (Given::AfterMotion, "protected"),
+    ] {
+        let mut looks = 0;
+        let mut tapped = vec![];
+        while let Some(is_down) = paused(given_at_look(how, event, looks + 1)) {
+            looks += 1;
+            if is_down {
+                tapped.push(looks);
+            }
+        }
+        assert!(tapped.is_empty(), "{how:?} {event}: looks {tapped:?}");
+        assert!(looks > 10, "{how:?} {event}: {looks}");
+    }
+}
+
+/// Like [`news_at_look`].
+async fn given_at_look(how: Given, event: &'static str, look: usize) -> Option<bool> {
+    let (phone, control, _calls, read, _store) = given(how).await;
+    let is_down = |phone: &Fake| phone.actions().iter().any(|a| a.starts_with("down"));
+    let came_first = Arc::new(Mutex::new(false));
+    let (device, first) = (phone.clone(), came_first.clone());
+    phone.at_look(look, move || {
+        *first.lock().unwrap() = !is_down(&device);
+        tells(&device, event);
+    });
+    clear_once(&control, read).await;
+    let came_first = *came_first.lock().unwrap();
+    came_first.then(|| is_down(&phone))
+}
+
+/// Another number can also show up while the key is being looked for.
+#[test]
+fn a_clear_read_anew_looks_at_the_number_until_the_finger() {
+    for how in [Given::WithoutKeys, Given::AfterGap, Given::AfterMotion] {
+        for event in ["redrawn", "number", "number, never asked"] {
+            let cells = (0..1500).step_by(10).map(Some).chain([None]);
+            let cells: Vec<Option<u64>> = cells.collect();
+            let pressed: Vec<(Option<u64>, bool)> = std::thread::scope(|scope| {
+                let parts = cells.chunks(20).map(|part| {
+                    let run = move |at: &Option<u64>| {
+                        paused(number_during(how, event, *at)).map(|is_down| (*at, is_down))
+                    };
+                    scope.spawn(move || part.iter().filter_map(run).collect::<Vec<_>>())
+                });
+                let parts: Vec<_> = parts.collect();
+                parts
+                    .into_iter()
+                    .flat_map(|part| part.join().unwrap())
+                    .collect()
+            });
+            assert!(pressed.len() > 100, "{how:?} {event}: {}", pressed.len());
+            for (at, is_down) in pressed {
+                // Without a way to ask, only a reading can tell.
+                if event == "number, never asked" && at.is_none() {
+                    continue;
+                }
+                assert_eq!(is_down, event == "redrawn", "{how:?} {event} {at:?}");
+            }
+        }
+    }
+}
+
+/// Whether it was tapped, if that came before the finger. Without a time it
+/// comes while the caller is asked for permission.
+async fn number_during(how: Given, event: &'static str, at: Option<u64>) -> Option<bool> {
+    let (phone, control, _calls, read, _store) = given(how).await;
+    tells_number(&phone, SHOWN);
+    if event == "number, never asked" {
+        let mut state = phone.state();
+        let tree = state.tree.as_mut().unwrap();
+        tree.has_ids = true;
+        tree.elements.last_mut().unwrap().handle = None;
+    }
+    let is_down = |phone: &Fake| phone.actions().iter().any(|a| a.starts_with("down"));
+    let came_first = Arc::new(Mutex::new(false));
+    let (device, first) = (phone.clone(), came_first.clone());
+    let happens = move || {
+        *first.lock().unwrap() = !is_down(&device);
+        redraws(&device, false);
+        if event != "redrawn" {
+            moves(&device, true);
+            tells_number(&device, "StandardInputView;value:7");
+        }
+    };
+    if let Some(at) = at {
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(at)).await;
+            happens();
+        });
+        clear_once(&control, read).await;
+    } else {
+        let control = control.asking_first(move || {
+            happens();
+            Ok(())
+        });
+        clear_once(&control, read).await;
+    }
+    let came_first = *came_first.lock().unwrap();
+    came_first.then(|| is_down(&phone))
+}
+
+/// A newer screen that went out is what the next Clear goes by.
+#[tokio::test(start_paused = true)]
+async fn a_clear_goes_by_the_last_screen_that_went_out() {
+    for went_out in [false, true] {
+        let (phone, control, calls, read, _store) = given(Given::WithoutKeys).await;
+        tells(&phone, "touch");
+        let quick = Read {
+            quick: true,
+            ..read.clone()
+        };
+        let tree = control.read_tree(quick).await.unwrap();
+        if went_out {
+            tree.told.set();
+        }
+        calls.clear();
+        let done = clear_once(&control, read).await;
+        let is_sent = done.outcome == Outcome::Sent;
+        assert_eq!(is_sent, went_out, "{done:?} {:?}", *calls.skips());
+    }
+}
+
+/// Where a comparison of the keys failed, it tells by how much, and whether
+/// that went away. Nothing that it tells is used for anything.
+#[tokio::test(start_paused = true)]
+async fn a_comparison_of_the_keys_tells_how_much_they_differ() {
+    use crate::control::{ClearEnd, PadDiff};
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    dual_trait_pad(&phone);
+    phone.state().list_faults.clear();
+    let same = PadDiff::default();
+    // One pixel of the pad, and none of it is on a key here.
+    let by = |max| PadDiff {
+        max,
+        beside: 1,
+        ..same
+    };
+    let plain = phone.state().keypad.unwrap();
+    for more in [0, 0, 16] {
+        phone.state().keypad = Some(plain + more);
+        calls.clear();
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11, "{more}");
+        let saved = calls.skips().pad_saved;
+        assert_eq!(saved.is_some(), more > 0, "{saved:?}");
+        if let Some(saved) = saved {
+            assert_eq!((saved.first, saved.last), (Some(by(16)), Some(by(16))));
+            assert_eq!((saved.between, saved.fades), (Some(same), Some(false)));
+            assert_eq!(saved.later_match, Some(false));
+        }
+        // A key is still lit when the result is looked for.
+        phone.state().keypad = Some(plain + more + 20);
+        let device = phone.clone();
+        tokio::spawn(async move {
+            sleep(600 * MS).await;
+            device.state().keypad = Some(plain + more);
+        });
+        let how = read_result(&phone, &control, &calls, true).await;
+        let settle = calls.skips().pad_settle.unwrap();
+        assert_eq!((settle.first, settle.last), (Some(by(20)), Some(same)));
+        assert_eq!(settle.fades, Some(true));
+        assert!(
+            (200..800).contains(&settle.waited_ms.unwrap()),
+            "{settle:?}"
+        );
+        calls.clear();
+        phone.during_input(draws(&phone, 20));
+        let done = clear_once(&control, how).await;
+        assert_eq!(done.outcome, Outcome::Sent);
+        let clear = calls.skips().pad_clear.unwrap();
+        assert_eq!(clear.end, Some(ClearEnd::Differs), "{clear:?}");
+        assert!(clear.app_ms.is_some() && clear.waited_ms.is_some());
+        phone.state().display_pixel = 0;
+        phone.show(Front::Home);
+        sleep(Duration::from_secs(5)).await;
+    }
+    // The wait after a Clear that was read anew ends when the screen is
+    // still, or with the time.
+    for (ms, end) in [(300, ClearEnd::Differs), (3000, ClearEnd::Moving)] {
+        let (phone, control, calls, read, _store) = given(Given::WithoutKeys).await;
+        // New pictures go on coming.
+        phone.state().stationary = false;
+        phone.during_input(draws(&phone, ms));
+        let done = clear_once(&control, read).await;
+        assert_eq!(done.outcome, Outcome::Sent);
+        let clear = calls.skips().pad_clear.unwrap();
+        assert_eq!(clear.end, Some(end), "{clear:?}");
+        assert_eq!(clear.still_ms.is_some(), ms == 300, "{clear:?}");
+        assert!(clear.moved_ms.is_some_and(|ms| ms > 0), "{clear:?}");
+        assert!(clear.waited_ms.unwrap() <= 1500, "{clear:?}");
+    }
+}
+
+/// What a finger did shows after a moment, and the screen moves for so long.
+fn draws(phone: &Fake, ms: u32) -> impl FnOnce() + Send + 'static {
+    let phone = phone.clone();
+    move || {
+        tokio::spawn(async move {
+            sleep(120 * MS).await;
+            phone.state().display_pixel = 255;
+            moves(&phone, false);
+            sleep(ms * MS).await;
+            moves(&phone, true);
+        });
     }
 }

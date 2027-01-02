@@ -3,7 +3,9 @@
 use super::*;
 use crate::{
     cli::times::LayoutFile,
-    control::{Batch, FrontRevision, HomeWait, PadFile, PadKept, PermitWhy, Step},
+    control::{
+        Batch, FrontRevision, HomeWait, PadFile, PadKept, PadKind, PadTrace, PermitWhy, Step,
+    },
     elements::{self, CALCULATOR},
 };
 use serde::{Deserialize, Serialize};
@@ -131,6 +133,12 @@ impl Layout {
         format!("{:x}", Sha256::digest(data))
     }
 
+    fn centers(&self) -> pads::Centers {
+        let keys = self.keys.values();
+        keys.map(|[x, y]| [x / self.width, y / self.height])
+            .collect()
+    }
+
     fn agrees(&self, tree: &Tree) -> bool {
         Self::read(tree).is_some_and(|layout| {
             layout.keys == self.keys
@@ -211,6 +219,8 @@ pub(super) struct Cache {
     restore: bool,
     /// Not told yet.
     gone: Option<(PadGone, PadFile)>,
+    /// Only for `--timing`.
+    learned: Option<pads::Learned>,
 }
 
 fn calculator_version(apps: &[App]) -> Option<&str> {
@@ -222,6 +232,12 @@ fn calculator_version(apps: &[App]) -> Option<&str> {
 impl Cache {
     pub(super) fn enabled(&self) -> bool {
         self.sequence && self.file.is_some()
+    }
+
+    pub(super) fn cut_learned(&mut self) {
+        if let Some(learned) = &mut self.learned {
+            learned.cut();
+        }
     }
 
     pub(super) fn hit(&self) -> bool {
@@ -293,6 +309,7 @@ impl Cache {
         self.recheck = None;
         if blocked.iter().any(|id| id.eq_ignore_ascii_case(CALCULATOR)) {
             self.invalidate(PadGone::KeptOut);
+            self.learned = None;
             self.file = None;
         } else if let Some(batch) = sequence {
             // Only Calculator sequences can validate or discard its saved pad.
@@ -510,8 +527,38 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    fn compared_pad(&mut self, is_same: bool) {
+    fn compared_pad(&mut self, is_same: bool, saved: &Layout) {
         self.launch_trace().pad_match = Some(is_same);
+        if is_same {
+            return;
+        }
+        let learned = self.reader.state.layouts.learned.as_ref();
+        let look = pads::PadLook {
+            kind: PadKind::Saved,
+            reference: learned.and_then(|learned| learned.of(&saved.check)),
+            first: self.current_picture(),
+            last: None,
+            regions: vec![seen::Region::rows(saved.keypad_y / saved.height, 1.)],
+            keys: saved.centers(),
+            trace: PadTrace::default(),
+        };
+        self.missed_pad = Some((Instant::now(), saved.check.clone()));
+        self.looked(look);
+    }
+
+    /// The same keys later in the launch, and whether they are the saved ones
+    /// by then.
+    fn compare_pad_later(&mut self, now: &str) {
+        let Some((at, saved)) = self.missed_pad.take() else {
+            return;
+        };
+        let picture = self.current_picture();
+        let look = self.pad_looks.iter_mut();
+        if let Some(look) = { look }.find(|look| look.kind == PadKind::Saved) {
+            look.last = picture;
+            look.trace.waited_ms = pads::ms_since(at);
+            look.trace.later_match = Some(now == saved);
+        }
     }
 
     /// Before the answer of a command goes out.
@@ -519,6 +566,7 @@ impl<C: Connect> Worker<C> {
         if let Some((why, file)) = self.reader.state.layouts.gone.take() {
             self.skip(CalculatorSkip::Pad(why, file));
         }
+        self.tell_looks();
     }
 
     fn waited_at_home(&mut self, began: Option<Instant>, how: HomeWait) {
@@ -597,11 +645,14 @@ impl<C: Connect> Worker<C> {
             .is_some();
         let from = layout.keypad_y / layout.height;
         let now = self.picture_now();
-        let Some(pixels) = now.and_then(|now| seen::pad_digest(now, from, frame)) else {
+        let Some(pixels) = (now.clone()).and_then(|now| seen::pad_digest(now, from, frame)) else {
             self.skip(CalculatorSkip::Layout(SkipReason::Pixels));
             return PadKept::Redrawn;
         };
         layout.check = layout.checksum(&version, frame, pixels);
+        self.compare_pad_later(&layout.check);
+        let learned = now.and_then(|now| pads::Learned::new(now, from, layout.check.clone()));
+        self.reader.state.layouts.learned = learned;
         let rev = self.device.as_ref().and_then(Device::front_revision);
         let history = batch::TapEvents::before_launch(rev.as_ref(), Some(view.front));
         self.reader.state.layouts.known = Some(Box::new(Verified {
@@ -712,7 +763,7 @@ impl<C: Connect> Worker<C> {
             let frame = seen::mark(now.clone())?;
             let pixels = seen::pad_digest(now, from, frame)?;
             let is_same = layout.check == layout.checksum(&version, frame, pixels);
-            self.compared_pad(is_same);
+            self.compared_pad(is_same, &layout);
             is_same.then_some(frame)
         });
         let surface = self.device.as_ref().and_then(Device::input_surface);
@@ -888,7 +939,9 @@ impl<C: Connect> Worker<C> {
                     self.skip(CalculatorSkip::Frame(reason));
                     return Ok(None);
                 } else {
-                    self.compared_pad(false);
+                    if let Some(layout) = &candidate {
+                        self.compared_pad(false, layout);
+                    }
                     SkipReason::Pixels
                 };
                 self.skip(CalculatorSkip::Layout(why));
@@ -943,7 +996,7 @@ impl<C: Connect> Worker<C> {
             return Ok(None);
         };
         if let Some(frame) = frame {
-            self.compared_pad(frame == old.frame);
+            self.compared_pad(frame == old.frame, &old.layout);
         }
         let view = self.monitored();
         let current = self.device.as_ref().and_then(Device::input_surface);

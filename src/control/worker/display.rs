@@ -41,6 +41,25 @@ fn display_traits(e: &tree::Element) -> bool {
     matches!(e.raw.bits.as_slice(), [33] | [33, 42])
 }
 
+/// The display, if nothing else can be it. Some first dumps already include
+/// the identifier or a localized numeric value.
+fn displays(tree: &Tree) -> impl Iterator<Item = &tree::Element> {
+    tree.elements.iter().filter(|e| {
+        display_traits(e)
+            && [&e.name, &e.value]
+                .into_iter()
+                .all(|field| field.as_deref().is_none_or(|s| s.is_empty() || numeric(s)))
+            && e.identifier
+                .as_deref()
+                .is_none_or(|s| s.is_empty() || numeric_identifier(s))
+    })
+}
+
+pub(super) fn number(tree: &Tree) -> Option<&tree::Element> {
+    let mut all = displays(tree);
+    all.next().filter(|_| all.next().is_none())
+}
+
 impl Display {
     pub(super) fn from_pad(
         tree: &Tree,
@@ -60,17 +79,8 @@ impl Display {
         {
             return None;
         }
-        // Some first dumps already include the identifier or a localized
-        // numeric value. Never use that value as the result.
-        let mut candidates = tree.elements.iter().filter(|e| {
-            display_traits(e)
-                && [&e.name, &e.value]
-                    .into_iter()
-                    .all(|field| field.as_deref().is_none_or(|s| s.is_empty() || numeric(s)))
-                && e.identifier
-                    .as_deref()
-                    .is_none_or(|s| s.is_empty() || numeric_identifier(s))
-        });
+        // Never use a value of the first dump as the result.
+        let mut candidates = displays(tree);
         let display = candidates.next()?;
         let frame = display.frame?;
         if !keys.iter().all(|key| calculator_key(tree, key))
@@ -110,7 +120,7 @@ impl Display {
 
 // Other formats (including localized decimal separators and expressions)
 // still get the full scan. Never extract a number from arbitrary AX text.
-fn numeric_identifier(id: &str) -> bool {
+pub(super) fn numeric_identifier(id: &str) -> bool {
     let Some(value) = id.strip_prefix("StandardInputView;value:") else {
         return false;
     };
@@ -317,6 +327,27 @@ impl<C: Connect> Worker<C> {
     // A motion-only stream has no decoded picture, but can still report a
     // late highlight. Pin both the listener and the stream across the wait.
     pub(super) async fn settle_display(&mut self, end: &mut SequenceEnd) -> Result<(), Unread> {
+        let display = end.display.as_ref().ok().and_then(Option::as_ref);
+        let look = display
+            .and_then(|d| d.clear.as_ref())
+            .map(snapshot::Clear::look);
+        let began = Instant::now();
+        let mut changed = None;
+        let settled = self.until_settled(end, &mut changed).await;
+        if let Some(mut look) = look {
+            look.first = changed;
+            look.last = self.current_picture();
+            look.trace.waited_ms = pads::ms_since(began);
+            self.looked(look);
+        }
+        settled
+    }
+
+    async fn until_settled(
+        &mut self,
+        end: &mut SequenceEnd,
+        changed: &mut Option<Arc<rusty_h265::Picture>>,
+    ) -> Result<(), Unread> {
         let display = matches!(end.display, Ok(Some(_)));
         let decoded = self.reader.managed
             && !matches!(
@@ -415,6 +446,9 @@ impl<C: Connect> Worker<C> {
                 }
                 Err(why) => {
                     first = None;
+                    if why == DisplayWhy::KeypadChanged && changed.is_none() {
+                        *changed = self.current_picture();
+                    }
                     if scene.is_still
                         && !flicker
                         && (!decoded || !display && self.result_frame().is_some())
@@ -524,6 +558,21 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    pub(super) async fn ask_number(&mut self, handle: &[u8]) -> Result<Option<String>, Reason> {
+        let Some(device) = self.device.as_mut() else {
+            return Ok(None);
+        };
+        let limit = Duration::from_millis(500);
+        let began = Instant::now();
+        let answer = tokio::select! {
+            biased;
+            () = over(self.turn.clone(), self.closing.clone()) => return Err(Reason::Interrupted),
+            answer = timeout(limit, device.element_identifier(handle)) => answer.ok().flatten(),
+        };
+        self.last_call = Instant::now();
+        Ok(answer.filter(|_| began.elapsed() < limit))
+    }
+
     pub(super) async fn read_display(
         &mut self,
         how: &Read,
@@ -558,25 +607,17 @@ impl<C: Connect> Worker<C> {
             self.skip(CalculatorSkip::Moving(DisplayWhy::NotStill));
             return Ok(None);
         }
-        let Some(device) = self.device.as_mut() else {
-            return Ok(None);
-        };
-        let limit = Duration::from_millis(500);
         let began = Instant::now();
         // The last video check can itself wait for a decoder output.
         if display.read_before.is_some_and(|until| began >= until) {
             self.skip(CalculatorSkip::Moving(DisplayWhy::Expired));
             return Ok(None);
         }
-        let answer = tokio::select! {
-            biased;
-            () = over(self.turn.clone(), self.closing.clone()) => return Err(Unread::Refused(Reason::Interrupted)),
-            answer = timeout(limit, device.element_identifier(&display.handle)) => answer.ok().flatten(),
-        };
+        let answer = self.ask_number(&display.handle).await;
+        let answer = answer.map_err(Unread::Refused)?;
         let took = began.elapsed();
-        self.last_call = Instant::now();
         self.check_sequence_end(end, true)?;
-        let Some(id) = answer.filter(|id| took < limit && numeric_identifier(id)) else {
+        let Some(id) = answer.filter(|id| numeric_identifier(id)) else {
             self.skip(CalculatorSkip::Display(SkipReason::Identifier));
             return Ok(None);
         };

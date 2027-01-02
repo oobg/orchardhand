@@ -3,7 +3,7 @@
 //! fingerprint for its feedback task. No picture enters the screen cache.
 
 use super::*;
-use crate::control::TapFrame;
+use crate::control::{ClearEnd, PadTrace, TapFrame};
 use rusty_h265::Picture;
 use std::{
     hash::{BuildHasher, Hash, Hasher, RandomState},
@@ -16,6 +16,8 @@ pub(super) struct Baseline {
     app: Front,
     listener: Option<(u64, u64)>,
     waiting_for_key: bool,
+    /// The last picture before the finger, only for `--timing`.
+    looked: TapFrame,
 }
 
 enum Pixels {
@@ -27,6 +29,10 @@ enum Pixels {
 }
 
 impl Baseline {
+    pub(super) fn looked(&self) -> Option<Arc<Picture>> {
+        pads::picture_of(&self.looked)
+    }
+
     pub(super) fn before_rescan(&mut self) {
         // A key request can settle during orientation, after the brief
         // wait. The next scan must still cover every subsequent change.
@@ -62,6 +68,7 @@ impl Baseline {
                 && !self.stream.has_changed().ok()?;
             return None;
         }
+        self.looked = device.tap_frame();
         // A dynamic selection can prove stationary during permission,
         // after baseline() ran. Preserve its verified mark for feedback.
         if let Some(mark) = confirmed {
@@ -440,7 +447,16 @@ fn hash_mark(picture: &Picture, generation: u64, region: Region) -> Option<Frame
     })
 }
 
-fn visit_rows(picture: &Picture, region: Region, mut visit: impl FnMut(&[u16])) -> Option<()> {
+/// The rows and columns of a region in one plane, and how many pixels of the
+/// screen share one of its samples.
+struct Span {
+    plane: usize,
+    rows: std::ops::Range<usize>,
+    columns: std::ops::Range<usize>,
+    shared: (usize, usize),
+}
+
+fn spans(picture: &Picture, region: Region) -> Option<Vec<Span>> {
     let (x, y, width, height) = picture.crop;
     if width == 0
         || height <= width
@@ -464,6 +480,7 @@ fn visit_rows(picture: &Picture, region: Region, mut visit: impl FnMut(&[u16])) 
     let right = x + (width as f64 * right).ceil() as usize;
     let top = y + (height as f64 * top).floor() as usize;
     let bottom = y + (height as f64 * bottom).ceil() as usize;
+    let mut spans = Vec::with_capacity(3);
     for (i, plane) in picture.planes.iter().enumerate() {
         let (dx, dy) = match (i, picture.chroma_format_idc) {
             (0, _) | (_, 3) => (1, 1),
@@ -477,11 +494,119 @@ fn visit_rows(picture: &Picture, region: Region, mut visit: impl FnMut(&[u16])) 
         if rows.end > plane.height || columns.end > plane.width {
             return None;
         }
-        for row in rows {
-            visit(&plane.row(row)[columns.clone()]);
+        spans.push(Span {
+            plane: i,
+            rows,
+            columns,
+            shared: (dx, dy),
+        });
+    }
+    Some(spans)
+}
+
+fn visit_rows(picture: &Picture, region: Region, mut visit: impl FnMut(&[u16])) -> Option<()> {
+    for span in spans(picture, region)? {
+        let plane = &picture.planes[span.plane];
+        for row in span.rows {
+            visit(&plane.row(row)[span.columns.clone()]);
         }
     }
     Some(())
+}
+
+/// Leaves only what is below `from`, as a part of the height.
+pub(super) fn paint_over(picture: &mut Picture, from: f64) {
+    let (_, y, _, height) = picture.crop;
+    let luma = picture.planes[0].height;
+    let end = y + (height as f64 * from).floor() as usize;
+    for plane in &mut picture.planes {
+        for row in 0..(end * plane.height).div_ceil(luma.max(1)).min(plane.height) {
+            plane.row_mut(row).fill(0);
+        }
+    }
+}
+
+/// Counts the samples of brightness and color that differ at all, on a key and
+/// beside them. A key reaches halfway to the next one. `None` if the pictures
+/// cannot be compared.
+pub(super) fn difference(
+    old: &Picture,
+    now: &Picture,
+    regions: &[Region],
+    keys: &[[f64; 2]],
+) -> Option<crate::control::PadDiff> {
+    let of = |p: &Picture| {
+        let depths = (p.bit_depth_luma, p.bit_depth_chroma);
+        (p.width(), p.height(), p.crop, p.chroma_format_idc, depths)
+    };
+    if of(old) != of(now) {
+        return None;
+    }
+    let (x, y, width, height) = old.crop;
+    let centers: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            (
+                x as f64 + key[0] * width as f64,
+                y as f64 + key[1] * height as f64,
+            )
+        })
+        .collect();
+    // Squared, and so is the reach.
+    let apart = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+    let mut reach = f64::INFINITY;
+    for (i, a) in centers.iter().enumerate() {
+        for b in &centers[i + 1..] {
+            reach = reach.min(apart(*a, *b) / 4.);
+        }
+    }
+    let mut hit = vec![false; centers.len()];
+    let mut all = crate::control::PadDiff::default();
+    for region in regions {
+        for span in spans(old, *region)? {
+            let depth = match span.plane {
+                0 => old.bit_depth_luma,
+                _ => old.bit_depth_chroma,
+            };
+            let (dx, dy) = span.shared;
+            for row in span.rows {
+                let a = &old.planes[span.plane].row(row)[span.columns.clone()];
+                let b = &now.planes[span.plane].row(row)[span.columns.clone()];
+                if a == b {
+                    continue;
+                }
+                // No point is within reach of two keys, and few are in this row.
+                let y = (row * dy) as f64;
+                let in_row: Vec<_> = (centers.iter().enumerate())
+                    .filter(|(_, key)| (key.1 - y).powi(2) <= reach)
+                    .collect();
+                for (i, (a, b)) in a.chunks(8).zip(b.chunks(8)).enumerate() {
+                    let deltas = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
+                    let (mut points, mut most) = (0, 0);
+                    for delta in deltas.filter(|delta| *delta != 0) {
+                        points += 1;
+                        most = most.max(delta);
+                    }
+                    if points == 0 {
+                        continue;
+                    }
+                    // As if every sample had 8 bits, and never down to 0.
+                    all.max = all.max.max(most.div_ceil(1 << depth.saturating_sub(8)));
+                    let column = span.columns.start + i * 8 + a.len() / 2;
+                    let at = ((column * dx) as f64, y);
+                    match in_row.iter().find(|(_, key)| apart(**key, at) <= reach) {
+                        Some((key, _)) => {
+                            hit[*key] = true;
+                            all.points += points;
+                        }
+                        None => all.beside += points,
+                    }
+                }
+            }
+        }
+    }
+    all.keys = hit.into_iter().filter(|hit| *hit).count() as u32;
+    Some(all)
 }
 
 impl<C: Connect> Worker<C> {
@@ -679,6 +804,61 @@ fn a_video_comparison_uses_only_the_display_crop_on_every_plane() {
             assert!(!similar(&plain, &drawn, way), "{format} plane {i}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_difference_is_counted_by_keys_and_scaled_to_eight_bits() {
+    use crate::control::PadDiff;
+    // Two keys with their centers 40 pixels apart.
+    let keys = [[0.25, 0.5], [0.75, 0.5]];
+    let whole = [Region::rows(0., 1.)];
+    for depth in [8, 10] {
+        let of = |max: u16| max << (depth - 8);
+        let plain = Picture::new(80, 120, 1, depth, depth);
+        let count = |now: &Picture| difference(&plain, now, &whole, &keys).unwrap();
+        assert_eq!(count(&plain), PadDiff::default());
+        let mut now = plain.clone();
+        now.planes[0].row_mut(60)[16..24].fill(of(5));
+        now.planes[0].row_mut(61)[20] = of(19);
+        let one = PadDiff {
+            max: 19,
+            points: 9,
+            keys: 1,
+            beside: 0,
+        };
+        assert_eq!(count(&now), one);
+        // Color has half the rows and columns.
+        now.planes[1].row_mut(30)[30] = of(7);
+        let two = PadDiff {
+            points: 10,
+            keys: 2,
+            ..one
+        };
+        assert_eq!(count(&now), two);
+        now.planes[0].row_mut(5)[3] = of(125);
+        let all = PadDiff {
+            max: 125,
+            beside: 1,
+            ..two
+        };
+        assert_eq!(count(&now), all);
+        // Only what was compared counts.
+        let low = [Region::rows(0.4, 1.)];
+        assert_eq!(difference(&plain, &now, &low, &keys), Some(two));
+        // Without keys, everything is beside them.
+        let none = difference(&plain, &now, &whole, &[]).unwrap();
+        assert_eq!((none.points, none.keys, none.beside), (0, 0, 11));
+        paint_over(&mut now, 0.4);
+        assert_eq!(count(&now), two);
+        let other = Picture::new(80, 122, 1, depth, depth);
+        assert_eq!(difference(&plain, &other, &whole, &keys), None);
+    }
+    // One step of ten bits is less than one of eight, but not nothing.
+    let plain = Picture::new(80, 120, 1, 10, 10);
+    let mut now = plain.clone();
+    now.planes[0].row_mut(60)[20] = 1;
+    assert_eq!(difference(&plain, &now, &whole, &keys).unwrap().max, 1);
 }
 
 #[cfg(test)]
@@ -902,6 +1082,7 @@ impl<C: Connect> Worker<C> {
             app: app.clone(),
             listener,
             waiting_for_key,
+            looked: TapFrame::Missing,
         })
     }
 
@@ -910,22 +1091,35 @@ impl<C: Connect> Worker<C> {
         before: Baseline,
         mut answer: Answered,
         changed: Instant,
+        trace: &mut PadTrace,
     ) -> bool {
-        let until = Instant::now() + self.limits.change + DRAWN;
+        let began = Instant::now();
+        let until = began + self.limits.change + DRAWN;
+        // Whatever is still missing when the time is over.
+        trace.end = Some(ClearEnd::App);
         let compare = async {
             let delivered = answer.wait_for(Option::is_some).await.ok()?.clone()?;
             if delivered.ok()? != before.app {
                 return None;
             }
+            trace.app_ms = pads::ms_since(began);
+            trace.end = Some(ClearEnd::Picture);
             if let Pixels::Verified(old) = before.pixels {
                 let until = until.min(Instant::now() + DRAWN);
                 loop {
                     self.same_app(&before.app, before.listener).then_some(())?;
+                    if self.watched_still().is_none() {
+                        trace.end = Some(ClearEnd::Moving);
+                    } else if trace.still_ms.is_none() || trace.end == Some(ClearEnd::Moving) {
+                        trace.still_ms = pads::ms_since(began);
+                        trace.end = Some(ClearEnd::Picture);
+                    }
                     if let Some((scene, live)) = self.watched_still()
                         && live.same_channel(&before.stream)
                         && scene.changed >= Some(changed)
                         && let Some(now) = self.stationary_mark()
                     {
+                        trace.end = Some(ClearEnd::compared(now == old));
                         return Some(
                             now == old
                                 && !live.has_changed().ok()?
@@ -942,11 +1136,14 @@ impl<C: Connect> Worker<C> {
             }
             // Compare from the observed spike, even when it was too early
             // to attribute. Only a return to the same pixels can explain it.
+            trace.end = Some(ClearEnd::Moving);
             self.until_drawn_since(Some(changed), until).await.ok()?;
             let (scene, now) = self.watched_still()?;
             if !now.same_channel(&before.stream) || Instant::now() >= until {
                 return None;
             }
+            trace.still_ms = pads::ms_since(began);
+            trace.end = Some(ClearEnd::Picture);
             let same = match before.pixels {
                 Pixels::Png(old) => {
                     self.captured_pixels(&before.app, before.listener).await? == old
@@ -975,6 +1172,7 @@ impl<C: Connect> Worker<C> {
                 }
                 Pixels::Video(_) | Pixels::Verified(_) => return None,
             };
+            trace.end = Some(ClearEnd::compared(same));
             let (_, live) = self.watched_still()?;
             Some(
                 same && now.same_channel(&live)

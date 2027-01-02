@@ -12,9 +12,10 @@ use tokio::time::Instant;
 
 use super::times::Observer;
 use crate::control::{
-    Asking, Button, CalculatorSkip, Changes, Connect, Device, Fault, Fronts, Input, Launch,
-    Listing, Naming, PadFile, Powering, Reading, Say, SkipReason, StopKind, StopStage, TapsStop,
-    Touch, TreeReading, Turning, UnclearKind, VideoSkip, watching::Film,
+    Asking, BreakThen, Broken, Button, CalculatorSkip, Changes, Connect, Device, Fault, Front,
+    Fronts, Input, Launch, Listing, Naming, PadFile, PadKind, PadTrace, Powering, Reading, Say,
+    SkipReason, StopKind, StopStage, TapsStop, Touch, TreeReading, Turning, UnclearKind, VideoSkip,
+    watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -68,11 +69,22 @@ pub struct Skips {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broken_by: Option<crate::control::Break>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_how: Option<crate::control::BreakHow>,
+    /// Since the launch was answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_ms: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_settled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_then: Option<BreakThen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_why: Option<crate::control::RepeatWhy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_again: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_again: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_result: Option<crate::control::AfterResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_gone: Option<crate::control::PadGone>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,7 +94,22 @@ pub struct Skips {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map: Option<crate::control::MapTrace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_saved: Option<PadTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_settle: Option<PadTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_clear: Option<PadTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsure: Option<crate::control::UnsureTrace>,
+}
+
+/// What was asked about the app in front during a request, for [`Skips`].
+#[derive(Default)]
+struct Answers {
+    launched: Option<Instant>,
+    /// When each question was sent, and its answer.
+    fronts: Vec<(Instant, BreakThen)>,
+    broken_at: Option<Instant>,
 }
 
 #[derive(Clone, Default)]
@@ -90,6 +117,7 @@ pub struct Calls(
     Arc<Mutex<Vec<Done>>>,
     Observer,
     Arc<Mutex<Skips>>,
+    Arc<Mutex<Answers>>,
     #[cfg(test)] Arc<Mutex<Vec<&'static str>>>,
 );
 
@@ -107,12 +135,61 @@ impl Calls {
     pub fn clear(&self) {
         self.list().clear();
         *self.skips() = Skips::default();
+        *self.answers() = Answers::default();
         #[cfg(test)]
-        self.3.lock().unwrap().clear();
+        self.4.lock().unwrap().clear();
     }
 
     pub(crate) fn skips(&self) -> MutexGuard<'_, Skips> {
         self.2.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn answers(&self) -> MutexGuard<'_, Answers> {
+        self.3.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Only the first break of a request, with the answer that came after it.
+    fn broken(&self, broken: Option<Broken>) {
+        let mut skips = self.skips();
+        let Some(broken) = broken.filter(|_| skips.broken_by.is_none()) else {
+            return;
+        };
+        let mut answers = self.answers();
+        answers.broken_at = broken.at;
+        skips.broken_by = Some(broken.why);
+        skips.broken_how = broken.how;
+        skips.broken_settled = broken.settled;
+        skips.broken_ms = broken.at.zip(answers.launched).and_then(|(at, launched)| {
+            let ms = |time: std::time::Duration| i32::try_from(time.as_millis()).ok();
+            match at.checked_duration_since(launched) {
+                Some(after) => ms(after),
+                None => ms(launched - at).map(|ms| -ms),
+            }
+        });
+        skips.broken_then = broken.at.map(|at| {
+            let next = answers.fronts.iter().find(|(asked, _)| *asked >= at);
+            next.map_or(BreakThen::None, |(_, then)| *then)
+        });
+    }
+
+    /// An answer that comes later still counts for a break from before.
+    fn answered(&self, asked: Instant, front: &Front) {
+        let then = match front {
+            Front::App(id) if id == crate::elements::CALCULATOR => BreakThen::Calculator,
+            Front::Home => BreakThen::Home,
+            Front::App(_) | Front::Locked => BreakThen::Other,
+            _ => BreakThen::Unclear,
+        };
+        let mut skips = self.skips();
+        let mut answers = self.answers();
+        if answers.fronts.len() < KEPT {
+            answers.fronts.push((asked, then));
+        }
+        if skips.broken_then == Some(BreakThen::None)
+            && answers.broken_at.is_some_and(|at| asked >= at)
+        {
+            skips.broken_then = Some(then);
+        }
     }
 
     /// The calls that ended since `start`, in the order in which they began.
@@ -135,7 +212,7 @@ impl Calls {
     /// How many calls of this kind began, including the one that still runs.
     #[cfg(test)]
     pub(crate) fn begun(&self, call: &'static str) -> usize {
-        self.3
+        self.4
             .lock()
             .unwrap()
             .iter()
@@ -146,7 +223,7 @@ impl Calls {
     /// Also counts a call that is dropped halfway.
     fn begin(&self, call: &'static str) -> Running {
         #[cfg(test)]
-        self.3.lock().unwrap().push(call);
+        self.4.lock().unwrap().push(call);
         Running {
             calls: self.clone(),
             call,
@@ -261,6 +338,9 @@ impl<D: Device> Measured<D> {
                 }
             }
             if let Ok(front) = &front {
+                if !confirm {
+                    running.calls.answered(running.began, front);
+                }
                 running.calls.observer().front(front);
             }
             front
@@ -363,6 +443,8 @@ impl<D: Device> Device for Measured<D> {
         let launched = self.inner.launch(app).await;
         if launched.is_err() {
             self.calls.observer().input();
+        } else {
+            self.calls.answers().launched = Some(Instant::now());
         }
         launched
     }
@@ -426,6 +508,12 @@ impl<D: Device> Device for Measured<D> {
     }
 
     fn calculator_skip(&self, skip: CalculatorSkip) {
+        if let CalculatorSkip::Again(broken, _)
+        | CalculatorSkip::ResultAgain(broken, _)
+        | CalculatorSkip::AfterResult(broken, _) = &skip
+        {
+            self.calls.broken(*broken);
+        }
         let mut skips = self.calls.skips();
         match skip {
             CalculatorSkip::Frame(reason) => {
@@ -459,13 +547,22 @@ impl<D: Device> Device for Measured<D> {
             CalculatorSkip::Taps(stage) => {
                 skips.taps_stop.get_or_insert(stage);
             }
-            CalculatorSkip::Again(why, again) => {
-                skips.broken_by = skips.broken_by.or(why);
+            CalculatorSkip::Again(_, again) => {
                 skips.read_again.get_or_insert(again);
             }
-            CalculatorSkip::ResultAgain(why, again) => {
-                skips.broken_by = skips.broken_by.or(why);
+            CalculatorSkip::ResultAgain(_, again) => {
                 skips.result_again = Some(again);
+            }
+            CalculatorSkip::AfterResult(_, after) => {
+                skips.after_result = Some(after);
+            }
+            CalculatorSkip::PadLook(kind, trace) => {
+                let field = match kind {
+                    PadKind::Saved => &mut skips.pad_saved,
+                    PadKind::Settle => &mut skips.pad_settle,
+                    PadKind::Clear => &mut skips.pad_clear,
+                };
+                *field = Some(trace);
             }
             CalculatorSkip::Repeat(why) => {
                 skips.repeat_why.get_or_insert(why);
@@ -581,5 +678,67 @@ impl<D: Device> Device for Measured<D> {
 
     async fn set_clipboard(&mut self, text: &str) -> Result<(), Fault> {
         self.inner.set_clipboard(text).await
+    }
+}
+
+/// The answer that counts is the first one to a question from after the break,
+/// whether it came before or after the break was looked at.
+#[tokio::test(start_paused = true)]
+async fn a_break_is_told_with_the_next_answer() {
+    use crate::control::{Break, BreakHow};
+    let calculator = Front::App(crate::elements::CALCULATOR.into());
+    let other = Front::App("example.private".into());
+    let wait = || tokio::time::sleep(std::time::Duration::from_millis(30));
+    for (next, then) in [
+        (Some(calculator.clone()), BreakThen::Calculator),
+        (Some(Front::Home), BreakThen::Home),
+        (Some(other.clone()), BreakThen::Other),
+        (Some(Front::Locked), BreakThen::Other),
+        (Some(Front::Hidden), BreakThen::Unclear),
+        (None, BreakThen::None),
+    ] {
+        for is_late in [false, true] {
+            for launched in [false, true] {
+                let calls = Calls::default();
+                if launched {
+                    calls.answers().launched = Some(Instant::now());
+                }
+                let early = Instant::now();
+                wait().await;
+                let broken = Broken {
+                    why: Break::OtherApp,
+                    how: Some(BreakHow::Background),
+                    at: Some(Instant::now()),
+                    settled: Some(true),
+                };
+                wait().await;
+                // Asked before, so it says nothing about the time after.
+                calls.answered(early, &other);
+                let answer = || {
+                    if let Some(next) = &next {
+                        calls.answered(Instant::now(), next);
+                        calls.answered(Instant::now(), &other);
+                    }
+                };
+                if !is_late {
+                    answer();
+                }
+                calls.broken(None);
+                calls.broken(Some(broken));
+                calls.broken(Some(Break::Gap.into()));
+                if is_late {
+                    answer();
+                }
+                let skips = *calls.skips();
+                assert_eq!(skips.broken_by, Some(Break::OtherApp));
+                assert_eq!(skips.broken_how, Some(BreakHow::Background));
+                assert_eq!(skips.broken_settled, Some(true));
+                assert_eq!(skips.broken_ms, launched.then_some(30));
+                assert_eq!(skips.broken_then, Some(then), "{next:?} {is_late}");
+                calls.clear();
+                assert_eq!(*calls.skips(), Skips::default());
+                assert!(calls.answers().fronts.is_empty());
+            }
+        }
     }
 }

@@ -4,8 +4,8 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, Break, CheckReport, Condition, FrontRevision, Next, Picker, Step, Stopped,
-    Unpicked, Unsure, batch_begun, event::Evidence, tree::Tapped,
+    Batch, BatchReport, Break, Broken, CheckReport, Condition, FrontRevision, Next, Picker, Step,
+    Stopped, Unpicked, Unsure, batch_begun, event::Evidence, tree::Tapped,
 };
 
 // Animation starts at the actual reply. The deadline also accounts for
@@ -280,24 +280,30 @@ impl TapEvents {
 
     /// What this launch cannot account for, and whether any of it clearly
     /// speaks against a tap. `None` when the events do not explain it.
-    pub(super) fn broken_by(&self, rev: &FrontRevision, expect: &Expect) -> Option<(Break, bool)> {
+    pub(super) fn broken_by(&self, rev: &FrontRevision, expect: &Expect) -> Option<(Broken, bool)> {
         use crate::control::{AppState, Past};
         let mut found = vec![];
         let is_cut = rev.past.len() == crate::control::PAST
-            && (rev.past.front()).is_some_and(|(at, _)| *at > self.foreground_events);
+            && (rev.past.front()).is_some_and(|(at, ..)| *at > self.foreground_events);
         if self.source.is_some_and(|source| source != rev.source) || is_cut {
-            found.push(Break::Lost);
+            found.push(Broken::from(Break::Lost));
         }
         let mut arrived = self.confirmed || self.arrived;
-        for (at, past) in rev
+        for (at, past, came) in rev
             .past
             .iter()
-            .filter(|(at, _)| *at >= self.foreground_events)
+            .filter(|(at, ..)| *at >= self.foreground_events)
         {
+            let broken = |why| Broken {
+                why,
+                how: came.how,
+                at: Some(came.at),
+                settled: Some(came.settled),
+            };
             let state = match past {
                 Past::State(state) => state,
                 Past::Broken(why) => {
-                    found.push(*why);
+                    found.push(broken(*why));
                     continue;
                 }
             };
@@ -311,30 +317,30 @@ impl TapEvents {
                 AppState::Foreground(front) | AppState::DirectFromHome(front)
                     if was_there(front) => {}
                 AppState::Foreground(front) | AppState::DirectFromHome(front) => {
-                    found.push(Break::by(front));
+                    found.push(broken(Break::by(front)));
                 }
                 AppState::Background(front) if is_expected(front, expect) => {
                     if arrived {
-                        found.push(Break::Left);
+                        found.push(broken(Break::Left));
                     }
                 }
                 AppState::Background(front) if self.origin.as_ref() == Some(front) => {}
-                AppState::Background(front) => found.push(Break::by(front)),
+                AppState::Background(front) => found.push(broken(Break::by(front))),
                 AppState::PendingHome { settled: true } | AppState::CachedHome => {
-                    found.push(Break::Home);
+                    found.push(broken(Break::Home));
                 }
                 AppState::PendingHome { settled: false } | AppState::ListedHome => {
                     if !self.excuses(*at) {
-                        found.push(Break::ListedHome);
+                        found.push(broken(Break::ListedHome));
                     }
                 }
             }
         }
         if rev.unclear && found.is_empty() {
-            found.push(Break::Unclear);
+            found.push(Break::Unclear.into());
         }
         let first = *found.first()?;
-        Some((first, found.into_iter().any(Break::is_clear)))
+        Some((first, found.into_iter().any(|broken| broken.why.is_clear())))
     }
 
     /// The same launch, read once more after nobody knew what had happened
@@ -2661,6 +2667,80 @@ fn device554_home_retry_needs_an_unbroken_launch_history() {
     }
 }
 
+/// Only how the news came and whether the listener had settled before, for a
+/// reader who wants to know why a launch or a Clear stopped.
+#[test]
+fn a_break_tells_how_it_came_and_never_which_app_it_was() {
+    use crate::control::{BreakHow, FrontLog};
+    const OTHER: &str = "example.private";
+    let expect = Expect::App("example.target".into());
+    let other = || Front::App(OTHER.into());
+    for (case, why, how, settled) in [
+        ("arrives", Break::OtherApp, Some(BreakHow::Foreground), true),
+        ("leaves", Break::OtherApp, Some(BreakHow::Background), true),
+        (
+            "leaves early",
+            Break::OtherApp,
+            Some(BreakHow::Background),
+            false,
+        ),
+        (
+            "suspended early",
+            Break::OtherApp,
+            Some(BreakHow::Suspended),
+            false,
+        ),
+        (
+            "ended early",
+            Break::OtherApp,
+            Some(BreakHow::Terminated),
+            false,
+        ),
+        ("listed", Break::OtherApp, Some(BreakHow::List), true),
+        ("asked", Break::OtherApp, Some(BreakHow::Asked), true),
+        (
+            "protected",
+            Break::OtherApp,
+            Some(BreakHow::Protected),
+            true,
+        ),
+        ("home", Break::Home, Some(BreakHow::List), true),
+        ("touch", Break::Touch, None, true),
+        ("gap", Break::Gap, None, true),
+    ] {
+        let log = FrontLog::default();
+        log.record(&expected_front(&expect));
+        if settled {
+            log.reconciled();
+        }
+        let old = log.revision();
+        let events = TapEvents::new(Some(&old), true).renewed(Some(&old));
+        let before = Instant::now();
+        match case {
+            "arrives" => _ = log.process_state(other(), 8, false),
+            "leaves" | "leaves early" => _ = log.process_state(other(), 4, false),
+            "suspended early" => _ = log.process_state(other(), 2, false),
+            "ended early" => _ = log.process_state(other(), 1, false),
+            "listed" => log.record(&other()),
+            "asked" => log.answered(Some(&other())),
+            "home" => log.record(&Front::Home),
+            "touch" => log.is_touched(),
+            "gap" => log.misses_a_beat(),
+            _ => {
+                log.protect_apps(std::sync::Arc::new([OTHER.into()]));
+                log.process_state(other(), 2, false);
+            }
+        }
+        // What came later does not change what was told of the first.
+        log.record(&expected_front(&expect));
+        let (broken, _) = events.broken_by(&log.revision(), &expect).expect(case);
+        assert_eq!((broken.why, broken.how), (why, how), "{case}");
+        assert_eq!(broken.settled, Some(settled), "{case}");
+        assert!(broken.at.is_some_and(|at| at >= before), "{case}");
+        assert!(!format!("{broken:?}").contains("private"), "{case}");
+    }
+}
+
 #[test]
 fn a_late_departure_of_the_origin_is_only_covered_until_selection() {
     use crate::control::FrontLog;
@@ -2678,7 +2758,7 @@ fn a_late_departure_of_the_origin_is_only_covered_until_selection() {
         log.record(&target);
         log.reconciled();
         assert_eq!(events.opening(Some(&log.revision()), &expect), Ok(false));
-        log.background(origin.clone(), false);
+        log.background(origin.clone(), 4, false);
         assert_eq!(
             events.clone().update(Some(&log.revision())),
             Err(Reason::Interrupted)

@@ -4,7 +4,7 @@
 //! and the permission is asked for anew, and every check comes once more.
 //! Another app, Home, a lock or a touch always ends the request instead.
 use super::{batch::TapEvents, *};
-use crate::control::{Break, FrontRevision, RepeatWhy, TapFrame};
+use crate::control::{Break, Broken, FrontRevision, RepeatWhy, TapFrame};
 
 /// A key frame that never comes is given up after a second.
 const STILL_AGAIN: Duration = Duration::from_millis(1300);
@@ -39,7 +39,7 @@ impl RowEnd {
 
     /// What came after the last tap began. Its points are spent, so only the
     /// app matters, not the layout. `None` if nobody listened all the time.
-    fn broken_by(&self, now: Option<&FrontRevision>) -> Option<Option<(Break, bool)>> {
+    fn broken_by(&self, now: Option<&FrontRevision>) -> Option<Option<(Broken, bool)>> {
         let (old, now) = (self.since.as_ref()?, now?);
         let events = TapEvents::new(Some(old), true).renewed(Some(old));
         Some(events.broken_by(now, &self.expect))
@@ -64,13 +64,17 @@ impl RowEnd {
 impl ClearStart {
     /// What the iPhone told since then, and whether it speaks against a tap.
     /// The keys may have moved with any layout that came in between.
-    fn broken_by(&self, now: &FrontRevision, expect: &Expect) -> Option<(Break, bool)> {
+    fn broken_by(&self, now: &FrontRevision, expect: &Expect) -> Option<(Broken, bool)> {
         let old = &self.revision;
         let events = TapEvents::new(Some(old), true).renewed(Some(old));
         let layouts = |rev: &FrontRevision| rev.changes - rev.app_changes;
         let broken = events.broken_by(now, expect);
         if layouts(now) != layouts(old) && broken.is_none_or(|(_, is_clear)| !is_clear) {
-            return Some((Break::Layout, true));
+            let layout = Broken {
+                at: now.changed_at,
+                ..Break::Layout.into()
+            };
+            return Some((layout, true));
         }
         broken
     }

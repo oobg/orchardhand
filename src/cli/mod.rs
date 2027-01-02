@@ -3619,6 +3619,26 @@ fn device27_diagnostics_are_only_visible_with_timing() {
     answer.skips.broken_by = Some(crate::control::Break::Gap);
     answer.skips.read_again = Some(true);
     answer.skips.result_again = Some(false);
+    answer.skips.broken_how = Some(crate::control::BreakHow::Suspended);
+    answer.skips.broken_ms = Some(-12);
+    answer.skips.broken_settled = Some(true);
+    answer.skips.broken_then = Some(crate::control::BreakThen::None);
+    answer.skips.after_result = Some(crate::control::AfterResult::SameNumber);
+    let pad = crate::control::PadTrace {
+        last: Some(crate::control::PadDiff {
+            max: 16,
+            points: 7,
+            keys: 2,
+            beside: 1,
+        }),
+        fades: Some(true),
+        waited_ms: Some(300),
+        end: Some(crate::control::ClearEnd::Moving),
+        ..Default::default()
+    };
+    answer.skips.pad_saved = Some(pad);
+    answer.skips.pad_settle = Some(pad);
+    answer.skips.pad_clear = Some(pad);
     answer.skips.repeat_why = Some(crate::control::RepeatWhy::NoPicture);
     answer.skips.pad_gone = Some(crate::control::PadGone::ClearTimeout);
     answer.skips.pad_file = Some(crate::control::PadFile::SizeOnly);
@@ -3663,6 +3683,16 @@ fn device27_diagnostics_are_only_visible_with_timing() {
         assert_eq!(with["broken_by"], "gap");
         assert_eq!(with["read_again"], true);
         assert_eq!(with["result_again"], false);
+        assert_eq!(with["broken_how"], "suspended");
+        assert_eq!(with["broken_ms"], -12);
+        assert_eq!(with["broken_settled"], true);
+        assert_eq!(with["broken_then"], "none");
+        assert_eq!(with["after_result"], "same_number");
+        let pad = serde_json::json!({"fades": true, "waited_ms": 300, "end": "moving",
+            "last": {"max": 16, "points": 7, "keys": 2, "beside": 1}});
+        for name in ["pad_saved", "pad_settle", "pad_clear"] {
+            assert_eq!(with[name], pad);
+        }
         assert_eq!(with["repeat_why"], "no_picture");
         assert_eq!(with["pad_gone"], "clear_timeout");
         assert_eq!(with["pad_file"], "size_only");
@@ -3682,6 +3712,14 @@ fn device27_diagnostics_are_only_visible_with_timing() {
             "broken_by",
             "read_again",
             "result_again",
+            "broken_how",
+            "broken_ms",
+            "broken_settled",
+            "broken_then",
+            "after_result",
+            "pad_saved",
+            "pad_settle",
+            "pad_clear",
             "repeat_why",
             "pad_gone",
             "pad_file",

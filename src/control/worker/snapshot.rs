@@ -13,6 +13,8 @@ pub(super) struct Clear {
     toolbar: Option<Toolbar>,
     stream: Changes,
     reported: bool,
+    /// What the bands were marked on, only for `--timing`.
+    picture: crate::control::TapFrame,
 }
 
 struct Band {
@@ -38,6 +40,22 @@ impl Toolbar {
 }
 
 impl Clear {
+    pub(super) fn look(&self) -> pads::PadLook {
+        let toolbar = self.toolbar.iter().flat_map(|toolbar| &toolbar.bands);
+        pads::PadLook {
+            kind: crate::control::PadKind::Settle,
+            reference: pads::picture_of(&self.picture),
+            first: None,
+            last: None,
+            regions: toolbar
+                .chain([&self.keypad])
+                .map(|band| band.region)
+                .collect(),
+            keys: pads::centers(&self.pad),
+            trace: Default::default(),
+        }
+    }
+
     fn matches(&self, frame: &crate::control::TapFrame) -> bool {
         self.keypad.matches(frame) && self.toolbar.as_ref().is_none_or(|band| band.matches(frame))
     }
@@ -485,6 +503,7 @@ impl<C: Connect> Worker<C> {
             toolbar,
             stream,
             reported,
+            picture,
         })
     }
 

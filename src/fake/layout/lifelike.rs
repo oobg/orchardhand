@@ -981,6 +981,9 @@ async fn a_launch_tells_what_it_waited_for() {
         let skips = ran.skips;
         assert_eq!(ran.downs(), 0, "{ms} {skips:?}");
         assert_eq!(skips.broken_by, Some(why), "{ms} {skips:?}");
+        assert!(skips.broken_ms.is_some(), "{ms} {skips:?}");
+        assert_eq!(skips.broken_how, None, "{ms} {skips:?}");
+        assert!(skips.broken_then.is_some(), "{ms} {skips:?}");
         assert_eq!(skips.read_again, Some(false), "{ms} {skips:?}");
         assert!(skips.launch.is_some(), "{ms} {skips:?}");
     }
