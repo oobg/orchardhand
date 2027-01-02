@@ -13,6 +13,7 @@ use std::{fs, path::Path};
 use tokio::time::{Instant, sleep, sleep_until};
 
 mod lifelike;
+mod waits;
 
 fn korean_pad(phone: &Fake) {
     let mut tree = keyboard();
@@ -6751,6 +6752,7 @@ async fn result_refusal_reports_only_the_observed_evidence() {
         let invalidate = async {
             match expected {
                 ResultIssue::Monitor => phone.state().log = Default::default(),
+                ResultIssue::LayoutOnly => unreachable!("that one is read again"),
                 ResultIssue::Layout => {
                     phone.state().tree.as_mut().unwrap().orientation = Some(Orientation::UpsideDown)
                 }
@@ -7717,6 +7719,101 @@ async fn a_comparison_of_the_keys_tells_how_much_they_differ() {
     }
 }
 
+/// The same on pictures as large as those of an iPhone, with something in every
+/// sample. Only what changed since the keys were saved is told.
+#[tokio::test(start_paused = true)]
+async fn only_what_changed_since_the_keys_were_saved_is_told() {
+    use crate::control::{PadDiff, PartDiff};
+    let store = temporary();
+    let (phone, control, calls) = setup(store.dir());
+    let mut picture = (*toolbar_pad(&phone, false, false)).clone();
+    for plane in &mut picture.planes {
+        for row in 0..plane.height {
+            for (i, sample) in plane.row_mut(row).iter_mut().enumerate() {
+                *sample = (1 + (row * 31 + i * 7) % 250) as u16;
+            }
+        }
+    }
+    let first_key = |phone: &Fake| {
+        let state = phone.state();
+        let keys = state.tree.as_ref().unwrap().elements.iter();
+        let tops = keys.filter(|e| e.name.as_deref() != Some("History"));
+        let tops = tops.filter_map(|e| Some(e.frame?[1])).filter(|y| *y > 400.);
+        tops.fold(f64::INFINITY, f64::min)
+    };
+    let timed = calls.time();
+    let mut told = vec![];
+    for changed in [false, true, true] {
+        if changed {
+            // One sample of color in the last row of the picture.
+            let sample = &mut picture.planes[2].row_mut(1407)[600];
+            *sample = sample.abs_diff(3);
+        }
+        phone.state().burst = Some(Ok(toolbar_frame(Arc::new(picture.clone()))));
+        calls.clear();
+        let report = control.taps_with_result(open_sum()).await;
+        assert_eq!(report.done.len(), 11, "{:?}", report.stopped);
+        timed.measure();
+        let saved = calls.skips().pad_saved;
+        assert_eq!(saved.is_some(), changed, "{saved:?}");
+        told.extend(saved.map(|saved| saved.first.unwrap()));
+        phone.show(Front::Home);
+        sleep(Duration::from_secs(5)).await;
+    }
+    // The first key begins in the middle of a sample of color.
+    let top = (first_key(&phone) / 926. * 2816.) as usize;
+    assert_eq!(top % 2, 1, "{top}");
+    let one = PadDiff {
+        between: PartDiff {
+            max: 3,
+            faint: 1,
+            strong: 0,
+        },
+        ..PadDiff::default()
+    };
+    assert_eq!(told, [one, one]);
+}
+
+/// A request that is cut off while it counts leaves nothing to a later one, and
+/// takes nothing from it.
+#[tokio::test]
+async fn numbers_of_a_request_that_was_cut_off_reach_no_later_one() {
+    use crate::control::{CalculatorSkip, PadKind, PadTrace};
+    for is_timed in [false, true] {
+        let calls = Calls::default();
+        let device = Measured::new(Fake::default(), calls.clone());
+        let look = |ms, wait: Option<std::sync::mpsc::Receiver<()>>| {
+            let measure = Box::new(move || {
+                wait.map(|wait| wait.recv());
+                PadTrace {
+                    waited_ms: Some(ms),
+                    ..PadTrace::default()
+                }
+            });
+            device.calculator_skip(CalculatorSkip::PadLook(PadKind::Clear, measure));
+        };
+        let timed = calls.time();
+        let (go, wait) = std::sync::mpsc::channel();
+        look(1, Some(wait));
+        let counting = timed.end().unwrap();
+        let count = tokio::task::spawn_blocking(move || counting.count());
+        // Nobody waits for that any more when the next one begins.
+        calls.clear();
+        let next = is_timed.then(|| calls.time());
+        assert_eq!(device.is_timed(), is_timed);
+        look(2, None);
+        go.send(()).unwrap();
+        count.await.unwrap();
+        assert_eq!(device.is_timed(), is_timed);
+        assert_eq!(calls.skips().pad_clear, None);
+        let mut skips = *calls.skips();
+        let counting = next.and_then(|next| next.end());
+        skips.count(counting.map(|c| c.count()).unwrap_or_default());
+        let waited = skips.pad_clear.and_then(|clear| clear.waited_ms);
+        assert_eq!(waited, is_timed.then_some(2));
+    }
+}
+
 /// Without `--timing`, no picture is kept to be counted, also not for a later
 /// command that has it. The taps are the same.
 #[tokio::test(start_paused = true)]
@@ -7736,11 +7833,10 @@ async fn keys_are_only_compared_for_a_command_with_timing() {
         let how = read_result(&phone, &control, &calls, true).await;
         let done = clear_once(&control, how).await;
         assert_eq!(done.outcome, Outcome::Sent);
-        let after = calls.time();
-        assert_eq!(after.has_any(), is_timed, "{keypad}");
-        after.measure();
-        drop((after, timed));
-        let skips = *calls.skips();
+        let counting = timed.unwrap_or_else(|| calls.time()).end();
+        assert_eq!(counting.is_some(), is_timed, "{keypad}");
+        let mut skips = *calls.skips();
+        skips.count(counting.map(|c| c.count()).unwrap_or_default());
         let looks = [skips.pad_settle, skips.pad_clear];
         assert!(looks.iter().all(|look| look.is_some() == is_timed));
         // The saved keys need a picture from a command with it.

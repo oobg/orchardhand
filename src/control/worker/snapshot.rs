@@ -75,6 +75,14 @@ impl Clear {
             })
     }
 
+    /// Whether something else is clearly drawn above or beside the number, such
+    /// as the sum that led to it. That stays, so these controls cannot be the
+    /// same again however long anybody waits.
+    pub(super) fn is_drawn_over(&self, frame: &crate::control::TapFrame) -> bool {
+        let bands = self.toolbar.iter().flat_map(|toolbar| &toolbar.bands);
+        { bands }.any(|band| seen::region_same(&self.picture, frame, band.region) == Some(false))
+    }
+
     // Compare every control against the original scan, including buttons
     // above AC. A new button can appear below the original controls,
     // so the post-lift mark must extend to the bottom of the picture.
@@ -1157,6 +1165,9 @@ impl<C: Connect> Worker<C> {
             *why = PermitWhy::RepeatPoll;
             self.check_prepared_view()?;
             if !self.same_video(None, video) {
+                // Motion is final here, and only told.
+                let why = self.why_not_repeated(&button.screen);
+                self.skip(CalculatorSkip::Repeat(why));
                 return Err(Reason::Interrupted);
             }
             *why = PermitWhy::IncompleteFrame;

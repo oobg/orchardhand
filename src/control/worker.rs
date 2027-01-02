@@ -24,7 +24,7 @@ use super::{
     PadGone, Permit, Pick, Power, Powering, Press, Reason, Report, ResultIssue, RowWhy,
     SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, SkipReason, StopKind, StopStage, Swipe,
     Tap, TapRead, TapsStop, Target, Ticket, Touch, Tracks, TreeReading, TreeUse, Turn, Type, Typed,
-    VideoSkip, Wait,
+    UnsureWhy, VideoSkip, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -454,6 +454,8 @@ struct SequenceEnd {
     pending: Option<batch::TapEvents>,
     /// From before the last tap of the row.
     since: Option<super::FrontRevision>,
+    /// The reading begins while the screen may still move.
+    early: Option<display::Early>,
 }
 
 /// A reading to tap on.
@@ -623,6 +625,8 @@ pub(super) struct Worker<C: Connect> {
     given: Vec<given::Given>,
     /// Comparisons of the keys in this request, for `--timing`.
     pad_looks: Vec<pads::PadLook>,
+    /// Where the number is that a Clear of this request changes.
+    number_area: Option<seen::Region>,
     pad_keys: pads::Centers,
     /// When the saved pad was not on the screen, and its checksum.
     missed_pad: Option<(Instant, String)>,
@@ -805,6 +809,7 @@ impl<C: Connect> Worker<C> {
             last_button: None,
             given: vec![],
             pad_looks: vec![],
+            number_area: None,
             pad_keys: vec![],
             missed_pad: None,
             clears_given: None,
@@ -1450,6 +1455,7 @@ impl<C: Connect> Worker<C> {
         self.again = None;
         self.clears_given = None;
         self.pad_looks.clear();
+        self.number_area = None;
         self.pad_keys.clear();
         self.missed_pad = None;
         self.repeat_why = None;
@@ -2076,7 +2082,7 @@ impl<C: Connect> Worker<C> {
                     && now.app_changes == view.app_changes
                     && now.front == view.front
                 {
-                    ResultIssue::Layout
+                    ResultIssue::LayoutOnly
                 } else {
                     ResultIssue::Monitor
                 };
@@ -2094,7 +2100,7 @@ impl<C: Connect> Worker<C> {
             if scanning {
                 events.update_point(revision.as_ref()).map_err(|kind| {
                     self.result_moved(if kind == StopKind::PointLayout {
-                        ResultIssue::Layout
+                        ResultIssue::LayoutOnly
                     } else {
                         ResultIssue::Monitor
                     })
@@ -2169,6 +2175,10 @@ impl<C: Connect> Worker<C> {
         if !read.tree.has_ended() {
             return Err(Unread::CleanupUnconfirmed);
         }
+        let held = match end.early.take() {
+            Some(early) => self.number_held(early, read.ended).await?,
+            None => true,
+        };
         self.check_sequence_end(&mut end, true)?;
         if read
             .front
@@ -2183,7 +2193,12 @@ impl<C: Connect> Worker<C> {
         {
             return Err(self.result_moved(ResultIssue::Layout));
         }
-        if !read.is_sure {
+        if read.is_sure && !held {
+            let watched = self.device.as_mut().and_then(Device::changes);
+            let watched = watched.map(|changes| (*changes.borrow(), changes.clone()));
+            self.tell_unsure(began, watched.as_ref(), Some(UnsureWhy::Number));
+        }
+        if !read.is_sure || !held {
             return Err(Unread::Refused(Reason::KeptChanging));
         }
         // A replacement can disqualify the whole result from public
@@ -2455,7 +2470,7 @@ impl<C: Connect> Worker<C> {
             }
         };
         if !is_sure && watch_result {
-            self.tell_unsure(began, watched.as_ref());
+            self.tell_unsure(began, watched.as_ref(), None);
         }
         Ok(Glance {
             tree,
@@ -4062,6 +4077,16 @@ impl<C: Connect> Worker<C> {
         first: Option<Instant>,
         latest: Instant,
     ) -> Result<(), Reason> {
+        self.until_drawn_or(first, latest, |_| false).await
+    }
+
+    /// The same, or until `is_over`, which is asked every time it looks.
+    async fn until_drawn_or(
+        &mut self,
+        first: Option<Instant>,
+        latest: Instant,
+        mut is_over: impl FnMut(&mut Self) -> bool,
+    ) -> Result<(), Reason> {
         let calm = self.practice.calm.unwrap_or(DRAWN);
         let mut still: Option<(Scene, Instant)> = None;
         loop {
@@ -4082,7 +4107,10 @@ impl<C: Connect> Worker<C> {
                 ),
             });
             let left = latest.saturating_duration_since(now);
-            if left.is_zero() || still.is_some_and(|(_, since)| now - since >= calm) {
+            if left.is_zero()
+                || still.is_some_and(|(_, since)| now - since >= calm)
+                || is_over(self)
+            {
                 return Ok(());
             }
             self.hold(left.min(NOTICE)).await?;
@@ -4945,6 +4973,9 @@ impl<C: Connect> Worker<C> {
                         button.selected_at.unwrap_or_else(Instant::now)
                     };
                     self.note_keys(&button.screen.tree);
+                    if allow_clear {
+                        self.number_area = pads::number_area(&button.screen.tree);
+                    }
                     let way = self.pin_direction(button.screen.tree.screen.orientation)?;
                     let clear = if allow_clear {
                         let mut contact = button.map_clear(selected).ok_or(Reason::Interrupted)?;
@@ -4963,7 +4994,18 @@ impl<C: Connect> Worker<C> {
                     .flatten();
                     self.button = previous.take();
                     if let Some(contact) = clear {
-                        Box::pin(self.prepare_clear(&expected, tap.press, way, contact)).await?;
+                        let ready = self.prepare_clear(&expected, tap.press, way, contact);
+                        let ready = Box::pin(ready).await;
+                        // The same reasons as before this and after the
+                        // permission, which nobody was asked for yet.
+                        if matches!(ready, Err(Reason::Interrupted))
+                            && let Some(start) = &start
+                            && self.may_look_again(start, &expected)
+                        {
+                            again = Some((start.clone(), expected));
+                            break;
+                        }
+                        ready?;
                     } else if let Some(report) = self
                         .ready_for_reading(&how, &expected, tap.press, None)
                         .await?
@@ -5128,6 +5170,7 @@ impl<C: Connect> Worker<C> {
             && self.tracks.batch.is_none()
             && crate::elements::calculator_clear(&shown.tree, &picked)
         {
+            self.number_area = pads::number_area(&shown.tree);
             Box::pin(self.follow_given(&how, &shown.tree)).await?;
         }
         if clear

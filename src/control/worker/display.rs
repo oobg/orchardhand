@@ -36,6 +36,16 @@ pub(super) struct Display {
     name: &'static str,
 }
 
+/// What the number looked like when the wait for a still screen was given up, so
+/// that a reading which begins then is only relied on if that stays so.
+pub(super) struct Early {
+    picture: TapFrame,
+    number: seen::Region,
+}
+
+/// When there is no point in waiting for the controls to look as before.
+const DRAWN_OVER: Duration = Duration::from_millis(650);
+
 // Exact combinations observed on Calculator, including the iOS 27 display.
 fn display_traits(e: &tree::Element) -> bool {
     matches!(e.raw.bits.as_slice(), [33] | [33, 42])
@@ -358,6 +368,7 @@ impl<C: Connect> Worker<C> {
         if !display && !decoded {
             return Ok(());
         }
+        let began = Instant::now();
         let Some(stream) = self.device.as_mut().and_then(Device::changes) else {
             if decoded && display {
                 self.skip(CalculatorSkip::Moving(DisplayWhy::NoChanges));
@@ -373,9 +384,9 @@ impl<C: Connect> Worker<C> {
             // and still require a full interval of equal app pixels.
             PICTURE_CALM + 2 * seen::PAD_QUIET
         } else {
-            Duration::from_millis(650)
+            DRAWN_OVER
         };
-        let mut until = self.deadline.min(Instant::now() + budget);
+        let mut until = self.deadline.min(began + budget);
         // A late wake consumes the remaining decode allowance. Never
         // restart it from the time the worker next happens to run.
         let finish_by = self.deadline.min(until + seen::PAD_QUIET);
@@ -460,6 +471,21 @@ impl<C: Connect> Worker<C> {
                     why
                 }
             };
+            // Something else above the number never goes away by waiting. The
+            // whole screen can be read while the last key still fades.
+            if decoded
+                && finishing.is_none()
+                && began.elapsed() >= DRAWN_OVER
+                && let Some(early) = self.drawn_over(end)
+            {
+                self.skip(CalculatorSkip::Moving(DisplayWhy::KeypadChanged));
+                if changed.is_none() {
+                    *changed = self.current_picture();
+                }
+                end.display = Ok(None);
+                end.early = Some(early);
+                return Ok(());
+            }
             if Instant::now() >= until {
                 // A changed key on an intermediate output is not the
                 // sender's final picture. Finish only that already covered
@@ -496,6 +522,58 @@ impl<C: Connect> Worker<C> {
                 .await
                 .map_err(Unread::Refused)?;
             self.check_sequence_end(end, true)?;
+        }
+    }
+
+    fn drawn_over(&self, end: &SequenceEnd) -> Option<Early> {
+        let display = end.display.as_ref().ok()?.as_ref()?;
+        let picture = self.device.as_ref()?.tap_frame();
+        let TapFrame::Current { came, .. } = &picture else {
+            return None;
+        };
+        let (width, height) = display.size;
+        let part = |at: f64, all: f64| (at / all).clamp(0., 1.);
+        let frame = display.frame;
+        let number = seen::Region {
+            left: part(frame.x, width),
+            top: part(frame.y, height),
+            right: part(frame.x + frame.width, width),
+            bottom: part(frame.y + frame.height, height),
+        };
+        let is_over = Some(*came) > self.last_up
+            && self.is_live(*came)
+            && display.clear.as_ref()?.is_drawn_over(&picture)
+            // It has to be there to be compared later.
+            && seen::region_same(&picture, &picture, number).is_some();
+        is_over.then_some(Early { picture, number })
+    }
+
+    /// A picture that is new, or that is known to be the last one.
+    pub(super) fn is_live(&self, came: Instant) -> bool {
+        came.elapsed() < seen::PAD_QUIET || self.stationary_picture(came)
+    }
+
+    /// Whether the number still looks as it did right before the reading that
+    /// began early. A picture from after it has to show that.
+    pub(super) async fn number_held(
+        &mut self,
+        early: Early,
+        ended: Option<Instant>,
+    ) -> Result<bool, Unread> {
+        let until = self.deadline.min(Instant::now() + PICTURE_AFTER);
+        loop {
+            let now = self.device.as_ref().map(Device::tap_frame);
+            if let Some(now @ TapFrame::Current { came, .. }) = &now
+                && (ended.is_some_and(|ended| *came >= ended) || self.is_live(*came))
+            {
+                let same = seen::region_same(&early.picture, now, early.number);
+                return Ok(same == Some(true));
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            self.hold(NOTICE.min(left)).await.map_err(Unread::Refused)?;
         }
     }
 

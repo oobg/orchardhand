@@ -2487,6 +2487,13 @@ async fn device555_display_wait_preserves_vetoes_and_falls_back_once() {
             assert!(result.unwrap().complete);
             assert_eq!((p.identifiers.len(), p.tree_requests), (0, 2));
             assert!(up.elapsed() < Duration::from_secs(2));
+        } else if case == "layout" {
+            // The whole screen is read after it, once.
+            let tree = result.unwrap();
+            assert!(tree.complete);
+            let shown = tree.elements.last().unwrap().identifier.as_deref();
+            assert_eq!(shown, Some("StandardInputView;value:6912"));
+            assert_eq!((p.identifiers.len(), p.tree_requests), (0, 2));
         } else {
             assert!(result.is_err(), "{case}: {result:?}");
         }

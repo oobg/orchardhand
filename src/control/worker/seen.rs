@@ -16,8 +16,61 @@ pub(super) struct Baseline {
     app: Front,
     listener: Option<(u64, u64)>,
     waiting_for_key: bool,
-    /// The last picture before the finger, only for `--timing`.
+    /// The last picture before the finger.
     looked: TapFrame,
+    /// Where a Clear changes the number.
+    number: Option<Region>,
+}
+
+/// A Clear can take effect long before the whole screen is still. The number
+/// has to be another one for a while, so that what only flashes does not count.
+struct NewNumber {
+    old: TapFrame,
+    area: Region,
+    /// When the finger had changed something.
+    changed: Instant,
+    /// The first picture of it, and when it was seen.
+    now: Option<(TapFrame, Instant)>,
+}
+
+impl NewNumber {
+    fn of(before: &Baseline, changed: Instant) -> Option<Self> {
+        let old = match &before.pixels {
+            Pixels::Video(frame) => frame.clone(),
+            Pixels::Verified(pinned) => {
+                Some(before.looked.clone()).filter(|old| mark(old.clone()) == Some(*pinned))?
+            }
+            Pixels::Png(_) => return None,
+        };
+        Some(Self {
+            old,
+            area: before.number?,
+            changed,
+            now: None,
+        })
+    }
+
+    /// Whether it has been the same new number for long enough. `is_last` tells
+    /// whether nothing can have come after this picture.
+    fn is_there(&mut self, frame: TapFrame, is_last: bool) -> bool {
+        let is_new = match &frame {
+            TapFrame::Current { came, .. } => *came > self.changed,
+            _ => false,
+        };
+        if !is_new || region_same(&self.old, &frame, self.area) != Some(false) {
+            self.now = None;
+            return false;
+        }
+        match &self.now {
+            Some((first, since)) if region_same(first, &frame, self.area) == Some(true) => {
+                is_last && since.elapsed() >= DRAWN
+            }
+            _ => {
+                self.now = Some((frame, Instant::now()));
+                false
+            }
+        }
+    }
 }
 
 enum Pixels {
@@ -514,13 +567,13 @@ fn visit_rows(picture: &Picture, region: Region, mut visit: impl FnMut(&[u16])) 
     Some(())
 }
 
-/// Leaves only what is below `from`, as a part of the height.
+/// Leaves only the rows that a comparison of what is below `from` looks at, as a
+/// part of the height. Nothing is left if there can be none.
 pub(super) fn paint_over(picture: &mut Picture, from: f64) {
-    let (_, y, _, height) = picture.crop;
-    let luma = picture.planes[0].height;
-    let end = y + (height as f64 * from).floor() as usize;
-    for plane in &mut picture.planes {
-        for row in 0..(end * plane.height).div_ceil(luma.max(1)).min(plane.height) {
+    let left = spans(picture, Region::rows(from, 1.)).unwrap_or_default();
+    for (i, plane) in picture.planes.iter_mut().enumerate() {
+        let span = left.iter().find(|span| span.plane == i);
+        for row in 0..span.map_or(plane.height, |span| span.rows.start) {
             plane.row_mut(row).fill(0);
         }
     }
@@ -728,6 +781,47 @@ fn is_noise(a: &[u16], b: &[u16], shift: u8) -> bool {
     usize::from(sum) <= 8 * a.len()
 }
 
+/// Whether the compression alone can explain how a part of two pictures of one
+/// video differs. `None` if they cannot be compared.
+pub(super) fn region_same(old: &TapFrame, now: &TapFrame, region: Region) -> Option<bool> {
+    let (
+        TapFrame::Current {
+            picture: old,
+            generation: from,
+            ..
+        },
+        TapFrame::Current {
+            picture: now,
+            generation: to,
+            ..
+        },
+    ) = (old, now)
+    else {
+        return None;
+    };
+    let of = |p: &Picture| {
+        let depths = (p.bit_depth_luma, p.bit_depth_chroma);
+        (p.width(), p.height(), p.crop, p.chroma_format_idc, depths)
+    };
+    let depths = [old.bit_depth_luma, old.bit_depth_chroma];
+    if from != to || of(old) != of(now) || depths.iter().any(|d| !(8..=12).contains(d)) {
+        return None;
+    }
+    let spans = spans(old, region)?;
+    if Arc::ptr_eq(old, now) {
+        return Some(true);
+    }
+    let is_same = spans.into_iter().all(|span| {
+        let shift = depths[usize::from(span.plane > 0)] - 8;
+        span.rows.clone().all(|row| {
+            let a = &old.planes[span.plane].row(row)[span.columns.clone()];
+            let b = &now.planes[span.plane].row(row)[span.columns.clone()];
+            a == b || { a.chunks(8).zip(b.chunks(8)) }.all(|(a, b)| is_noise(a, b, shift))
+        })
+    });
+    Some(is_same)
+}
+
 // HEVC is lossy. Compare small local runs in every plane so a changed
 // digit cannot disappear in an average over a mostly stationary screen.
 fn similar(a: &Picture, b: &Picture, way: Orientation) -> bool {
@@ -912,6 +1006,79 @@ fn a_difference_is_counted_by_parts_and_scaled_to_eight_bits() {
     now.planes[0].row_mut(60)[20] = 1;
     let least = difference(&plain, &now, &whole, &keys).unwrap();
     assert_eq!((least.on_keys.max, least.on_keys.faint), (1, 1));
+}
+
+/// Wherever the first key begins, what is left of a learned pad has all that it
+/// is compared by, and nothing above that.
+#[cfg(test)]
+#[test]
+fn a_learned_pad_does_not_differ_from_the_picture_it_came_from() {
+    use crate::control::PadDiff;
+    use std::sync::Arc;
+    // As wide as the video of an iPhone, and as high as it or cropped.
+    let wide = [
+        (1296, 2816, (0, 0, 1296, 2816)),
+        (1296, 2784, (6, 3, 1284, 2778)),
+    ];
+    let small = [(48, 96, (0, 0, 48, 96)), (48, 96, (2, 5, 42, 89))];
+    let mut cases = vec![];
+    for (size, step) in [(wide, 97), (small, 1)] {
+        for (width, height, crop) in size {
+            for format in 0..=3 {
+                // A point of the screen is about three rows, and half a point can count.
+                cases.extend(
+                    (0..1852)
+                        .step_by(step)
+                        .map(|y| (width, height, crop, format, y)),
+                );
+            }
+        }
+    }
+    let mut drawn: Option<(_, Arc<Picture>)> = None;
+    for (width, height, crop, format, y) in cases {
+        let from = f64::from(y) / 1852.;
+        if !(0.1..0.95).contains(&from) {
+            continue;
+        }
+        let kind = (width, height, crop, format);
+        let depth = if format == 1 { 10 } else { 8 };
+        let (_, picture) = drawn.take_if(|(old, _)| *old == kind).unwrap_or_else(|| {
+            let mut picture = Picture::new(width, height, format, depth, depth);
+            picture.crop = crop;
+            for plane in &mut picture.planes {
+                for row in 0..plane.height {
+                    for (i, sample) in plane.row_mut(row).iter_mut().enumerate() {
+                        *sample = (1 + (row * 31 + i * 7) % 250) as u16;
+                    }
+                }
+            }
+            (kind, Arc::new(picture))
+        });
+        let frame = TapFrame::Current {
+            picture: picture.clone(),
+            generation: 1,
+            came: Instant::now(),
+        };
+        let mut learned = pads::Learned::new(frame, from, "one".into()).unwrap();
+        learned.cut();
+        let kept = learned.of("one").unwrap();
+        let low = [Region::rows(from, 1.)];
+        let keys = [[0.25, 0.7], [0.75, 0.7]];
+        let found = difference(&kept, &picture, &low, &keys);
+        assert_eq!(found, Some(PadDiff::default()), "{kind:?} {y}");
+        for (i, span) in spans(&picture, low[0]).unwrap().into_iter().enumerate() {
+            let plane = &kept.planes[span.plane];
+            assert!(
+                plane.row(span.rows.start)[span.columns]
+                    .iter()
+                    .all(|s| *s > 0)
+            );
+            for row in 0..span.rows.start {
+                assert!(plane.row(row).iter().all(|s| *s == 0), "{kind:?} {y} {i}");
+            }
+        }
+        drawn = Some((kind, picture));
+    }
 }
 
 #[cfg(test)]
@@ -1136,9 +1303,27 @@ impl<C: Connect> Worker<C> {
             listener,
             waiting_for_key,
             looked: TapFrame::Missing,
+            number: self.number_area,
         })
     }
 
+    fn has_new_number(&mut self, number: &mut Option<NewNumber>, before: &Baseline) -> bool {
+        let Some(number) = number else { return false };
+        let Some(frame) = self.device.as_ref().map(Device::tap_frame) else {
+            return false;
+        };
+        let is_last = matches!(&frame, TapFrame::Current { came, .. } if self.is_live(*came));
+        number.is_there(frame, is_last)
+            && self.same_app(&before.app, before.listener)
+            && self
+                .device
+                .as_mut()
+                .and_then(Device::changes)
+                .is_some_and(|live| live.same_channel(&before.stream))
+    }
+
+    /// Whether the screen is as it was before the finger. A new number of a
+    /// Clear answers that early, everything else only once the screen is still.
     pub(super) async fn restored(
         &mut self,
         before: Baseline,
@@ -1150,6 +1335,7 @@ impl<C: Connect> Worker<C> {
         let until = began + self.limits.change + DRAWN;
         // Whatever is still missing when the time is over.
         trace.end = Some(ClearEnd::App);
+        let mut number = NewNumber::of(&before, changed);
         let compare = async {
             let delivered = answer.wait_for(Option::is_some).await.ok()?.clone()?;
             if delivered.ok()? != before.app {
@@ -1161,6 +1347,10 @@ impl<C: Connect> Worker<C> {
                 let until = until.min(Instant::now() + DRAWN);
                 loop {
                     self.same_app(&before.app, before.listener).then_some(())?;
+                    if self.has_new_number(&mut number, &before) {
+                        trace.end = Some(ClearEnd::Changed);
+                        return Some(false);
+                    }
                     if self.watched_still().is_none() {
                         trace.end = Some(ClearEnd::Moving);
                     } else if trace.still_ms.is_none() || trace.end == Some(ClearEnd::Moving) {
@@ -1190,7 +1380,17 @@ impl<C: Connect> Worker<C> {
             // Compare from the observed spike, even when it was too early
             // to attribute. Only a return to the same pixels can explain it.
             trace.end = Some(ClearEnd::Moving);
-            self.until_drawn_since(Some(changed), until).await.ok()?;
+            let mut is_new = false;
+            self.until_drawn_or(Some(changed), until, |this| {
+                is_new = this.has_new_number(&mut number, &before);
+                is_new
+            })
+            .await
+            .ok()?;
+            if is_new {
+                trace.end = Some(ClearEnd::Changed);
+                return Some(false);
+            }
             let (scene, now) = self.watched_still()?;
             if !now.same_channel(&before.stream) || Instant::now() >= until {
                 return None;

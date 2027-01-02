@@ -4,7 +4,7 @@
 //! and the permission is asked for anew, and every check comes once more.
 //! Another app, Home, a lock or a touch always ends the request instead.
 use super::{batch::TapEvents, *};
-use crate::control::{Break, Broken, FrontRevision, RepeatWhy, TapFrame};
+use crate::control::{Break, Broken, FrontRevision, RepeatWhy, TapFrame, UnsureWhy};
 
 /// A key frame that never comes is given up after a second.
 const STILL_AGAIN: Duration = Duration::from_millis(1300);
@@ -265,13 +265,16 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// The listener lost track after the last tap, or the video was not still
-    /// during the reading, but nothing that was told speaks against the
-    /// result. Nothing is ever tapped again for that.
+    /// The listener lost track after the last tap, it told of another layout, or
+    /// the video was not still during the reading, but nothing that was told
+    /// speaks against the result. Nothing is ever tapped again for that.
     pub(super) fn may_read_result_again(&mut self, row: &RowEnd, why: &Unread) -> bool {
         match why {
             Unread::Refused(Reason::ScreenMoved)
-                if self.result_issue == Some(ResultIssue::Monitor) => {}
+                if matches!(
+                    self.result_issue,
+                    Some(ResultIssue::Monitor | ResultIssue::LayoutOnly)
+                ) => {}
             Unread::Refused(Reason::KeptChanging) => {}
             _ => return false,
         }
@@ -295,7 +298,9 @@ impl<C: Connect> Worker<C> {
         row: &RowEnd,
         why: Unread,
     ) -> Result<(Tree, Option<Front>), Unread> {
-        if matches!(why, Unread::Refused(Reason::KeptChanging)) {
+        if matches!(why, Unread::Refused(Reason::KeptChanging))
+            || self.result_issue == Some(ResultIssue::LayoutOnly)
+        {
             return self.read_still_result(how, row, why).await;
         }
         self.reading_view = None;
@@ -350,6 +355,7 @@ impl<C: Connect> Worker<C> {
         {
             return Err(why);
         }
+        self.result_issue = None;
         Ok((read.tree, read.front))
     }
 
@@ -372,20 +378,25 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Why a result was not relied on. Only codes and times.
-    pub(super) fn tell_unsure(&mut self, began: Instant, watched: Option<&(Scene, Changes)>) {
-        use crate::control::{UnsureTrace, UnsureWhy};
+    pub(super) fn tell_unsure(
+        &mut self,
+        began: Instant,
+        watched: Option<&(Scene, Changes)>,
+        known: Option<UnsureWhy>,
+    ) {
+        use crate::control::UnsureTrace;
         // Negative before the reading began.
         let ms = |at: Instant| match at.checked_duration_since(began) {
             Some(after) => i32::try_from(after.as_millis()).ok(),
             None => i32::try_from((began - at).as_millis()).ok().map(|ms| -ms),
         };
         let now = watched.map(|(_, changes)| *changes.borrow());
-        let why = match (watched, now) {
+        let why = known.unwrap_or(match (watched, now) {
             (Some((_, changes)), _) if changes.has_changed().is_err() => UnsureWhy::Ended,
             (Some((scene, _)), _) if !scene.is_still => UnsureWhy::NotStill,
             (Some((scene, _)), Some(now)) if *scene != now => UnsureWhy::Moved,
             _ => UnsureWhy::Other,
-        };
+        });
         let asked = self.device.as_ref().and_then(Device::key_asked);
         self.skip(CalculatorSkip::Unsure(UnsureTrace {
             why,

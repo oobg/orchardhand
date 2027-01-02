@@ -20,7 +20,7 @@ use super::{
         self, Answer, Ending, Glance, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press,
         Problem, Request, Step, Unchecked, Wait, Way, Why,
     },
-    calls::{Calls, Measured, Timed},
+    calls::{Calls, Counted, Measured, Timed},
     checks::{self, Kind},
     devices::Found,
     labs::{self, Used},
@@ -542,9 +542,10 @@ impl Session {
         }
         // Whatever was asked for has its answer, and only the command line that
         // wants to see the numbers waits for them.
-        if let Some(timed) = timed.filter(Timed::has_any) {
-            let count = tokio::task::spawn_blocking(move || timed.measure());
-            let _ = timer.time("diagnostics", count).await;
+        let mut counted = Counted::default();
+        if let Some(counting) = timed.and_then(Timed::end) {
+            let count = tokio::task::spawn_blocking(move || counting.count());
+            counted = timer.time("diagnostics", count).await.unwrap_or_default();
         }
         answer.timing = timer.steps;
         answer.calls = self.calls.since(start);
@@ -554,6 +555,7 @@ impl Session {
             answer.calls.clear();
         } else {
             answer.skips = *self.calls.skips();
+            answer.skips.count(counted);
             match answer.reason.as_ref().map(|why| why.code.as_str()) {
                 Some("stopped") => {
                     answer
@@ -1586,7 +1588,7 @@ impl Session {
                 return Why::new(Code::AppChanged, CHANGED_WHILE_READING);
             }
             let code = match issue {
-                Some(ResultIssue::Layout) => Code::ResultLayoutChanged,
+                Some(ResultIssue::Layout | ResultIssue::LayoutOnly) => Code::ResultLayoutChanged,
                 Some(ResultIssue::Channel) => Code::ResultChannelChanged,
                 _ => Code::ResultMonitorLost,
             };

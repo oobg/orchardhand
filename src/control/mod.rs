@@ -527,6 +527,8 @@ pub enum ClearEnd {
     /// The screen looked as before once it was still.
     Same,
     Differs,
+    /// The number changed and stayed so, however much still moved.
+    Changed,
     /// The app in front was not confirmed.
     App,
     /// The screen was still moving.
@@ -708,6 +710,9 @@ pub enum UnsureWhy {
     Moved,
     /// The video ended.
     Ended,
+    /// The number was drawn anew after the reading had begun, or no picture
+    /// told whether it was.
+    Number,
     Other,
 }
 
@@ -3634,6 +3639,8 @@ enum TreeUse {
 pub(crate) enum ResultIssue {
     App,
     Layout,
+    /// Only news of another layout, in the same app. Nothing else was different.
+    LayoutOnly,
     Monitor,
     Channel,
 }
